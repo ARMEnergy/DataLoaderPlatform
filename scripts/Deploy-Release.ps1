@@ -1023,6 +1023,7 @@ function Invoke-SelfTest {
             $genResult = @(Invoke-GenerateLaunchers -PlatformRoot $root -TemplatePath $templatePath -Names @('Foo'))
             if (-not (Test-Path -LiteralPath (Join-Path $root 'Foo.cmd'))) { throw 'Foo.cmd was not generated' }
             if (-not (Test-Path -LiteralPath (Join-Path $root 'Watchdog.cmd'))) { throw 'Watchdog.cmd was not generated alongside it' }
+            if (-not (Test-Path -LiteralPath (Join-Path $root 'Dispatcher.cmd'))) { throw 'Dispatcher.cmd was not generated alongside it' }
 
             $markerPath = Join-Path $root 'marker.txt'
             $env:FAKE_HOST_EXITCODE = '0'

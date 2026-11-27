@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    (Re)generates every "<Loader>.cmd" launcher, plus Watchdog.cmd, from the one
+    (Re)generates every "<Loader>.cmd" launcher, plus Watchdog.cmd and Dispatcher.cmd, from the one
     checked-in template at scripts\templates\Launcher.cmd.template.
 
 .DESCRIPTION
@@ -12,8 +12,9 @@
     The template uses the classic "%~n0" trick (the launcher's own filename,
     minus extension, supplies both the log file name and the loader name passed
     to DataLoader.Host.exe), so EVERY destination file is byte-for-byte the same
-    content -- Watchdog.cmd included, which the template tells apart from an
-    ordinary loader launcher by checking whether %~n0 is literally "Watchdog".
+    content -- Watchdog.cmd and Dispatcher.cmd included, which the template tells
+    apart from an ordinary loader launcher by checking whether %~n0 is literally
+    "Watchdog" or "Dispatcher".
     "Generating" a launcher is therefore just copying the template verbatim to
     a new name; there is no per-file substitution anywhere in this file.
 
@@ -30,8 +31,8 @@
     Where the launchers live. Defaults to production's path.
 
 .PARAMETER LoaderNames
-    Explicit loader names to (re)generate a launcher for ("Watchdog" is always
-    included automatically; no need to list it). Default: auto-discover every
+    Explicit loader names to (re)generate a launcher for ("Watchdog" and "Dispatcher" are
+    always included automatically; no need to list them). Default: auto-discover every
     "*.cmd" file that already exists directly under -PlatformRoot, so a bare
     invocation safely regenerates exactly what is already there -- it never
     invents a launcher for a loader that doesn't have one yet.

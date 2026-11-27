@@ -43,7 +43,7 @@ function Set-GeneratedLauncher {
 # Regenerates every launcher named in $Names (".cmd" appended) under $PlatformRoot from
 # $TemplatePath. $Names defaults to "whatever *.cmd already exists there" when not given,
 # so a bare call safely regenerates exactly what is already there rather than inventing a
-# launcher for a loader that doesn't have one yet. "Watchdog" is always force-included.
+# launcher for a loader that doesn't have one yet. "Watchdog" and "Dispatcher" are always force-included.
 # ---------------------------------------------------------------------------------------
 function Invoke-GenerateLaunchers {
     param(
@@ -56,7 +56,9 @@ function Invoke-GenerateLaunchers {
         $Names = @(Get-ChildItem -LiteralPath $PlatformRoot -Filter '*.cmd' -File -ErrorAction SilentlyContinue |
             ForEach-Object { $_.BaseName })
     }
-    if ($Names -notcontains 'Watchdog') { $Names = @($Names) + @('Watchdog') }
+    foreach ($always in @('Watchdog', 'Dispatcher')) {
+        if ($Names -notcontains $always) { $Names = @($Names) + @($always) }
+    }
     $Names = @($Names | Select-Object -Unique)
 
     $results = @()

@@ -8,9 +8,10 @@ rem Regenerate every launcher from this one template with
 rem scripts\Generate-Launchers.ps1 (source: scripts\templates\Launcher.cmd.template).
 rem
 rem This exact file, byte for byte, is stamped to EVERY "<Loader>.cmd" AND to
-rem "Watchdog.cmd" -- %~n0 (the filename, no extension) supplies both the log
-rem file name and the argument passed to DataLoader.Host.exe (see LOADER_ARG
-rem below), which is why one template still produces all 23 destination files.
+rem "Watchdog.cmd" and "Dispatcher.cmd" -- %~n0 (the filename, no extension)
+rem supplies both the log file name and the argument passed to
+rem DataLoader.Host.exe (see LOADER_ARG below), which is why one template
+rem produces every launcher.
 rem This is the same trick the original launchers used; only the release
 rem resolution below (current.txt) is new.
 rem =============================================================================
@@ -21,10 +22,14 @@ set "LOGFILE=%PLATFORM_ROOT%Log\%LOADER_NAME%.log"
 set "CURRENT_FILE=%PLATFORM_ROOT%current.txt"
 set TS=%date% %time%
 
-rem Watchdog.cmd is this SAME file under a different name: it hardcodes
-rem "--watchdog" where every other loader passes its own filename through.
+rem Watchdog.cmd and Dispatcher.cmd are this SAME file under other names: they
+rem hardcode "--watchdog" / "--dispatch" where every other loader passes its
+rem own filename through. A loader started by the dispatcher also inherits
+rem DLP_SCHEDULED_AT from it; nothing here needs to pass that on.
 if /I "%LOADER_NAME%"=="Watchdog" (
     set "LOADER_ARG=--watchdog"
+) else if /I "%LOADER_NAME%"=="Dispatcher" (
+    set "LOADER_ARG=--dispatch"
 ) else (
     set "LOADER_ARG=%LOADER_NAME%"
 )
