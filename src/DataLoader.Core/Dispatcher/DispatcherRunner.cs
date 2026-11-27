@@ -55,15 +55,71 @@ public sealed class DispatcherRunner
             return 0;
         }
 
-        await using var session = await _store.TryOpenSessionAsync(cancellationToken).ConfigureAwait(false);
+        var problems = _settings.Validate();
+        if (problems.Count > 0)
+        {
+            _logger.LogError("Dispatcher not run: invalid settings: {Problems}", string.Join("; ", problems));
+            return 1;
+        }
+
+        // A database outage is an ordinary failed pass (exit 1): it must not escape to Program's outer catch,
+        // which would email a "startup failure" every 5 minutes for as long as the outage lasts.
+        IDispatcherSession? session;
+        try
+        {
+            session = await _store.TryOpenSessionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return 2;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Dispatcher pass not run: could not open the dispatcher session");
+            return 1;
+        }
+
         if (session is null)
         {
             _logger.LogInformation("Another dispatcher pass holds DataLoader:Dispatcher; exiting without a pass");
             return 0;
         }
 
+        try
+        {
+            return await RunPassAsync(session, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not close the dispatcher session cleanly");
+            }
+        }
+    }
+
+    private async Task<int> RunPassAsync(IDispatcherSession session, CancellationToken cancellationToken)
+    {
         var appVersion = WatchdogFindingMapper.AppVersionFromBaseDirectory(AppContext.BaseDirectory);
-        var passId = await session.BeginPassAsync(Environment.MachineName, appVersion, cancellationToken).ConfigureAwait(false);
+        long passId;
+        try
+        {
+            passId = await session.BeginPassAsync(Environment.MachineName, appVersion, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return 2;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Dispatcher pass not run: could not record its start in core.DispatcherPass");
+            return 1;
+        }
+
         var pass = new PassState();
         var cancelled = false;
 

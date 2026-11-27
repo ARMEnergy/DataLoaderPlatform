@@ -32,4 +32,26 @@ public sealed class DispatcherSettings
     /// variable, else two levels above the running exe when it runs from <c>Releases\&lt;ts&gt;\</c>.
     /// </summary>
     public string? PlatformRoot { get; set; }
+
+    /// <summary>
+    /// Every out-of-range setting, empty when all are valid. <c>--dispatch</c> refuses to run a pass with any
+    /// problem (exit 1, no database access); loaders never read these settings, so they are unaffected.
+    /// </summary>
+    public IReadOnlyList<string> Validate()
+    {
+        var problems = new List<string>();
+
+        void Range(string key, int value, int min, int max)
+        {
+            if (value < min || value > max)
+                problems.Add($"{SectionName}:{key} = {value} is outside {min}-{max}");
+        }
+
+        Range(nameof(OnTimeToleranceMinutes), OnTimeToleranceMinutes, 1, 60);
+        Range(nameof(MaxStartsPerPass), MaxStartsPerPass, 1, 100);
+        Range(nameof(PassRetentionDays), PassRetentionDays, 1, 3650);
+        Range(nameof(KillGraceMinutes), KillGraceMinutes, 0, 240);
+        Range(nameof(TaskStartConfirmSeconds), TaskStartConfirmSeconds, 2, 300);
+        return problems;
+    }
 }

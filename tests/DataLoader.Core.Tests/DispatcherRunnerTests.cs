@@ -54,7 +54,13 @@ public sealed class DispatcherRunnerTests
             return r;
         }
 
-        public Task<long> BeginPassAsync(string h, string? v, CancellationToken ct) { Began++; return Task.FromResult(1L); }
+        public Exception? BeginPassThrows;
+
+        public Task<long> BeginPassAsync(string h, string? v, CancellationToken ct)
+        {
+            Began++;
+            return BeginPassThrows is not null ? Task.FromException<long>(BeginPassThrows) : Task.FromResult(1L);
+        }
 
         public Exception? GetSchedulesThrows, GetLaunchedThrows;
 
@@ -165,7 +171,13 @@ public sealed class DispatcherRunnerTests
     {
         public FakeSession? Session = new();
         public int Opened;
-        public Task<IDispatcherSession?> TryOpenSessionAsync(CancellationToken ct) { Opened++; return Task.FromResult<IDispatcherSession?>(Session); }
+        public Exception? OpenThrows;
+        public Task<IDispatcherSession?> TryOpenSessionAsync(CancellationToken ct)
+        {
+            Opened++;
+            if (OpenThrows is not null) return Task.FromException<IDispatcherSession?>(OpenThrows);
+            return Task.FromResult<IDispatcherSession?>(Session);
+        }
     }
 
     private sealed class FakeLauncher : ILoaderProcessLauncher
@@ -268,6 +280,113 @@ public sealed class DispatcherRunnerTests
     {
         var rig = new Rig();
         rig.Store.Session = null;
+        Assert.Equal(0, await rig.RunAsync());
+    }
+
+    // Fix A: a database outage is a failed pass (exit 1), not an exception that reaches Program's
+    // "startup failure" email every 5 minutes.
+    [Fact]
+    public async Task OpenSessionThrows_ReturnsOne_AndNothingElseRuns()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        rig.Store.OpenThrows = new InvalidOperationException("server not found");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(1, rig.Store.Opened);
+        Assert.Equal(0, rig.Session.Began);
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Null(rig.Session.Totals);
+    }
+
+    [Fact]
+    public async Task OpenSessionCancelled_ReturnsTwo()
+    {
+        var rig = new Rig();
+        rig.Cts.Cancel();
+        rig.Store.OpenThrows = new OperationCanceledException(rig.Cts.Token);
+
+        Assert.Equal(2, await rig.RunAsync());
+    }
+
+    [Fact]
+    public async Task BeginPassThrows_ReturnsOne_AndDisposesTheSession()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        rig.Session.BeginPassThrows = new InvalidOperationException("connection lost");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.True(rig.Session.Disposed);
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Empty(rig.Session.Requests);
+        Assert.Null(rig.Session.Totals);
+    }
+
+    [Fact]
+    public async Task BeginPassCancelled_ReturnsTwo_AndDisposesTheSession()
+    {
+        var rig = new Rig();
+        rig.Session.BeginPassThrows = new OperationCanceledException(rig.Cts.Token);
+        rig.Cts.Cancel();
+
+        Assert.Equal(2, await rig.RunAsync());
+        Assert.True(rig.Session.Disposed);
+    }
+
+    // Fix C: settings are checked before the database is touched; dispatch mode only.
+    [Theory]
+    [InlineData(nameof(DispatcherSettings.OnTimeToleranceMinutes), 0)]
+    [InlineData(nameof(DispatcherSettings.OnTimeToleranceMinutes), 61)]
+    [InlineData(nameof(DispatcherSettings.MaxStartsPerPass), 0)]
+    [InlineData(nameof(DispatcherSettings.MaxStartsPerPass), 101)]
+    [InlineData(nameof(DispatcherSettings.PassRetentionDays), 0)]
+    [InlineData(nameof(DispatcherSettings.PassRetentionDays), 3651)]
+    [InlineData(nameof(DispatcherSettings.KillGraceMinutes), -1)]
+    [InlineData(nameof(DispatcherSettings.KillGraceMinutes), 241)]
+    [InlineData(nameof(DispatcherSettings.TaskStartConfirmSeconds), 1)]
+    [InlineData(nameof(DispatcherSettings.TaskStartConfirmSeconds), 301)]
+    public async Task InvalidSetting_ReturnsOne_WithoutOpeningTheDatabase(string key, int value)
+    {
+        var rig = new Rig();
+        typeof(DispatcherSettings).GetProperty(key)!.SetValue(rig.Settings, value);
+
+        var problems = rig.Settings.Validate();
+        Assert.Contains(problems, p => p.Contains(key) && p.Contains(value.ToString()));
+
+        Assert.Equal(1, await rig.RunAsync());
+        Assert.Equal(0, rig.Store.Opened);
+    }
+
+    [Theory]
+    [InlineData(1, 1, 1, 0, 2)]
+    [InlineData(60, 100, 3650, 240, 300)]
+    public void Settings_AtTheEdgesOfTheirRanges_AreValid(int onTime, int maxStarts, int retention, int grace, int confirm)
+    {
+        var s = new DispatcherSettings
+        {
+            OnTimeToleranceMinutes = onTime, MaxStartsPerPass = maxStarts, PassRetentionDays = retention,
+            KillGraceMinutes = grace, TaskStartConfirmSeconds = confirm
+        };
+        Assert.Empty(s.Validate());
+        Assert.Empty(new DispatcherSettings().Validate());
+    }
+
+    [Fact]
+    public void Settings_ReportEveryProblemAtOnce()
+    {
+        var s = new DispatcherSettings { MaxStartsPerPass = 0, KillGraceMinutes = -5 };
+        Assert.Equal(2, s.Validate().Count);
+    }
+
+    [Fact]
+    public async Task InvalidSetting_IsIgnoredWhenDisabled()
+    {
+        var rig = new Rig();
+        rig.Settings.Enabled = false;
+        rig.Settings.MaxStartsPerPass = 0;
         Assert.Equal(0, await rig.RunAsync());
     }
 
