@@ -14,6 +14,8 @@ namespace DataLoader.Core.Dispatcher;
 public sealed class DispatcherRunner
 {
     internal const string AlreadyRunning = "already running";
+    internal const string NoSchedule = "the loader has no core.LoaderSchedule row";
+    internal const string ScheduleDisabled = "schedule disabled";
 
     private readonly IDispatcherStore _store;
     private readonly ILoaderProcessLauncher _launcher;
@@ -261,13 +263,15 @@ public sealed class DispatcherRunner
     // ------------------------------------------------------------------ starts (spec B §4.2 step 3, A.6)
 
     // Two kinds of write, never mixed:
-    //  * a DECISION made before any side effect (no schedule, already running, bad/missing/disabled/busy
-    //    task) -> CompleteRequestAsync, Queued -> Skipped | Failed;
+    //  * a DECISION made before any side effect (no schedule, schedule disabled, already running,
+    //    bad/missing/disabled/busy task) -> CompleteRequestAsync, Queued -> Skipped | Failed (never Started);
     //  * a START (run a task, launch a process) -> ClaimRequestAsync FIRST (Queued -> Started 'launching'),
     //    then the side effect, then RecordLaunchAsync. A failure after the claim leaves the request Started,
     //    never Queued, so no later pass can start the loader a second time.
-    // Every write that follows a decision or a side effect uses CancellationToken.None: a cancelled pass must
-    // still record what it already did.
+    // The token is checked just BEFORE the claim and the claim itself runs uncancellable: a cancel landing
+    // between the claim's commit and its answer would leave a claimed request nobody launches or records.
+    // Every write that follows a decision or a side effect uses CancellationToken.None too: a cancelled pass
+    // must still record what it already did.
 
     private async Task StartQueuedAsync(IDispatcherSession session, PassState pass, CancellationToken ct)
     {
@@ -280,7 +284,10 @@ public sealed class DispatcherRunner
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Only a failure BEFORE a claim lands here (a claimed start records its own outcome).
+                // A failure before the claim (lock check, task state read) or OF the claim lands here; nothing was
+                // started. The request normally stays Queued for the next pass. If a claim committed but its answer
+                // was lost, the row is Started 'launching' with no LaunchRecordedAt: never launched, never launched
+                // twice. After a successful claim, every outcome is recorded through RecordLaunchAsync instead.
                 _logger.LogError(ex, "Request {RequestId} for {Loader}: could not be handled", q.RequestId, q.LoaderName);
                 pass.Errors.Add($"{q.LoaderName}: request {q.RequestId}: {ex.GetType().Name}: {ex.Message}");
             }
@@ -289,10 +296,15 @@ public sealed class DispatcherRunner
 
     private async Task StartOneAsync(IDispatcherSession session, QueuedRequest q, PassState pass, CancellationToken ct)
     {
-        if (q.Source is null || q.IsEnabled != true)
+        if (q.Source is null)
         {
-            await DecideAsync(session, q, pass, RunRequestStatus.Failed, "the loader has no enabled core.LoaderSchedule row")
-                .ConfigureAwait(false);
+            await DecideAsync(session, q, pass, RunRequestStatus.Failed, NoSchedule).ConfigureAwait(false);
+            return;
+        }
+
+        if (q.IsEnabled == false)
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Skipped, ScheduleDisabled).ConfigureAwait(false);
             return;
         }
 
@@ -312,7 +324,7 @@ public sealed class DispatcherRunner
     {
         try
         {
-            await session.CompleteRequestAsync(q.RequestId, status, detail, null, null, CancellationToken.None).ConfigureAwait(false);
+            await session.CompleteRequestAsync(q.RequestId, status, detail, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -324,10 +336,14 @@ public sealed class DispatcherRunner
         Count(q, pass, status, detail);
     }
 
-    /// <summary>Claims the request; false (and a log line) when someone else completed it first.</summary>
+    /// <summary>
+    /// Claims the request; false (and a log line) when someone else completed it first. A cancel is honoured
+    /// only BEFORE the claim; the claim command itself is not cancellable.
+    /// </summary>
     private async Task<bool> ClaimAsync(IDispatcherSession session, QueuedRequest q, CancellationToken ct)
     {
-        if (await session.ClaimRequestAsync(q.RequestId, ct).ConfigureAwait(false)) return true;
+        ct.ThrowIfCancellationRequested();
+        if (await session.ClaimRequestAsync(q.RequestId, CancellationToken.None).ConfigureAwait(false)) return true;
         _logger.LogInformation("Request {RequestId} for {Loader} is no longer Queued (completed elsewhere); not starting it",
             q.RequestId, q.LoaderName);
         return false;

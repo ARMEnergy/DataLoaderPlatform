@@ -37,6 +37,8 @@ public sealed class DispatcherRunnerTests
         public readonly List<CronLine> Cron = new();
         public readonly List<Req> Requests = new();
         public readonly HashSet<string> Running = new();
+        /// <summary>Loaders whose schedule row has IsEnabled = 0 (GetQueued still returns their requests).</summary>
+        public readonly HashSet<int> DisabledLoaders = new();
         public readonly List<LaunchedRequest> Launched = new();
         public readonly List<(long Id, string Detail)> Killed = new();
         public SlotOutcome? ForceOutcome;
@@ -67,7 +69,10 @@ public sealed class DispatcherRunnerTests
         public Task<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)> GetSchedulesAsync(CancellationToken ct) =>
             GetSchedulesThrows is not null
                 ? Task.FromException<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>(GetSchedulesThrows)
-                : Task.FromResult<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>((Schedules, Cron));
+                // Like usp_DispatcherGetSchedules: enabled rows only.
+                : Task.FromResult<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>((
+                    Schedules.Where(s => !DisabledLoaders.Contains(s.LoaderId)).ToList(),
+                    Cron.Where(c => !DisabledLoaders.Contains(c.LoaderId)).ToList()));
 
         public Task<SlotOutcome> RecordSlotAsync(SlotDecision d, CancellationToken ct)
         {
@@ -92,32 +97,44 @@ public sealed class DispatcherRunnerTests
                 {
                     var s = Schedules.FirstOrDefault(x => x.LoaderId == r.LoaderId);
                     return new QueuedRequest(r.Id, r.LoaderId, r.LoaderName, r.Type, r.DueAt, C(27, 0, 0),
-                        s?.Source, s?.TaskName, s is null ? null : true);
+                        s?.Source, s?.TaskName, s is null ? null : !DisabledLoaders.Contains(r.LoaderId));
                 }).ToList();
             return Task.FromResult(list);
         }
 
-        public Task<bool> IsLoaderRunningAsync(string name, CancellationToken ct) => Task.FromResult(Running.Contains(name));
+        /// <summary>Runs inside IsLoaderRunningAsync (e.g. to cancel the pass just before a claim).</summary>
+        public Action? OnIsRunning;
 
-        public Task CompleteRequestAsync(long id, RunRequestStatus status, string? detail, int? pid, DateTimeOffset? ps, CancellationToken ct)
+        public Task<bool> IsLoaderRunningAsync(string name, CancellationToken ct)
+        {
+            OnIsRunning?.Invoke();
+            return Task.FromResult(Running.Contains(name));
+        }
+
+        public Task CompleteRequestAsync(long id, RunRequestStatus status, string? detail, CancellationToken ct)
         {
             Assert.False(ct.CanBeCanceled, "CompleteRequest records a decision and must not be cancellable");
+            Assert.True(status is RunRequestStatus.Skipped or RunRequestStatus.Failed,
+                $"CompleteRequest with {status}: only the claim may start a request");
             var r = Requests.Single(x => x.Id == id);
             Assert.Equal(RunRequestStatus.Queued, r.Status);
             r.Status = status;
-            r.Detail = detail;
-            r.ProcessId = pid;
-            r.ProcessStartedAt = ps;
+            r.Detail = r.Detail is null ? detail : r.Detail + " | " + detail;
             return Task.CompletedTask;
         }
 
         /// <summary>Forces ClaimRequestAsync's answer (null: the real rule, Queued -> claimed).</summary>
         public bool? ClaimResult;
+        public Exception? ClaimThrows;
+        public int ClaimCalls;
         public Exception? RecordLaunchThrows;
         public int RecordLaunchCalls;
 
         public Task<bool> ClaimRequestAsync(long id, CancellationToken ct)
         {
+            ClaimCalls++;
+            Assert.False(ct.CanBeCanceled, "the claim must not be cancelled mid-command");
+            if (ClaimThrows is not null) return Task.FromException<bool>(ClaimThrows);
             var r = Requests.Single(x => x.Id == id);
             if (ClaimResult is { } forced) return Task.FromResult(forced);
             if (r.Status != RunRequestStatus.Queued) return Task.FromResult(false);
@@ -201,9 +218,11 @@ public sealed class DispatcherRunnerTests
         /// <summary>When set, the run shows up only on this many-th GetState after Run (1 = the first check).</summary>
         public int? ShowsUpOnCheck;
         public readonly List<string> Runs = new();
+        public Exception? GetStateThrows, RunThrows;
         private int _checksAfterRun;
         public TaskState GetState(string path)
         {
+            if (GetStateThrows is not null) throw GetStateThrows;
             if (Runs.Count > 0 && ShowsUpOnCheck is { } n && ++_checksAfterRun == n)
                 State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
             return State;
@@ -211,6 +230,7 @@ public sealed class DispatcherRunnerTests
         public void Run(string path)
         {
             Runs.Add(path);
+            if (RunThrows is not null) throw RunThrows;
             if (AcceptRun && ShowsUpOnCheck is null) State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
         }
     }
@@ -558,7 +578,107 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(1, await rig.RunAsync());
 
         Assert.Equal(RunRequestStatus.Failed, r.Status);
-        Assert.Contains("no enabled core.LoaderSchedule row", r.Detail);
+        Assert.Equal("the loader has no core.LoaderSchedule row", r.Detail);
+    }
+
+    // Fix G: a disabled schedule is a decision someone made, not a failure.
+    [Fact]
+    public async Task QueuedRequestWithADisabledSchedule_IsSkipped()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        rig.Session.DisabledLoaders.Add(1);
+        var r = rig.Session.AddOnDemand(1, "OilX");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Skipped, r.Status);
+        Assert.Equal("schedule disabled", r.Detail);
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Equal(0, rig.Session.ClaimCalls);
+        Assert.Equal(1, rig.Session.Totals!.Skipped);
+    }
+
+    // Fix E: a claim that fails (e.g. a command timeout) starts nothing; the request is never recorded Started
+    // by the runner.
+    [Fact]
+    public async Task ClaimThrows_NothingIsLaunched_AndItIsAPassError()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.ClaimThrows = new InvalidOperationException("claim timed out");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Equal(0, rig.Session.RecordLaunchCalls);
+        Assert.Equal(RunRequestStatus.Queued, r.Status);
+        Assert.Contains("claim timed out", rig.Session.ErrorText);
+        Assert.Equal(0, rig.Session.Totals!.Started);
+    }
+
+    [Fact]
+    public async Task ClaimThrows_TaskIsNotRun()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Session.AddOnDemand(1, "ICE");
+        rig.Session.ClaimThrows = new InvalidOperationException("claim timed out");
+
+        Assert.Equal(1, await rig.RunAsync());
+        Assert.Empty(rig.Tasks.Runs);
+        Assert.Equal(0, rig.Session.RecordLaunchCalls);
+    }
+
+    [Fact]
+    public async Task TaskRunThrowsAfterTheClaim_RecordsTheLaunchFailed()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        var r = rig.Session.AddOnDemand(1, "ICE");
+        rig.Tasks.RunThrows = new System.Runtime.InteropServices.COMException("RPC server unavailable");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(1, rig.Session.ClaimCalls);
+        Assert.Equal(1, rig.Session.RecordLaunchCalls);
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Contains("RPC server unavailable", r.Detail);
+        Assert.Equal(1, rig.Session.Totals!.Failed);
+    }
+
+    [Fact]
+    public async Task GetStateThrowsBeforeTheClaim_LeavesTheRequestQueued()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        var r = rig.Session.AddOnDemand(1, "ICE");
+        rig.Tasks.GetStateThrows = new System.Runtime.InteropServices.COMException("Task Scheduler service not running");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Queued, r.Status);
+        Assert.Equal(0, rig.Session.ClaimCalls);
+        Assert.Empty(rig.Tasks.Runs);
+        Assert.Contains("Task Scheduler service not running", rig.Session.ErrorText);
+    }
+
+    // Fix E: the token is checked just before the claim, and the claim itself runs with CancellationToken.None
+    // (the fake asserts it), so a cancel never lands between the claim's commit and its answer.
+    [Fact]
+    public async Task CancelledJustBeforeTheClaim_ClaimsNothing()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.OnIsRunning = () => rig.Cts.Cancel();
+
+        Assert.Equal(2, await rig.RunAsync());
+
+        Assert.Equal(0, rig.Session.ClaimCalls);
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Equal(RunRequestStatus.Queued, r.Status);
     }
 
     [Fact]

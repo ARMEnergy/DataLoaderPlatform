@@ -39,7 +39,8 @@ BEGIN TRY
             @Old DATETIMEOFFSET(0) = '2000-01-01T00:00:00-06:00',
             @T   DATETIMEOFFSET(0) = '2026-11-02T06:00:00-06:00',
             @Old3 DATETIMEOFFSET(3) = '2000-01-01T00:00:00.000-06:00',
-            @Before DATETIMEOFFSET(0), @Updated INT, @Rc INT, @Running BIT, @Running2 BIT;
+            @Before DATETIMEOFFSET(0), @Updated INT, @Rc INT, @Running BIT, @Running2 BIT,
+            @Claimed BIT, @Id2 BIGINT;
     DECLARE @Launched TABLE (RequestId BIGINT, LoaderName NVARCHAR(200), ProcessId INT,
                              ProcessStartedAt DATETIMEOFFSET(7), StartedAt DATETIMEOFFSET(0));
     DECLARE @Q TABLE (RequestId BIGINT, LoaderId INT, LoaderName NVARCHAR(200), RunRequestTypeId TINYINT,
@@ -164,10 +165,11 @@ BEGIN TRY
         THROW 51909, '9: slot not Skipped as covered', 1;
     PRINT 'PASS 9';
 
-    -- 10. CompleteRequest: Queued -> Started once; again -> 51012.
-    EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 2, @Detail = N'pid 4242',
+    -- 10. Claim + RecordLaunch: Queued -> Started with its pid; CompleteRequest on it -> 51012.
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 1, @Detail = N'pid 4242',
          @ProcessId = 4242, @ProcessStartedAt = '2026-11-02T06:00:05.123-06:00';
-    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
+    IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
                      AND ProcessId = 4242 AND StartedAt IS NOT NULL
                      AND Detail = N'2 earlier slots folded into this one | pid 4242')
         THROW 51910, '10a: request not Started, or Detail not appended', 1;
@@ -224,9 +226,13 @@ BEGIN TRY
     IF @Err <> 51010 THROW 51915, '15: RecordSlot with type 3 not refused with 51010', 1;
     PRINT 'PASS 15';
 
-    -- 16. CompleteRequest refuses a status other than 2, 3 or 4 (51011).
+    -- 16. CompleteRequest refuses a status other than 3 or 4 (51011): only the claim starts a request.
     SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = 0, @RunRequestStatusId = 1; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
-    IF @Err <> 51011 THROW 51916, '16: CompleteRequest with status 1 not refused with 51011', 1;
+    IF @Err <> 51011 THROW 51916, '16a: CompleteRequest with status 1 not refused with 51011', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = 0, @RunRequestStatusId = 2; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51011 THROW 51916, '16b: CompleteRequest with status 2 (Started) not refused with 51011', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = 0, @RunRequestStatusId = NULL; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51011 THROW 51916, '16c: CompleteRequest with a NULL status not refused with 51011', 1;
     PRINT 'PASS 16';
 
     -- 17. usp_IsLoaderRunning. APPLOCK_TEST returns 1 ("can be granted") for the session
@@ -245,7 +251,6 @@ BEGIN TRY
     PRINT 'PASS 17';
 
     -- 18. ClaimRequest: Queued -> Started, StartedAt set, 'launching' appended to RecordSlot's Detail.
-    DECLARE @Claimed BIT, @Id2 BIGINT;
     EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-03T06:00:00-06:00', @RunRequestTypeId = 1,
          @Detail = N'folded', @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
     IF @Out <> 'Queued' THROW 51918, '18a: setup slot not Queued', 1;

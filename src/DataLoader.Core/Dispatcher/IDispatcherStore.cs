@@ -27,10 +27,11 @@ public interface IDispatcherSession : IAsyncDisposable
     /// <summary>APPLOCK_TEST on <c>DataLoader:&lt;name&gt;</c> without acquiring it.</summary>
     Task<bool> IsLoaderRunningAsync(string loaderName, CancellationToken cancellationToken);
 
-    /// <summary>A decision made before any side effect: Queued -> Started | Skipped | Failed.</summary>
-    Task CompleteRequestAsync(
-        long requestId, RunRequestStatus status, string? detail, int? processId, DateTimeOffset? processStartedAt,
-        CancellationToken cancellationToken);
+    /// <summary>
+    /// A decision made before any side effect: Queued -> Skipped | Failed. Never Started: only
+    /// <see cref="ClaimRequestAsync"/> starts a request.
+    /// </summary>
+    Task CompleteRequestAsync(long requestId, RunRequestStatus status, string? detail, CancellationToken cancellationToken);
 
     /// <summary>
     /// Queued -> Started ('launching'), BEFORE a task is run or a process launched. False: the request is no

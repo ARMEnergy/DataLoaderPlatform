@@ -108,17 +108,18 @@ public sealed class SqlDispatcherStore : IDispatcherStore
         return cmd;
     }
 
+    /// <summary>Skipped or Failed only (51011 otherwise): only the claim can make a request Started.</summary>
     internal static SqlCommand BuildCompleteRequest(
-        SqlConnection? conn, long requestId, RunRequestStatus status, string? detail, int? processId,
-        DateTimeOffset? processStartedAt)
+        SqlConnection? conn, long requestId, RunRequestStatus status, string? detail)
     {
+        if (status is not (RunRequestStatus.Skipped or RunRequestStatus.Failed))
+            throw new ArgumentOutOfRangeException(nameof(status), status,
+                "CompleteRequest records Skipped or Failed; only ClaimRequest starts a request");
+
         var cmd = Proc(conn, "core.usp_DispatcherCompleteRequest");
         cmd.Parameters.Add("@RequestId", SqlDbType.BigInt).Value = requestId;
         cmd.Parameters.Add("@RunRequestStatusId", SqlDbType.TinyInt).Value = (byte)status;
         cmd.Parameters.Add("@Detail", SqlDbType.NVarChar, 1000).Value = Text(detail, 1000);
-        cmd.Parameters.Add("@ProcessId", SqlDbType.Int).Value = (object?)processId ?? DBNull.Value;
-        cmd.Parameters.Add(new SqlParameter("@ProcessStartedAt", SqlDbType.DateTimeOffset)
-            { Scale = 7, Value = (object?)processStartedAt ?? DBNull.Value });
         return cmd;
     }
 
@@ -280,11 +281,9 @@ public sealed class SqlDispatcherStore : IDispatcherStore
             return cmd.Parameters["@IsRunning"].Value is true;
         }
 
-        public async Task CompleteRequestAsync(
-            long requestId, RunRequestStatus status, string? detail, int? processId, DateTimeOffset? processStartedAt,
-            CancellationToken ct)
+        public async Task CompleteRequestAsync(long requestId, RunRequestStatus status, string? detail, CancellationToken ct)
         {
-            await using var cmd = On(BuildCompleteRequest(null, requestId, status, detail, processId, processStartedAt));
+            await using var cmd = On(BuildCompleteRequest(null, requestId, status, detail));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 

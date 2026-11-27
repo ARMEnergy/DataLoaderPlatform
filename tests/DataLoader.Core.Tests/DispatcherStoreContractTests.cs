@@ -49,7 +49,21 @@ public sealed class DispatcherStoreContractTests
     [Fact] public void RecordSlot() => AssertMatchesProc(SqlDispatcherStore.BuildRecordSlot(null, Slot), Sql010);
     [Fact] public void GetQueued() => AssertMatchesProc(SqlDispatcherStore.BuildGetQueued(null, 10), Sql010);
     [Fact] public void IsLoaderRunning() => AssertMatchesProc(SqlDispatcherStore.BuildIsLoaderRunning(null, "OilX"), Sql010);
-    [Fact] public void CompleteRequest() => AssertMatchesProc(SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Started, "d", 1, DateTimeOffset.Now), Sql010);
+    [Fact] public void CompleteRequest() => AssertMatchesProc(SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Skipped, "d"), Sql010);
+
+    // Fix H: only the claim can start a request; CompleteRequest records Skipped or Failed.
+    [Theory]
+    [InlineData(RunRequestStatus.Queued)]
+    [InlineData(RunRequestStatus.Started)]
+    public void CompleteRequest_RefusesAnythingButSkippedOrFailed(RunRequestStatus status) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlDispatcherStore.BuildCompleteRequest(null, 1, status, "d"));
+
+    [Fact]
+    public void CompleteRequest_SqlAllowsOnlySkippedOrFailed()
+    {
+        var (_, body) = Proc(Sql010, "core.usp_DispatcherCompleteRequest");
+        Assert.Contains("@RunRequestStatusId NOT IN (3, 4)", body);
+    }
     [Fact] public void ClaimRequest() => AssertMatchesProc(SqlDispatcherStore.BuildClaimRequest(null, 1), Sql010);
     [Fact] public void RecordLaunch() => AssertMatchesProc(SqlDispatcherStore.BuildRecordLaunch(null, 1, true, "d", 1, DateTimeOffset.Now), Sql010);
     [Fact] public void GetLaunched() => AssertMatchesProc(SqlDispatcherStore.BuildGetLaunched(null, 3), Sql010);
@@ -61,15 +75,6 @@ public sealed class DispatcherStoreContractTests
     {
         Assert.Equal("Dispatcher", SqlDispatcherStore.LockName);
         Assert.Contains("N'DataLoader:' + @LoaderId", Sql003);
-    }
-
-    [Fact]
-    public void ProcessStartedAt_IsSentAtFullPrecision()
-    {
-        var cmd = SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Started, null, 1, DateTimeOffset.Now);
-        var p = cmd.Parameters["@ProcessStartedAt"];
-        Assert.Equal(SqlDbType.DateTimeOffset, p.SqlDbType);
-        Assert.Equal(7, p.Scale);
     }
 
     [Fact]
@@ -91,7 +96,7 @@ public sealed class DispatcherStoreContractTests
     {
         var longText = new string('x', 5000);
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildRecordSlot(null, Slot with { Detail = longText }).Parameters["@Detail"].Value).Length);
-        Assert.Equal(1000, ((string)SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Failed, longText, null, null).Parameters["@Detail"].Value).Length);
+        Assert.Equal(1000, ((string)SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Failed, longText).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildMarkKilled(null, 1, longText).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildRecordLaunch(null, 1, false, longText, null, null).Parameters["@Detail"].Value).Length);
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(0, 0, 0, 0, 0), longText, 30).Parameters["@ErrorText"].Value).Length);

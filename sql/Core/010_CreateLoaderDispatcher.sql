@@ -547,25 +547,24 @@ END
 GO
 
 -- ----------------------------------------------------------------------------
--- core.usp_DispatcherCompleteRequest -- Queued -> Started | Skipped | Failed.
--- For a decision made BEFORE any side effect (no schedule, already running, bad or
--- busy task). A start goes through usp_DispatcherClaimRequest + RecordLaunch.
---   51011 @RunRequestStatusId is not 2, 3 or 4
+-- core.usp_DispatcherCompleteRequest -- Queued -> Skipped | Failed.
+-- For a decision made BEFORE any side effect (no schedule, disabled, missed, already
+-- running, bad or busy task). Only usp_DispatcherClaimRequest can make a request
+-- Started; what was started is then recorded by usp_DispatcherRecordLaunch.
+--   51011 @RunRequestStatusId is not 3 or 4
 --   51012 the request is not Queued (already completed, or no such id)
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherCompleteRequest
     @RequestId          BIGINT,
     @RunRequestStatusId TINYINT,
-    @Detail             NVARCHAR(1000)    = NULL,
-    @ProcessId          INT               = NULL,
-    @ProcessStartedAt   DATETIMEOFFSET(7) = NULL
+    @Detail             NVARCHAR(1000) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @Msg NVARCHAR(2048);
 
-    IF @RunRequestStatusId NOT IN (2, 3, 4)
-        THROW 51011, N'core.usp_DispatcherCompleteRequest: @RunRequestStatusId must be 2 (Started), 3 (Skipped) or 4 (Failed).', 1;
+    IF @RunRequestStatusId IS NULL OR @RunRequestStatusId NOT IN (3, 4)
+        THROW 51011, N'core.usp_DispatcherCompleteRequest: @RunRequestStatusId must be 3 (Skipped) or 4 (Failed); only usp_DispatcherClaimRequest starts a request.', 1;
 
     UPDATE core.LoaderRunRequest
        SET RunRequestStatusId = @RunRequestStatusId,
@@ -573,9 +572,7 @@ BEGIN
            -- APPEND to what RecordSlot wrote; trim the OLD text so the newest survives.
            Detail             = CASE WHEN @Detail IS NULL THEN Detail
                                      WHEN Detail IS NULL THEN LEFT(@Detail, 2000)
-                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END,
-           ProcessId         = @ProcessId,
-           ProcessStartedAt   = @ProcessStartedAt
+                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END
      WHERE RequestId = @RequestId
        AND RunRequestStatusId = 1;
 
