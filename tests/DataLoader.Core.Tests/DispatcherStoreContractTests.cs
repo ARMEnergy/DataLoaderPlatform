@@ -104,7 +104,74 @@ public sealed class DispatcherStoreContractTests
     public void ColumnsTheStoreReads_AreReturnedByTheProc(string proc, string columns)
     {
         var (_, body) = Proc(Sql010, proc);
+        var lists = SelectLists(body);
         foreach (var c in columns.Split(','))
-            Assert.Contains(c, body);
+            Assert.True(lists.Any(l => Regex.IsMatch(l, @"\b" + Regex.Escape(c) + @"\b")),
+                $"{proc}: no SELECT list returns {c}");
+    }
+
+    /// <summary>
+    /// The text between each SELECT and its own FROM (same parenthesis depth), so a column that appears only in
+    /// a WHERE/JOIN, or only as part of a longer name, does not count. A subquery's list is returned too, and
+    /// the outer list keeps the subquery's alias (<c>(SELECT ...) AS LastDueAt</c>).
+    /// </summary>
+    private static List<string> SelectLists(string body)
+    {
+        static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '@';
+        var lists = new List<string>();
+        foreach (Match m in Regex.Matches(body, @"\bSELECT\b", RegexOptions.IgnoreCase))
+        {
+            var start = m.Index + m.Length;
+            var depth = 0;
+            var i = start;
+            for (; i < body.Length; i++)
+            {
+                var c = body[i];
+                if (c == '(') depth++;
+                else if (c == ')')
+                {
+                    if (depth == 0) break;   // end of the subquery this SELECT is in
+                    depth--;
+                }
+                else if (depth == 0 && string.Compare(body, i, "FROM", 0, 4, StringComparison.OrdinalIgnoreCase) == 0
+                         && (i == 0 || !IsWordChar(body[i - 1])) && (i + 4 >= body.Length || !IsWordChar(body[i + 4])))
+                    break;
+            }
+            lists.Add(WithoutSubqueries(body[start..i]));
+        }
+        return lists;
+    }
+
+    /// <summary>Drops each <c>(SELECT ...)</c> (its own list is collected separately); keeps <c>MAX(x)</c>, <c>TOP (n)</c>.</summary>
+    private static string WithoutSubqueries(string list)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < list.Length; i++)
+        {
+            if (list[i] == '(' && Regex.IsMatch(list[(i + 1)..], @"^\s*SELECT\b", RegexOptions.IgnoreCase))
+            {
+                var depth = 0;
+                for (; i < list.Length; i++)
+                {
+                    if (list[i] == '(') depth++;
+                    else if (list[i] == ')' && --depth == 0) break;
+                }
+                sb.Append("(…)");
+                continue;
+            }
+            sb.Append(list[i]);
+        }
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void SelectLists_IgnoreWhereOnlyAndSubstringMatches()
+    {
+        var lists = SelectLists("SELECT a.Id, (SELECT MAX(x) FROM t2 WHERE y = 1) AS Latest FROM t WHERE b.Hidden = 1");
+        Assert.Contains(lists, l => Regex.IsMatch(l, @"\bLatest\b"));
+        Assert.Contains(lists, l => Regex.IsMatch(l, @"\bx\b"));
+        Assert.DoesNotContain(lists, l => Regex.IsMatch(l, @"\bHidden\b"));
+        Assert.DoesNotContain(lists, l => Regex.IsMatch(l, @"\by\b"));
+        Assert.DoesNotContain(lists, l => Regex.IsMatch(l, @"\bI\b"));
     }
 }

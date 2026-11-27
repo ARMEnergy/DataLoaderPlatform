@@ -53,7 +53,7 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         var cmdExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         var parentEnv = Environment.GetEnvironmentVariables()
             .Cast<System.Collections.DictionaryEntry>()
-            .ToDictionary(e => (string)e.Key, e => (string?)e.Value ?? "", StringComparer.OrdinalIgnoreCase);
+            .Select(e => new KeyValuePair<string, string>((string)e.Key, (string?)e.Value ?? ""));
         var block = BuildEnvironmentBlock(BuildEnvironment(parentEnv, scheduledAt));
 
         var inJob = Native.IsInJob();
@@ -66,10 +66,27 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
     /// <summary><c>cmd /c ""path""</c>: cmd strips the outer pair, so a path with spaces still works.</summary>
     internal static string BuildCommandLine(string cmdExe, string cmdPath) => $"\"{cmdExe}\" /c \"\"{cmdPath}\"\"";
 
-    internal static Dictionary<string, string> BuildEnvironment(
-        IReadOnlyDictionary<string, string> parent, DateTimeOffset? scheduledAt)
+    /// <summary>
+    /// What <c>scripts\templates\Launcher.cmd.template</c> sets for itself. The dispatcher runs under
+    /// <c>Dispatcher.cmd</c> (the same template), so it inherits them; they are dropped so a loader's own
+    /// launcher starts clean.
+    /// </summary>
+    internal static readonly string[] LauncherVariables =
     {
-        var env = new Dictionary<string, string>(parent, StringComparer.OrdinalIgnoreCase);
+        "PLATFORM_ROOT", "LOADER_NAME", "LOGFILE", "CURRENT_FILE", "TS", "LOADER_ARG", "RELEASE",
+        "READ_ATTEMPTS", "RELEASE_DIR", "EXITCODE"
+    };
+
+    /// <summary>
+    /// Case-insensitive, last value wins (a Win32 environment can hold <c>Path</c> and <c>PATH</c>, which a
+    /// case-insensitive dictionary constructor would reject with an exception).
+    /// </summary>
+    internal static Dictionary<string, string> BuildEnvironment(
+        IEnumerable<KeyValuePair<string, string>> parent, DateTimeOffset? scheduledAt)
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in parent) env[k] = v;
+        foreach (var k in LauncherVariables) env.Remove(k);
         env.Remove(ScheduledAtVariable);
         if (scheduledAt is { } at)
             env[ScheduledAtVariable] = CentralTime.ToCentral(at).ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);

@@ -67,21 +67,21 @@ public sealed class DispatcherRunner
         var pass = new PassState();
         var cancelled = false;
 
+        // Each step in its own try: one failing step (a bad query, a broken COM call) does not stop the others.
+        // A cancel stops the pass; the steps check the token between items.
         try
         {
-            await KillOverrunsAsync(session, pass, cancellationToken).ConfigureAwait(false);
-            await RecordDueSlotsAsync(session, pass, cancellationToken).ConfigureAwait(false);
-            await StartQueuedAsync(session, pass, cancellationToken).ConfigureAwait(false);
+            await RunStepAsync("kill", passId, pass, () => KillOverrunsAsync(session, pass, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            await RunStepAsync("slots", passId, pass, () => RecordDueSlotsAsync(session, pass, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            await RunStepAsync("starts", passId, pass, () => StartQueuedAsync(session, pass, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             cancelled = true;
             pass.Errors.Add("pass cancelled");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Dispatcher pass {PassId} aborted", passId);
-            pass.Errors.Add($"pass aborted: {ex.GetType().Name}: {ex.Message}");
         }
 
         try
@@ -101,6 +101,24 @@ public sealed class DispatcherRunner
 
         if (cancelled) return 2;
         return pass.Errors.Count == 0 && pass.Failed == 0 ? 0 : 1;
+    }
+
+    private async Task RunStepAsync(string name, long passId, PassState pass, Func<Task> step, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            await step().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Dispatcher pass {PassId}: the {Step} step failed", passId, name);
+            pass.Errors.Add($"{name} step failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     // ------------------------------------------------------------------ kill (spec A.4)
@@ -361,7 +379,7 @@ public sealed class DispatcherRunner
         }
         if (before.IsRunning)
         {
-            await DecideAsync(session, q, pass, RunRequestStatus.Skipped, $"task {name} is busy").ConfigureAwait(false);
+            await DecideAsync(session, q, pass, RunRequestStatus.Skipped, $"task busy: {name}").ConfigureAwait(false);
             return;
         }
 
@@ -398,17 +416,24 @@ public sealed class DispatcherRunner
             await RecordLaunchAsync(session, q, pass, true, $"task accepted: {name}").ConfigureAwait(false);
         else
             await RecordLaunchAsync(session, q, pass, false,
-                $"task {name} did not start within {_settings.TaskStartConfirmSeconds}s").ConfigureAwait(false);
+                $"not accepted: {name} did not start within {_settings.TaskStartConfirmSeconds}s").ConfigureAwait(false);
     }
 
+    /// <summary>Check, wait 2 s, check, ..., and a final check after the last wait (spec A.6).</summary>
     private async Task<bool> ConfirmTaskStartedAsync(string name, TaskState before, CancellationToken ct)
     {
-        var attempts = Math.Max(1, _settings.TaskStartConfirmSeconds / 2);
-        for (var i = 0; i < attempts; i++)
+        bool Started()
         {
             var after = _tasks.GetState(name);
-            if (after.IsRunning || after.LastRunTime > before.LastRunTime) return true;
+            return after.IsRunning || after.LastRunTime > before.LastRunTime;
+        }
+
+        var waits = Math.Max(1, _settings.TaskStartConfirmSeconds / 2);
+        if (Started()) return true;
+        for (var i = 0; i < waits; i++)
+        {
             await Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            if (Started()) return true;
         }
         return false;
     }
@@ -422,6 +447,41 @@ public sealed class DispatcherRunner
 
         public PassTotals Totals() => new(Created, Started, Skipped, Failed, Killed);
 
-        public string? ErrorText() => Errors.Count == 0 ? null : string.Join(" | ", Errors);
+        public string? ErrorText() => FormatErrors(Errors);
+    }
+
+    /// <summary><c>core.DispatcherPass.ErrorText</c> is NVARCHAR(2000).</summary>
+    internal const int MaxErrorText = 2000;
+
+    /// <summary>
+    /// Joins the errors with <c> | </c>, at most <see cref="MaxErrorText"/> chars. When they do not fit, whole
+    /// errors are kept from the start and <c> … (+N more)</c> counts exactly the ones left out (a lone first
+    /// error too long to fit is cut, and counts as shown).
+    /// </summary>
+    internal static string? FormatErrors(IReadOnlyList<string> errors)
+    {
+        if (errors.Count == 0) return null;
+        var all = string.Join(" | ", errors);
+        if (all.Length <= MaxErrorText) return all;
+
+        static string Suffix(int more) => $" … (+{more} more)";
+
+        var sb = new System.Text.StringBuilder();
+        var shown = 0;
+        for (; shown < errors.Count; shown++)
+        {
+            var piece = (shown == 0 ? "" : " | ") + errors[shown];
+            var left = errors.Count - shown - 1;
+            if (sb.Length + piece.Length + (left > 0 ? Suffix(left).Length : 0) > MaxErrorText) break;
+            sb.Append(piece);
+        }
+
+        if (shown == 0)
+        {
+            var suffix = errors.Count > 1 ? Suffix(errors.Count - 1) : " …";
+            return errors[0][..(MaxErrorText - suffix.Length)] + suffix;
+        }
+
+        return sb.Append(Suffix(errors.Count - shown)).ToString();
     }
 }

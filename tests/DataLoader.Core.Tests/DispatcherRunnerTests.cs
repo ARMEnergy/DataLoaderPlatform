@@ -56,8 +56,12 @@ public sealed class DispatcherRunnerTests
 
         public Task<long> BeginPassAsync(string h, string? v, CancellationToken ct) { Began++; return Task.FromResult(1L); }
 
+        public Exception? GetSchedulesThrows, GetLaunchedThrows;
+
         public Task<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)> GetSchedulesAsync(CancellationToken ct) =>
-            Task.FromResult<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>((Schedules, Cron));
+            GetSchedulesThrows is not null
+                ? Task.FromException<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>(GetSchedulesThrows)
+                : Task.FromResult<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>((Schedules, Cron));
 
         public Task<SlotOutcome> RecordSlotAsync(SlotDecision d, CancellationToken ct)
         {
@@ -136,6 +140,7 @@ public sealed class DispatcherRunnerTests
         public Task<IReadOnlyList<LaunchedRequest>> GetLaunchedAsync(int lookbackHours, CancellationToken ct)
         {
             LookbackAsked = lookbackHours;
+            if (GetLaunchedThrows is not null) return Task.FromException<IReadOnlyList<LaunchedRequest>>(GetLaunchedThrows);
             return Task.FromResult<IReadOnlyList<LaunchedRequest>>(Launched);
         }
 
@@ -181,12 +186,20 @@ public sealed class DispatcherRunnerTests
     {
         public TaskState State = new(true, true, false, new DateTime(2026, 11, 26, 6, 0, 0));
         public bool AcceptRun = true;
+        /// <summary>When set, the run shows up only on this many-th GetState after Run (1 = the first check).</summary>
+        public int? ShowsUpOnCheck;
         public readonly List<string> Runs = new();
-        public TaskState GetState(string path) => State;
+        private int _checksAfterRun;
+        public TaskState GetState(string path)
+        {
+            if (Runs.Count > 0 && ShowsUpOnCheck is { } n && ++_checksAfterRun == n)
+                State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
+            return State;
+        }
         public void Run(string path)
         {
             Runs.Add(path);
-            if (AcceptRun) State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
+            if (AcceptRun && ShowsUpOnCheck is null) State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
         }
     }
 
@@ -334,7 +347,7 @@ public sealed class DispatcherRunnerTests
 
         Assert.Equal(@"\DLP\IHS PointLogic", Assert.Single(rig.Tasks.Runs));
         Assert.Equal(RunRequestStatus.Started, r.Status);
-        Assert.Contains(@"\DLP\IHS PointLogic", r.Detail);
+        Assert.Equal(@"task accepted: \DLP\IHS PointLogic", r.Detail);
         Assert.Empty(rig.Launcher.Calls);
     }
 
@@ -364,7 +377,7 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(0, await rig.RunAsync());
 
         Assert.Equal(RunRequestStatus.Skipped, r.Status);
-        Assert.Contains("busy", r.Detail);
+        Assert.Equal(@"task busy: \DLP\ICE", r.Detail);
         Assert.Empty(rig.Tasks.Runs);
     }
 
@@ -379,7 +392,29 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(1, await rig.RunAsync());
 
         Assert.Equal(RunRequestStatus.Failed, r.Status);
-        Assert.Contains("did not start", r.Detail);
+        Assert.Equal(@"not accepted: \DLP\ICE did not start within 30s", r.Detail);
+    }
+
+    // The confirmation loop checks, waits, ... and checks once more AFTER the last wait before failing.
+    [Theory]
+    [InlineData(3, RunRequestStatus.Started)]   // seen only by the final check (after the 2nd and last wait)
+    [InlineData(4, RunRequestStatus.Failed)]    // would need a 4th check: not made
+    public async Task TaskConfirmation_HasAFinalCheckAfterTheLastWait(int showsUpOnCheck, RunRequestStatus expected)
+    {
+        var rig = new Rig();
+        rig.Settings.TaskStartConfirmSeconds = 4;   // 2 waits of 2 s
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Tasks.ShowsUpOnCheck = showsUpOnCheck;
+        var r = rig.Session.AddOnDemand(1, "ICE");
+        var waits = 0;
+
+        var runner = new DispatcherRunner(rig.Store, rig.Launcher, rig.Tasks, rig.Processes, Options.Create(rig.Settings),
+            Options.Create(rig.Platform), rig.Time, NullLogger<DispatcherRunner>.Instance)
+            { Delay = (_, _) => { waits++; return Task.CompletedTask; } };
+        await runner.RunAsync(rig.Cts.Token);
+
+        Assert.Equal(expected, r.Status);
+        Assert.Equal(2, waits);
     }
 
     [Fact]
@@ -633,6 +668,76 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(4242, r.ProcessId);
         Assert.Null(r.ProcessStartedAt);
         Assert.Contains("cannot be killed at its run deadline", r.Detail);
+    }
+
+    // One failing step does not stop the others.
+    [Fact]
+    public async Task FailingKillStep_StillRecordsSlotsAndStarts()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        rig.Session.GetLaunchedThrows = new InvalidOperationException("launched list broke");
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Single(rig.Launcher.Calls);
+        Assert.Contains("launched list broke", rig.Session.ErrorText);
+        Assert.Equal(1, rig.Session.Totals!.Started);
+    }
+
+    [Fact]
+    public async Task FailingSlotStep_StillStartsQueuedRequests()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.GetSchedulesThrows = new InvalidOperationException("schedules broke");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Single(rig.Launcher.Calls);
+        Assert.Contains("schedules broke", rig.Session.ErrorText);
+    }
+
+    [Fact]
+    public async Task CancelledBeforeThePass_ReturnsTwo_AndStillClosesThePass()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        rig.Cts.Cancel();
+
+        Assert.Equal(2, await rig.RunAsync());
+
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.NotNull(rig.Session.Totals);
+        Assert.Contains("cancelled", rig.Session.ErrorText);
+        Assert.True(rig.Session.Disposed);
+    }
+
+    [Fact]
+    public void ErrorText_IsCappedAt2000_AndCountsWhatWasLeftOut()
+    {
+        var errors = Enumerable.Range(1, 100).Select(i => $"error {i:000}: " + new string('x', 40)).ToList();
+
+        var text = DispatcherRunner.FormatErrors(errors)!;
+
+        Assert.True(text.Length <= 2000, $"{text.Length} chars");
+        var shown = text.Split(" | ").Length;
+        Assert.EndsWith($" … (+{100 - shown} more)", text);
+        Assert.Contains($"error {shown:000}:", text);
+        Assert.DoesNotContain($"error {shown + 1:000}:", text);
+    }
+
+    [Fact]
+    public void ErrorText_OneHugeError_IsTruncated()
+    {
+        var text = DispatcherRunner.FormatErrors(new[] { new string('y', 5000), "second" })!;
+        Assert.True(text.Length <= 2000);
+        Assert.EndsWith(" … (+1 more)", text);
+
+        Assert.Null(DispatcherRunner.FormatErrors(Array.Empty<string>()));
+        Assert.Equal("a | b", DispatcherRunner.FormatErrors(new[] { "a", "b" }));
     }
 
     [Fact]

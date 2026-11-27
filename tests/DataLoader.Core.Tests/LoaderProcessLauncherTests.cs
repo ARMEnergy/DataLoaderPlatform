@@ -43,6 +43,43 @@ public sealed class LoaderProcessLauncherTests
     }
 
     [Fact]
+    public void Environment_CaseInsensitiveDuplicates_LastWins_AndDoNotThrow()
+    {
+        var parent = new List<KeyValuePair<string, string>> { new("Path", "first"), new("PATH", "second") };
+
+        var env = LoaderProcessLauncher.BuildEnvironment(parent, null);
+
+        Assert.Equal("second", env["path"]);
+        Assert.Single(env);
+    }
+
+    // The \DLP\Dispatcher task runs Dispatcher.cmd, which sets these for itself; a child launcher must not inherit them.
+    [Fact]
+    public void Environment_DropsTheDispatcherLaunchersOwnVariables()
+    {
+        string[] own = { "PLATFORM_ROOT", "LOADER_NAME", "LOGFILE", "CURRENT_FILE", "TS", "LOADER_ARG", "RELEASE",
+                         "READ_ATTEMPTS", "RELEASE_DIR", "EXITCODE" };
+        var parent = own.Select(k => new KeyValuePair<string, string>(k.ToLowerInvariant(), "dispatcher's"))
+            .Append(new("PATH", "x")).Append(new("DataLoaderPlatform", @"C:\ETL")).ToList();
+
+        var env = LoaderProcessLauncher.BuildEnvironment(parent, null);
+
+        Assert.All(own, k => Assert.False(env.ContainsKey(k), k));
+        Assert.Equal("x", env["PATH"]);
+        Assert.Equal(@"C:\ETL", env["DataLoaderPlatform"]);
+    }
+
+    [Fact]
+    public void Environment_LauncherVariables_MatchTheTemplate()
+    {
+        var template = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "scripts", "templates", "Launcher.cmd.template"));
+        var set = System.Text.RegularExpressions.Regex.Matches(template, @"(?i)\bset\s+""?([A-Z_]+)=")
+            .Select(m => m.Groups[1].Value.ToUpperInvariant()).ToHashSet();
+        Assert.Equal(set.OrderBy(x => x), LoaderProcessLauncher.LauncherVariables.Select(v => v.ToUpperInvariant()).OrderBy(x => x));
+    }
+
+    [Fact]
     public void EnvironmentBlock_IsSortedAndDoubleNullTerminated()
     {
         var block = LoaderProcessLauncher.BuildEnvironmentBlock(new Dictionary<string, string> { ["b"] = "2", ["A"] = "1" });

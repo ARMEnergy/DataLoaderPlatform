@@ -1,8 +1,10 @@
+using System.Runtime.Versioning;
 using DataLoader.Core.Dispatcher;
 using Xunit;
 
 namespace DataLoader.Core.Tests;
 
+[SupportedOSPlatform("windows")]
 public sealed class TaskSchedulerClientTests
 {
     [Theory]
@@ -21,12 +23,22 @@ public sealed class TaskSchedulerClientTests
     [InlineData(@"\DLP\Café")]
     [InlineData(@"\Other\ICE")]
     [InlineData("\\DLP\\ICE\n")]
+    [InlineData(@"\DLP\abc ")]
+    [InlineData(@"\DLP\ ")]
+    [InlineData(@"\DLP\ abc")]
     public void InvalidTaskNames(string? name) => Assert.False(TaskNameRule.IsValid(name));
 
     [Fact]
-    public void MissingTask_IsReportedAsNotExisting()
+    public void MissingTaskFolder_IsReportedAsNotExisting()
     {
         var state = new TaskSchedulerClient().GetState(@"\DLP-Test-" + Guid.NewGuid().ToString("N") + @"\Nope");
+        Assert.False(state.Exists);
+    }
+
+    [Fact]
+    public void MissingTaskInAnExistingFolder_IsReportedAsNotExisting()
+    {
+        var state = new TaskSchedulerClient().GetState(@"\Microsoft\Windows\DLP-NoSuchTask-" + Guid.NewGuid().ToString("N"));
         Assert.False(state.Exists);
     }
 }
