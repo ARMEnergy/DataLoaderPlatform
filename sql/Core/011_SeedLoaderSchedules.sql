@@ -121,4 +121,5 @@ SELECT li.Name AS LoaderName, ss.Code AS Source, s.TaskName, s.CatchUpMinutes, s
   LEFT JOIN core.LoaderScheduleCron AS c ON c.LoaderId = s.LoaderId
  GROUP BY li.Name, ss.Code, s.TaskName, s.CatchUpMinutes, s.IsEnabled
  ORDER BY li.Name;
+SET XACT_ABORT OFF;
 GO

@@ -11,8 +11,10 @@
 --   core.usp_RequestLoaderRun  the ONLY way in for other systems (DbaAgent)
 --   core.usp_Dispatcher*       what DataLoader.Host.exe --dispatch calls
 --
--- ⚠ TIMES ARE US CENTRAL datetimeoffset(0) (-06:00 CST / -05:00 CDT). The offset
--- is what keeps the repeated 01:00-02:00 hour on the fall-back day unambiguous;
+-- ⚠ TIMES ARE US CENTRAL datetimeoffset (-06:00 CST / -05:00 CDT), (0) except
+-- ScheduleSourceChangedAt (3: whole seconds could land past a slot due in the same
+-- second) and ProcessStartedAt (7: full Process.StartTime precision, compared
+-- exactly). The offset is what keeps the repeated 01:00-02:00 hour on the fall-back day unambiguous;
 -- comparisons and indexes use the instant. Older core tables keep their own
 -- conventions (core.LoaderRun is UTC, core.LoaderRun_Summary is Central DATETIME).
 --
@@ -160,6 +162,8 @@ BEGIN
     IF TRIGGER_NESTLEVEL(@@PROCID, 'AFTER', 'DML') > 1 RETURN;
     -- LoaderId is the join key below (and the primary key): changing it would
     -- make the audit join match nothing, silently.
+    -- ANY UPDATE whose SET list names LoaderId is refused: UPDATE() is true even for
+    -- a same-value or zero-row update, so scripts must never put LoaderId in a SET list.
     IF UPDATE(LoaderId)
         THROW 51013, N'core.LoaderSchedule.LoaderId cannot be changed; delete and re-insert the row.', 1;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
@@ -282,6 +286,8 @@ GO
 --   51004 the loader's schedule is disabled
 --   51005 the loader already has a Queued request (or kept colliding with one)
 -- Does NOT check whether the loader is running (the dispatcher does).
+-- Do NOT call it inside a transaction: SNAPSHOT isolation or an outer transaction
+-- breaks the duplicate-key retry.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_RequestLoaderRun
     @LoaderName NVARCHAR(150)  = NULL,
@@ -291,6 +297,7 @@ CREATE OR ALTER PROCEDURE core.usp_RequestLoaderRun
 AS
 BEGIN
     SET NOCOUNT ON;
+    SET XACT_ABORT OFF;   -- proc-scoped: the duplicate-key retry works even if the caller has XACT_ABORT ON
 
     DECLARE @Msg NVARCHAR(2048), @Id INT, @Name VARCHAR(150), @HasSchedule BIT = 0,
             @IsEnabled BIT, @NewId BIGINT, @Existing BIGINT, @Attempt INT = 0;
@@ -451,6 +458,7 @@ CREATE OR ALTER PROCEDURE core.usp_DispatcherRecordSlot
 AS
 BEGIN
     SET NOCOUNT ON;
+    SET XACT_ABORT OFF;   -- proc-scoped: the duplicate-key retry works even if the caller has XACT_ABORT ON
 
     IF @RunRequestTypeId NOT IN (1, 2)
         THROW 51010, N'core.usp_DispatcherRecordSlot: @RunRequestTypeId must be 1 (Scheduled) or 2 (CatchUp).', 1;
@@ -553,7 +561,7 @@ BEGIN
            -- APPEND to what RecordSlot wrote; trim the OLD text so the newest survives.
            Detail             = CASE WHEN @Detail IS NULL THEN Detail
                                      WHEN Detail IS NULL THEN LEFT(@Detail, 2000)
-                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - LEN(@Detail)), N' | ', @Detail) END,
+                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END,
            ProcessId         = @ProcessId,
            ProcessStartedAt   = @ProcessStartedAt
      WHERE RequestId = @RequestId
@@ -570,6 +578,9 @@ GO
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherGetLaunched -- processes the dispatcher started that it has
 -- not killed, started within @LookbackHours. Input to the run-deadline kill.
+-- The caller must pass @LookbackHours >= the largest run deadline + kill grace (in
+-- hours, rounded up): a process started earlier than the lookback is never
+-- returned, so it is never killed.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherGetLaunched
     @LookbackHours INT = 48
@@ -600,7 +611,7 @@ BEGIN
        SET KilledAt = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
            Detail   = CASE WHEN @Detail IS NULL THEN Detail
                            WHEN Detail IS NULL THEN LEFT(@Detail, 2000)
-                           ELSE CONCAT(LEFT(Detail, 2000 - 3 - LEN(@Detail)), N' | ', @Detail) END
+                           ELSE CONCAT(LEFT(Detail, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END
      WHERE RequestId = @RequestId
        AND KilledAt IS NULL;
     SET @Updated = @@ROWCOUNT;

@@ -244,8 +244,9 @@ BEGIN TRY
     IF @Running2 <> 0 THROW 51917, '17c: a free loader name reported as running', 1;
     PRINT 'PASS 17';
 
-    -- 18. Trigger: LoaderId cannot be changed (51013). Last, because an error raised inside
-    -- a trigger may doom the transaction on some builds.
+    -- 18. Trigger: LoaderId cannot be changed (51013). Last: an error inside a trigger ALWAYS
+    -- dooms the transaction (triggers run with XACT_ABORT ON), so this scenario must stay
+    -- last; the CATCH still reads ERROR_NUMBER and only PRINT/ROLLBACK follow.
     SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET LoaderId = @C WHERE LoaderId = @D; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     IF @Err <> 51013 THROW 51918, '18: UPDATE of LoaderId not refused with 51013', 1;
     PRINT 'PASS 18';

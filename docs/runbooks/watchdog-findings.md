@@ -270,6 +270,6 @@ Expect about 8,800 passes a year.
 
 | Principal | Grant |
 |---|---|
-| `ARM\sqltask_svc` (runs `\DLP\Watchdog`) | EXECUTE on the proc and both TVP types, SELECT on the view. It's also `db_owner` today, so these are the intended least privilege rather than what actually gates it. |
+| `ARM\sqltask_svc` (runs `\DLP\Watchdog`) | EXECUTE on the proc and both TVP types, SELECT on the view and on `core.WatchdogFinding` (granted by 007 and 008). It's also `db_owner` today, so these are the intended least privilege rather than what actually gates it. |
 | `DBAgent` (DBA Agent, read-only; a **SQL login**, not a Windows account) | SELECT on both tables and the view. Nothing else in `DataLoaderPlatform`. |
 | `ARM\sqltask_svc`'s write path | The watchdog itself still writes as the Watchdog task's own Windows identity (`Integrated Security=SSPI`). `DBAgent` cannot write here. |
