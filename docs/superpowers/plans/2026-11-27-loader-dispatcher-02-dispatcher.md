@@ -385,7 +385,8 @@ public sealed class SlotPlannerTests
     [Fact]
     public void FallBack_NonIntervalLineRunsOnce()
     {
-        var r = Plan(Sched(1, C(2026, 10, 31, 2, 0, offsetHours: -5)), C(2026, 11, 1, 3, 0), "30 1 * * *");
+        // now = 02:05 CST: after BOTH 01:30s, but the first is only 95 min old (within CatchUp 120)
+        var r = Plan(Sched(1, C(2026, 10, 31, 2, 0, offsetHours: -5)), C(2026, 11, 1, 2, 5), "30 1 * * *");
 
         var d = Assert.Single(r.Decisions);
         Assert.Equal(C(2026, 11, 1, 1, 30, offsetHours: -5), d.DueAt);
