@@ -131,6 +131,16 @@ scope). The dispatcher is single-instance (app lock), so its own read-then-recor
 on-demand request is caught by `UX_LoaderRunRequest_OneQueued` and the slot is recorded as "covered". DbaAgent's
 executor must not wrap `usp_RequestLoaderRun` in a transaction either.
 
+### A.15 How the dispatcher starts a loader (replaces Part B §4.3's first bullet)
+`Process.Start` with `UseShellExecute = false` makes the child inherit the dispatcher's standard handles, which are
+`Log\Dispatcher.log` (the launcher's `>>` redirect). A loader runs for minutes to hours, so `Dispatcher.log` would
+stay open almost permanently and `Rotate-Logs.ps1` could never rotate it. The dispatcher therefore calls Win32
+`CreateProcessW` directly: `cmd.exe /c "<PlatformRoot>\<Name>.cmd"`, **no inherited handles**, `CREATE_NO_WINDOW`,
+its own environment block (adds `DLP_SCHEDULED_AT`), and `CREATE_BREAKAWAY_FROM_JOB` so the loader leaves the
+`\DLP\Dispatcher` task's job object (falls back without it when the job forbids breakaway; Detail records which).
+The process's creation time is read from its handle before the handle is closed (spec A.4 kill check).
+Acceptance test 1 (child survives) still runs, now as a confirmation.
+
 ---
 
 ## Part B: requirements as received
