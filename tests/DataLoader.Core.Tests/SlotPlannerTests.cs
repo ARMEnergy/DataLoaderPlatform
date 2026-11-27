@@ -64,6 +64,7 @@ public sealed class SlotPlannerTests
 
         var d = Assert.Single(r.Decisions);
         Assert.Equal(C(2026, 11, 27, 6, 0), d.DueAt);
+        Assert.Equal(RunRequestType.CatchUp, d.Type);
         Assert.True(d.Skip);
         Assert.Equal("missed, outside the grace window", d.Detail);
     }
@@ -175,7 +176,71 @@ public sealed class SlotPlannerTests
         var r = Plan(Sched(1, C(2026, 1, 1, 0, 0)), C(2026, 11, 27, 9, 0), "0 6 * * *");
         var d = Assert.Single(r.Decisions);
         Assert.True(d.Skip);
-        Assert.Contains("6 earlier slot(s) folded into this one", d.Detail);
+        Assert.Contains("at least 6 earlier slot(s) folded into this one (enumeration capped at 7 days)", d.Detail);
         Assert.Contains("missed, outside the grace window", d.Detail);
+    }
+
+    // mirror of the one-millisecond-after test: a switch at 06:00:00.001 is after the 06:00 slot
+    [Fact]
+    public void ASwitchOneMillisecondPastTheSlot_MeansNoSlot()
+    {
+        var changed = C(2026, 11, 27, 6, 0).AddMilliseconds(1);
+        Assert.Empty(Plan(Sched(1, changed), C(2026, 11, 27, 6, 2), "0 6 * * *").Decisions);
+    }
+
+    [Fact]
+    public void SinceInTheFuture_IsReported_AndOtherLoadersStillPlanned()
+    {
+        var future = Sched(1, C(2026, 11, 27, 9, 0));
+        var good = Sched(2, C(2026, 11, 27, 5, 0));
+        var r = SlotPlanner.Plan(new[] { future, good },
+            new[] { Cron(1, "0 6 * * *", 11), Cron(2, "0 6 * * *", 21) }, C(2026, 11, 27, 6, 2), Tolerance);
+
+        Assert.Equal(2, Assert.Single(r.Decisions).LoaderId);
+        Assert.Contains(r.Errors, e => e.StartsWith("L1:") && e.Contains("is in the future; no slots until then")
+                                       && e.Contains("2026-11-27 09:00:00 -06:00"));
+    }
+
+    [Fact]
+    public void SinceWithinOneMinuteAhead_IsNotAnError()
+    {
+        var r = Plan(Sched(1, C(2026, 11, 27, 6, 2).AddSeconds(30)), C(2026, 11, 27, 6, 2), "0 6 * * *");
+        Assert.Empty(r.Errors);
+    }
+
+    // A slot within OnTimeToleranceMinutes is always Scheduled, even when CatchUpMinutes is smaller.
+    [Fact]
+    public void CatchUpZero_OnTimeStillScheduled_ButOlderIsSkipped()
+    {
+        var onTime = Assert.Single(Plan(Sched(1, C(2026, 11, 27, 5, 0), catchUp: 0), C(2026, 11, 27, 6, 8), "0 6 * * *").Decisions);
+        Assert.Equal(RunRequestType.Scheduled, onTime.Type);
+        Assert.False(onTime.Skip);
+
+        var late = Assert.Single(Plan(Sched(1, C(2026, 11, 27, 5, 0), catchUp: 0), C(2026, 11, 27, 6, 11), "0 6 * * *").Decisions);
+        Assert.True(late.Skip);
+    }
+
+    // NOTE FOR THE OWNER: seeded hour-range lines (hour lists and steps such as 1-23/2 or 0-2) are NOT
+    // "non-interval" to Cronos. Verified: on the 2026-11-01 fall-back day each fires in BOTH copies of the
+    // repeated 01:00 hour (01:00 CDT and 01:00 CST), unlike "30 1 * * *", which runs once (A.7). So such a
+    // loader runs twice that hour; with both slots due in one pass they fold into the later one (one run).
+    [Fact]
+    public void FallBack_OddHourStepLine_FiresInBothCopiesOfTheRepeatedHour()
+    {
+        var r = Plan(Sched(1, C(2026, 11, 1, 0, 30, offsetHours: -5)), C(2026, 11, 1, 1, 10), "0 1-23/2 * * *");
+
+        var d = Assert.Single(r.Decisions);
+        Assert.Equal(C(2026, 11, 1, 1, 0), d.DueAt);                                   // 01:00 CST, the later copy
+        Assert.Equal("1 earlier slot(s) folded into this one", d.Detail);               // 01:00 CDT
+    }
+
+    [Fact]
+    public void FallBack_HourRangeLine_FiresInBothCopiesOfTheRepeatedHour()
+    {
+        var r = Plan(Sched(1, C(2026, 11, 1, 0, 30, offsetHours: -5)), C(2026, 11, 1, 1, 10), "0 0-2 * * *");
+
+        var d = Assert.Single(r.Decisions);
+        Assert.Equal(C(2026, 11, 1, 1, 0), d.DueAt);
+        Assert.Equal("1 earlier slot(s) folded into this one", d.Detail);
     }
 }

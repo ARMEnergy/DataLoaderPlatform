@@ -12,6 +12,7 @@ public static class SlotPlanner
 
     internal const string MissedDetail = "missed, outside the grace window";
 
+    /// <summary>A slot within OnTimeToleranceMinutes is always Scheduled, even when CatchUpMinutes is smaller.</summary>
     public static PlanResult Plan(
         IReadOnlyList<LoaderScheduleRow> schedules,
         IReadOnlyList<CronLine> cronLines,
@@ -26,47 +27,63 @@ public static class SlotPlanner
         {
             if (s.Source != ScheduleSource.Dispatcher) continue;
 
-            var expressions = new List<CronExpression>();
-            foreach (var line in linesByLoader[s.LoaderId])
+            try
             {
-                var parsed = TryParse(line.Expression);
-                if (parsed is null)
-                    errors.Add($"{s.LoaderName}: invalid cron line '{line.Expression}' (LoaderScheduleCronId {line.LoaderScheduleCronId}) skipped");
+                var expressions = new List<CronExpression>();
+                foreach (var line in linesByLoader[s.LoaderId])
+                {
+                    var parsed = TryParse(line.Expression);
+                    if (parsed is null)
+                        errors.Add($"{s.LoaderName}: invalid cron line '{line.Expression}' (LoaderScheduleCronId {line.LoaderScheduleCronId}) skipped");
+                    else
+                        expressions.Add(parsed);
+                }
+
+                if (expressions.Count == 0)
+                {
+                    errors.Add($"{s.LoaderName}: is on the Dispatcher source but has no valid cron line, so it never runs");
+                    continue;
+                }
+
+                var since = s.LastDueAt is { } last && last > s.ScheduleSourceChangedAt ? last : s.ScheduleSourceChangedAt;
+                if (since > now.AddMinutes(1))
+                {
+                    errors.Add($"{s.LoaderName}: its last slot or source change ({since:yyyy-MM-dd HH:mm:ss zzz}) is in the future; no slots until then");
+                    continue;
+                }
+
+                var floor = now - MaxLookback;
+                var floored = since < floor;
+                var from = floored ? floor : since;
+                if (from >= now) continue;
+
+                var slots = expressions
+                    .SelectMany(e => e.GetOccurrences(from, now, CentralTime.Zone, fromInclusive: false, toInclusive: true))
+                    .Select(CentralTime.ToCentral)
+                    .Distinct()
+                    .OrderBy(o => o)
+                    .ToList();
+                if (slots.Count == 0) continue;
+
+                var latest = slots[^1];
+                var folded = slots.Count - 1;
+                var age = now - latest;
+                var foldNote = folded <= 0 ? null
+                    : floored ? $"at least {folded} earlier slot(s) folded into this one (enumeration capped at 7 days)"
+                    : $"{folded} earlier slot(s) folded into this one";
+
+                if (age <= TimeSpan.FromMinutes(onTimeToleranceMinutes))
+                    decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.Scheduled, false, foldNote));
+                else if (age <= TimeSpan.FromMinutes(s.CatchUpMinutes))
+                    decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.CatchUp, false, foldNote));
                 else
-                    expressions.Add(parsed);
+                    decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.CatchUp, true,
+                        foldNote is null ? MissedDetail : $"{MissedDetail}; {foldNote}"));
             }
-
-            if (expressions.Count == 0)
+            catch (Exception ex)
             {
-                errors.Add($"{s.LoaderName}: is on the Dispatcher source but has no valid cron line, so it never runs");
-                continue;
+                errors.Add($"{s.LoaderName}: could not plan: {ex.GetType().Name}: {ex.Message}");
             }
-
-            var since = s.LastDueAt is { } last && last > s.ScheduleSourceChangedAt ? last : s.ScheduleSourceChangedAt;
-            var floor = now - MaxLookback;
-            var from = since > floor ? since : floor;
-            if (from >= now) continue;
-
-            var slots = expressions
-                .SelectMany(e => e.GetOccurrences(from, now, CentralTime.Zone, fromInclusive: false, toInclusive: true))
-                .Select(CentralTime.ToCentral)
-                .Distinct()
-                .OrderBy(o => o)
-                .ToList();
-            if (slots.Count == 0) continue;
-
-            var latest = slots[^1];
-            var folded = slots.Count - 1;
-            var age = now - latest;
-            var foldNote = folded > 0 ? $"{folded} earlier slot(s) folded into this one" : null;
-
-            if (age <= TimeSpan.FromMinutes(onTimeToleranceMinutes))
-                decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.Scheduled, false, foldNote));
-            else if (age <= TimeSpan.FromMinutes(s.CatchUpMinutes))
-                decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.CatchUp, false, foldNote));
-            else
-                decisions.Add(new SlotDecision(s.LoaderId, s.LoaderName, latest, RunRequestType.CatchUp, true,
-                    foldNote is null ? MissedDetail : $"{MissedDetail}; {foldNote}"));
         }
 
         return new PlanResult(decisions, errors);

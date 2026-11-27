@@ -9,7 +9,13 @@ public static class CentralTime
 {
     public const string ZoneId = "Central Standard Time";
 
-    public static TimeZoneInfo Zone { get; } = TimeZoneInfo.FindSystemTimeZoneById(ZoneId);
+    public static TimeZoneInfo Zone { get; } = FindZone();
+
+    private static TimeZoneInfo FindZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById(ZoneId); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.FindSystemTimeZoneById("America/Chicago"); }
+    }
 
     public static DateTimeOffset ToCentral(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, Zone);
 

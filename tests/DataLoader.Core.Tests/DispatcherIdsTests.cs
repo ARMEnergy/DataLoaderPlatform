@@ -19,9 +19,17 @@ public sealed class DispatcherIdsTests
         }
     }
 
-    [Fact] public void RunRequestType_MatchesSql010() => AssertSeeded<RunRequestType>();
-    [Fact] public void RunRequestStatus_MatchesSql010() => AssertSeeded<RunRequestStatus>();
-    [Fact] public void ScheduleSource_MatchesSql010() => AssertSeeded<ScheduleSource>();
+    /// <summary>Rows in the lookup's MERGE ... USING (VALUES ...) block: no seeded id may lack an enum member.</summary>
+    private static void AssertSeededCount<TEnum>(string table) where TEnum : struct, Enum
+    {
+        var m = Regex.Match(Sql010, @"MERGE core\." + table + @"\b.*?USING \(VALUES(?<v>.*?)\)\s*AS s", RegexOptions.Singleline);
+        Assert.True(m.Success, $"MERGE for {table} not found");
+        Assert.Equal(Enum.GetValues<TEnum>().Length, Regex.Matches(m.Groups["v"].Value, @"\(\d+,\s*'").Count);
+    }
+
+    [Fact] public void RunRequestType_MatchesSql010() { AssertSeeded<RunRequestType>(); AssertSeededCount<RunRequestType>("RunRequestType"); }
+    [Fact] public void RunRequestStatus_MatchesSql010() { AssertSeeded<RunRequestStatus>(); AssertSeededCount<RunRequestStatus>("RunRequestStatus"); }
+    [Fact] public void ScheduleSource_MatchesSql010() { AssertSeeded<ScheduleSource>(); AssertSeededCount<ScheduleSource>("ScheduleSource"); }
 
     [Fact]
     public void CentralTime_ConvertsToTheCentralOffset()
