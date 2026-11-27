@@ -93,6 +93,20 @@ public sealed class LoaderProcessLauncherTests
     public void PlatformRoot_Resolution(string? configured, string? env, string baseDir, string expected) =>
         Assert.Equal(expected, LoaderProcessLauncher.ResolvePlatformRoot(configured, env, baseDir));
 
+    // Fix J: the root goes into "cmd /c" inside quotes, so a % (variable expansion) or a " (breaks the quoting)
+    // is refused, wherever the root came from.
+    [Theory]
+    [InlineData(@"D:\%TEMP%\x", null, @"C:\dev\bin\")]
+    [InlineData(@"D:\a""b", null, @"C:\dev\bin\")]
+    [InlineData(null, @"E:\100%", @"C:\dev\bin\")]
+    [InlineData(null, @"E:\""x""", @"C:\dev\bin\")]
+    [InlineData(null, null, @"C:\P%x\Releases\2026_11_27\")]
+    public void PlatformRoot_WithPercentOrQuote_IsRefused(string? configured, string? env, string baseDir)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => LoaderProcessLauncher.ResolvePlatformRoot(configured, env, baseDir));
+        Assert.Contains("platform root", ex.Message);
+    }
+
     [Fact]
     public void PlatformRoot_Unresolvable_Throws() =>
         Assert.Throws<InvalidOperationException>(() => LoaderProcessLauncher.ResolvePlatformRoot(null, null, @"C:\dev\bin\Release\net8.0\"));

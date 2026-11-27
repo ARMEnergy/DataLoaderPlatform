@@ -13,7 +13,8 @@ namespace DataLoader.Core.Dispatcher;
 /// process was created, in which case the run cannot be killed at its deadline.</param>
 /// <param name="BrokeAwayFromJob">The child left the dispatcher's job object.</param>
 /// <param name="DispatcherInJob">The dispatcher itself runs in a job (the <c>\DLP\Dispatcher</c> task's).
-/// In a job and not broken away: the job's time limit can end the loader.</param>
+/// In a job and not broken away is the normal case under Task Scheduler (its job forbids breakaway); acceptance
+/// test 1 showed the loader survives the task ending, normally or at its time limit.</param>
 public sealed record LaunchedProcess(int ProcessId, DateTimeOffset? StartedAt, bool BrokeAwayFromJob, bool DispatcherInJob);
 
 public interface ILoaderProcessLauncher
@@ -25,8 +26,11 @@ public interface ILoaderProcessLauncher
 /// <summary>
 /// Starts a loader's launcher as its own process that outlives the dispatcher (spec A.15).
 /// <c>CreateProcessW</c> rather than <see cref="System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo)"/>:
-/// no handles are inherited (so the loader never holds <c>Log\Dispatcher.log</c> open), and the
-/// child can break away from the <c>\DLP\Dispatcher</c> task's job object.
+/// no handles are inherited (so the loader never holds <c>Log\Dispatcher.log</c> open). It first tries to
+/// start the child outside the <c>\DLP\Dispatcher</c> task's job object (<c>CREATE_BREAKAWAY_FROM_JOB</c>) and
+/// falls back to starting it inside the job when the job forbids breakaway, as Task Scheduler's does. Per
+/// acceptance test 1 (2026-11-27), a loader inside the job survives the task ending, both normally and at its
+/// time limit, so either outcome is normal and is recorded in Detail only.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
@@ -102,7 +106,21 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         return sb.Append('\0').ToString();
     }
 
+    /// <summary>
+    /// The folder holding <c>&lt;Loader&gt;.cmd</c>: the setting, else the <c>DataLoaderPlatform</c> variable, else two
+    /// levels above a <c>Releases\&lt;ts&gt;\</c> exe. A root containing <c>%</c> or <c>"</c> is refused: it is placed
+    /// inside quotes on a <c>cmd /c</c> line, where <c>%</c> expands a variable and <c>"</c> ends the quoting.
+    /// </summary>
     internal static string ResolvePlatformRoot(string? configured, string? environmentVariable, string baseDirectory)
+    {
+        var root = FindPlatformRoot(configured, environmentVariable, baseDirectory);
+        if (root.IndexOfAny(new[] { '%', '"' }) >= 0)
+            throw new InvalidOperationException(
+                $"Refusing platform root '{root}': it contains % or \", which cmd.exe would expand or unquote.");
+        return root;
+    }
+
+    private static string FindPlatformRoot(string? configured, string? environmentVariable, string baseDirectory)
     {
         if (!string.IsNullOrWhiteSpace(configured)) return configured.TrimEnd('\\', '/');
         if (!string.IsNullOrWhiteSpace(environmentVariable)) return environmentVariable.TrimEnd('\\', '/');
