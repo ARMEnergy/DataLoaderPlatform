@@ -1,0 +1,179 @@
+-- =============================================================================
+-- 010_LoaderDispatcher.Tests.sql
+-- Behaviour tests for sql/Core/010 (dispatcher tables, trigger and procs).
+--
+-- 🔒 ROLLBACK-ONLY, and still a WRITE: run on a DEV/test copy of
+-- DataLoaderPlatform with 009 and 010 deployed, never on ARMH-OPSDB01 unless
+-- specifically asked. One transaction, always rolled back. IDENTITY values
+-- consumed inside it are not given back (gaps on DEV are expected).
+--
+-- XACT_ABORT is OFF on purpose: the procs under test raise errors that must be
+-- caught and checked without dooming the transaction.
+--
+-- Output: 'PASS <n>' per scenario, then 'ALL DISPATCHER SQL TESTS PASSED'.
+-- A failure THROWs 51900+<n> naming the scenario.
+-- =============================================================================
+
+USE DataLoaderPlatform;
+GO
+
+SET NOCOUNT ON;
+SET XACT_ABORT OFF;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    DECLARE @A INT, @B INT, @C INT, @D INT, @Err INT, @N INT, @Id BIGINT, @Out VARCHAR(20),
+            @Old DATETIMEOFFSET(0) = '2000-01-01T00:00:00-06:00',
+            @T   DATETIMEOFFSET(0) = '2026-11-02T06:00:00-06:00';
+
+    INSERT core.LoaderInfo (Name) VALUES ('zzDispA'); SET @A = SCOPE_IDENTITY();   -- source 1, enabled
+    INSERT core.LoaderInfo (Name) VALUES ('zzDispB'); SET @B = SCOPE_IDENTITY();   -- source 2, enabled
+    INSERT core.LoaderInfo (Name) VALUES ('zzDispC'); SET @C = SCOPE_IDENTITY();   -- no schedule row
+    INSERT core.LoaderInfo (Name) VALUES ('zzDispD'); SET @D = SCOPE_IDENTITY();   -- disabled
+
+    INSERT core.LoaderSchedule (LoaderId, ScheduleSourceId, TaskName) VALUES (@A, 1, N'\DLP\zz Disp-A_1');
+    INSERT core.LoaderSchedule (LoaderId, ScheduleSourceId, TaskName) VALUES (@B, 2, NULL);
+    INSERT core.LoaderSchedule (LoaderId, ScheduleSourceId, TaskName, IsEnabled) VALUES (@D, 1, N'\DLP\zzDispD', 0);
+
+    -- 1. On-demand request by exact name: one Queued OnDemand row, requested by this login.
+    EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispA', @Reason = N'test 1';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @A AND RunRequestTypeId = 3
+                     AND RunRequestStatusId = 1 AND DueAt IS NULL AND RequestedBy = SUSER_SNAME() AND Reason = N'test 1')
+        THROW 51901, '1: expected one Queued OnDemand request for zzDispA', 1;
+    PRINT 'PASS 1';
+
+    -- 2. A second request while one is Queued: 51005, and still exactly one Queued row.
+    SET @Err = 0;
+    BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispA'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    SELECT @N = COUNT(*) FROM core.LoaderRunRequest WHERE LoaderId = @A AND RunRequestStatusId = 1;
+    IF @Err <> 51005 OR @N <> 1 THROW 51902, '2: expected 51005 and one Queued row', 1;
+    PRINT 'PASS 2';
+
+    -- 3. Unknown name, wrong case and a trailing space are all unknown (51002).
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzNoSuchLoader'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51002 THROW 51903, '3a: unknown name not refused with 51002', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzdispb'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51002 THROW 51903, '3b: wrong-case name not refused with 51002', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispB '; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51002 THROW 51903, '3c: trailing-space name not refused with 51002', 1;
+    PRINT 'PASS 3';
+
+    -- 4. No schedule row (51003), disabled (51004), neither/both parameters (51001).
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispC'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51003 THROW 51904, '4a: unscheduled loader not refused with 51003', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderId = @D; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51004 THROW 51904, '4b: disabled loader not refused with 51004', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51001 THROW 51904, '4c: no parameters not refused with 51001', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispB', @LoaderId = @B; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51001 THROW 51904, '4d: both parameters not refused with 51001', 1;
+    PRINT 'PASS 4';
+
+    -- 5. ProposalId from the parameter, else from SESSION_CONTEXT.
+    EXEC core.usp_RequestLoaderRun @LoaderId = @B, @ProposalId = 777;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1 AND ProposalId = 777)
+        THROW 51905, '5a: ProposalId parameter not stored', 1;
+    UPDATE core.LoaderRunRequest SET RunRequestStatusId = 2 WHERE LoaderId = @B AND RunRequestStatusId = 1;
+    EXEC sys.sp_set_session_context @key = N'DbaAgent.ProposalId', @value = 888;
+    EXEC core.usp_RequestLoaderRun @LoaderId = @B;
+    EXEC sys.sp_set_session_context @key = N'DbaAgent.ProposalId', @value = NULL;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1 AND ProposalId = 888)
+        THROW 51905, '5b: ProposalId not taken from SESSION_CONTEXT', 1;
+    UPDATE core.LoaderRunRequest SET RunRequestStatusId = 2 WHERE LoaderId = @B AND RunRequestStatusId = 1;
+    PRINT 'PASS 5';
+
+    -- 6. Trigger: ScheduleSourceChangedAt moves only when the source changes; ModifiedAt always.
+    UPDATE core.LoaderSchedule SET ScheduleSourceChangedAt = @Old, ModifiedAt = @Old WHERE LoaderId = @A;
+    UPDATE core.LoaderSchedule SET CatchUpMinutes = 60 WHERE LoaderId = @A;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND ScheduleSourceChangedAt = @Old AND ModifiedAt > @Old)
+        THROW 51906, '6a: non-source update moved ScheduleSourceChangedAt or left ModifiedAt', 1;
+    UPDATE core.LoaderSchedule SET ScheduleSourceId = 2 WHERE LoaderId = @A;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND ScheduleSourceChangedAt > @Old)
+        THROW 51906, '6b: source change did not set ScheduleSourceChangedAt', 1;
+    UPDATE core.LoaderSchedule SET ScheduleSourceId = 1 WHERE LoaderId = @A;
+    PRINT 'PASS 6';
+
+    -- 7. TaskName CHECKs: bad character, wrong-case prefix, prefix only, NULL on source 1.
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\bad;name' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7a: TaskName with ; accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\dlp\zzDispA' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7b: lower-case \dlp\ prefix accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7c: bare \DLP\ accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = NULL WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7d: NULL TaskName on source 1 accepted', 1;
+    PRINT 'PASS 7';
+
+    -- 8. RecordSlot: Queued; same slot again and an earlier slot -> AlreadyHandled.
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = @T, @RunRequestTypeId = 1, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Queued' OR @Id IS NULL THROW 51908, '8a: on-time slot not Queued', 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = @T, @RunRequestTypeId = 1, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'AlreadyHandled' THROW 51908, '8b: repeated slot not AlreadyHandled', 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-02T05:00:00-06:00', @RunRequestTypeId = 2, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'AlreadyHandled' THROW 51908, '8c: earlier slot not AlreadyHandled', 1;
+    PRINT 'PASS 8';
+
+    -- 9. A later slot while a request is Queued -> Skipped "covered by request <id>".
+    SELECT @Id = RequestId FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-02T06:30:00-06:00', @RunRequestTypeId = 1, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Skipped' OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @B
+         AND DueAt = '2026-11-02T06:30:00-06:00' AND RunRequestStatusId = 3 AND StartedAt IS NOT NULL
+         AND Detail LIKE CONCAT(N'covered by request ', @Id, N'%'))
+        THROW 51909, '9: slot not Skipped as covered', 1;
+    PRINT 'PASS 9';
+
+    -- 10. CompleteRequest: Queued -> Started once; again -> 51012.
+    EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 2, @Detail = N'pid 4242',
+         @ProcessId = 4242, @ProcessStartedAt = '2026-11-02T06:00:05.123-06:00';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
+                     AND ProcessId = 4242 AND StartedAt IS NOT NULL)
+        THROW 51910, '10a: request not Started', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 4; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51012 THROW 51910, '10b: completing a non-Queued request not refused with 51012', 1;
+    PRINT 'PASS 10';
+
+    -- 11. Launched list, then MarkKilled removes it from the list.
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND KilledAt IS NULL)
+        THROW 51911, '11a: setup', 1;
+    EXEC core.usp_DispatcherMarkKilled @RequestId = @Id, @Detail = N'killed after 75 min';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND KilledAt IS NOT NULL
+                     AND Detail = N'pid 4242 | killed after 75 min')
+        THROW 51911, '11b: MarkKilled did not record the kill', 1;
+    PRINT 'PASS 11';
+
+    -- 12. DST fall-back: the two 01:30s are distinct slots.
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @C, @DueAt = '2026-11-01T01:30:00-05:00', @RunRequestTypeId = 1, @Skip = 1, @Detail = N'test', @Outcome = @Out OUTPUT;
+    IF @Out <> 'Skipped' THROW 51912, '12a: first 01:30 not recorded', 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @C, @DueAt = '2026-11-01T01:30:00-06:00', @RunRequestTypeId = 1, @Skip = 1, @Detail = N'test', @Outcome = @Out OUTPUT;
+    IF @Out <> 'Skipped' THROW 51912, '12b: second 01:30 treated as the same slot', 1;
+    PRINT 'PASS 12';
+
+    -- 13. DueAt CHECK: an OnDemand row with a slot, and a Scheduled row without one, are refused.
+    SET @Err = 0; BEGIN TRY INSERT core.LoaderRunRequest (LoaderId, RunRequestTypeId, DueAt) VALUES (@C, 3, @T); END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51913, '13a: OnDemand with DueAt accepted', 1;
+    SET @Err = 0; BEGIN TRY INSERT core.LoaderRunRequest (LoaderId, RunRequestTypeId, RunRequestStatusId) VALUES (@C, 1, 3); END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51913, '13b: Scheduled without DueAt accepted', 1;
+    PRINT 'PASS 13';
+
+    -- 14. Pass bookkeeping.
+    DECLARE @PassId BIGINT;
+    EXEC core.usp_DispatcherBeginPass @HostName = N'zzHost', @AppVersion = 'zzTest', @PassId = @PassId OUTPUT;
+    EXEC core.usp_DispatcherCompletePass @PassId = @PassId, @RequestsCreated = 3, @Started = 2, @Skipped = 1,
+         @Failed = 0, @Killed = 1, @ErrorText = NULL;
+    IF NOT EXISTS (SELECT 1 FROM core.DispatcherPass WHERE PassId = @PassId AND CompletedAt IS NOT NULL
+                     AND RequestsCreated = 3 AND Started = 2 AND Skipped = 1 AND Killed = 1)
+        THROW 51914, '14: pass not completed with its totals', 1;
+    PRINT 'PASS 14';
+
+    ROLLBACK TRANSACTION;
+    PRINT 'ALL DISPATCHER SQL TESTS PASSED';
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    EXEC sys.sp_set_session_context @key = N'DbaAgent.ProposalId', @value = NULL;
+    THROW;
+END CATCH
+GO
