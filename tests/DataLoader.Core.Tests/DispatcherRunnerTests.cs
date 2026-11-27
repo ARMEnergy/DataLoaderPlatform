@@ -639,7 +639,8 @@ public sealed class DispatcherRunnerTests
     [Theory]
     [InlineData(true, true, "pid 4242 (left the dispatcher's job)", 0)]
     [InlineData(false, false, "pid 4242 (no job)", 0)]
-    [InlineData(false, true, "pid 4242 (INSIDE the dispatcher's job: its time limit can end this loader)", 1)]
+    // Inside the job is normal and NOT an error: acceptance test 1 showed the loader outlives the task.
+    [InlineData(false, true, "pid 4242 (inside the dispatcher's job)", 0)]
     public async Task LaunchDetail_SaysWhereTheLoaderRuns(bool brokeAway, bool inJob, string detail, int exitCode)
     {
         var rig = new Rig();
@@ -651,7 +652,7 @@ public sealed class DispatcherRunnerTests
 
         Assert.Equal(RunRequestStatus.Started, r.Status);
         Assert.Equal(detail, r.Detail);
-        if (exitCode == 1) Assert.Contains("INSIDE the dispatcher's job", rig.Session.ErrorText);
+        Assert.Null(rig.Session.ErrorText);
     }
 
     [Fact]

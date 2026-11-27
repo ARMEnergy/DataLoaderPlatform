@@ -147,6 +147,10 @@ its own environment block (adds `DLP_SCHEDULED_AT`), and `CREATE_BREAKAWAY_FROM_
 `\DLP\Dispatcher` task's job object (falls back without it when the job forbids breakaway; Detail records which).
 The process's creation time is read from its handle before the handle is closed (spec A.4 kill check).
 Acceptance test 1 (child survives) still runs, now as a confirmation.
+Result (2026-11-27): Task Scheduler's job forbids breakaway, so the loader starts inside it. It still survives both
+the task's normal exit and its time-limit termination, and the task returns to `Ready` while the loader runs. So
+"inside the dispatcher's job" is normal: it is noted in Detail and is not an error. See the plan index for details;
+production confirms it with a one-loader canary (Plan 5).
 
 ---
 

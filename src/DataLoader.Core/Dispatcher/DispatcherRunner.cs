@@ -332,13 +332,10 @@ public sealed class DispatcherRunner
         }
 
         var detail = LaunchDetail(launched);
-        if (!launched.BrokeAwayFromJob && launched.DispatcherInJob)
-        {
-            // The \DLP\Dispatcher task's job (and its time limit) now contains the loader: visible, exit code 1.
-            _logger.LogError("{Loader} (pid {Pid}, request {RequestId}) runs INSIDE the dispatcher's job: its time limit can end this loader",
-                q.LoaderName, launched.ProcessId, q.RequestId);
-            pass.Errors.Add($"{q.LoaderName}: pid {launched.ProcessId} runs INSIDE the dispatcher's job: its time limit can end this loader");
-        }
+        // Starting inside the \DLP\Dispatcher task's job is the NORMAL case: Task Scheduler's job forbids
+        // breakaway. Acceptance test 1 (2026-11-27) showed the loader survives both the task's normal end
+        // and its time-limit termination (0x41306), and the task returns to Ready while the loader runs, so
+        // this is recorded in Detail only and is not a pass error.
         if (launched.StartedAt is null)
             _logger.LogWarning("{Loader} (pid {Pid}, request {RequestId}): start time unknown; this run cannot be killed at its run deadline",
                 q.LoaderName, launched.ProcessId, q.RequestId);
@@ -350,7 +347,7 @@ public sealed class DispatcherRunner
     {
         var job = launched.BrokeAwayFromJob ? "left the dispatcher's job"
             : !launched.DispatcherInJob ? "no job"
-            : "INSIDE the dispatcher's job: its time limit can end this loader";
+            : "inside the dispatcher's job";
         var detail = $"pid {launched.ProcessId} ({job})";
         return launched.StartedAt is null
             ? detail + "; start time unknown: this run cannot be killed at its run deadline"

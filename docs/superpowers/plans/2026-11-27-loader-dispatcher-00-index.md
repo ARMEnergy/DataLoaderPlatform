@@ -21,6 +21,19 @@ Plans 2-5 are written in full (same format as Plan 1) before each is executed, a
 4. At least one clean day, then the cutover window: `Switch-LoadersToDispatcher.ps1 -DryRun`, review, `-Apply`.
 5. DbaAgent switches `RERUN_LOADER` to `core.usp_RequestLoaderRun`.
 
+## Acceptance test 1 result (2026-11-27, developer workstation)
+A throwaway harness called the real `LoaderProcessLauncher` from a scheduled task (`\DLP-Test\ChildSurvives`,
+`ExecutionTimeLimit PT1M`, interactive user), starting a `.cmd` that runs `ping -n 300`.
+- **Case A, the task exits normally:** the task returns to `Ready`, and the loader's `cmd` keeps running.
+- **Case B, the time limit ends the task:** `LastTaskResult 0x41306` (terminated). The harness is killed, and the
+  loader's `cmd` keeps running.
+- **Breakaway:** both cases report `brokeAway=False dispatcherInJob=True`. Task Scheduler's job forbids breakaway,
+  yet the job does not kill its remaining processes when the task ends. So "inside the dispatcher's job" is the
+  normal case. It is recorded in the request's Detail only, not as a pass error.
+- **Not covered:** this ran as the interactive user. Production runs as `ARM\sqltask_svc` with a stored password,
+  so Plan 5 switches one low-risk loader to the dispatcher on production (a canary) before the full cutover.
+- **Cleanup:** the test task, its folder and the processes were removed afterwards.
+
 ## SQL ↔ C# contract Plan 2 must pin (from Plan 1's final review)
 - Ids: lookup ids `tinyint` (`byte`), `LoaderId` `int`, `RequestId`/`PassId` `bigint`.
 - `DueAt` is `datetimeoffset(0)`: send whole-minute Central slots. A slot counts only if strictly after `ScheduleSourceChangedAt` (`datetimeoffset(3)`) and after `LastDueAt` (may be NULL).
