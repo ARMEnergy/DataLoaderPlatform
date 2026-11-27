@@ -232,6 +232,7 @@ public sealed class DispatcherRunner
         var lookbackHours = (int)Math.Max(MinKillLookbackHours,
             Math.Ceiling((longest + _settings.KillGraceMinutes) / 60.0) + 1);
         var now = _time.GetUtcNow();
+        var orphanSnapshot = new OrphanSnapshotCache();   // at most one orphan-search snapshot per pass
 
         foreach (var r in await session.GetLaunchedAsync(lookbackHours, ct).ConfigureAwait(false))
         {
@@ -244,7 +245,7 @@ public sealed class DispatcherRunner
             KillOutcome outcome;
             try
             {
-                outcome = _processes.KillTreeIfStartedAt(r.ProcessId, expectedStart);
+                outcome = _processes.KillTreeIfStartedAt(r.ProcessId, expectedStart, orphanSnapshot);
             }
             catch (Exception ex)
             {

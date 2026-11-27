@@ -281,11 +281,13 @@ public sealed class DispatcherRunnerTests
         public readonly Dictionary<int, DateTimeOffset> Alive = new();
         public readonly List<int> Killed = new();
         public readonly List<(int Pid, DateTimeOffset Expected)> Calls = new();
+        public readonly List<OrphanSnapshotCache> Caches = new();
         public Exception? Throw;
 
-        public KillOutcome KillTreeIfStartedAt(int pid, DateTimeOffset expected)
+        public KillOutcome KillTreeIfStartedAt(int pid, DateTimeOffset expected, OrphanSnapshotCache orphanSnapshot)
         {
             Calls.Add((pid, expected));
+            Caches.Add(orphanSnapshot);
             if (Throw is not null) throw Throw;
             if (!Alive.TryGetValue(pid, out var actual)) return KillOutcome.Gone;
             if (actual != expected) return KillOutcome.Mismatch;
@@ -947,6 +949,24 @@ public sealed class DispatcherRunnerTests
 
         Assert.Equal(0, await rig.RunAsync());
         Assert.Equal(777, Assert.Single(rig.Processes.Killed));
+    }
+
+    // Fix I: every kill in a pass shares one orphan-search snapshot cache; the next pass gets a new one.
+    [Fact]
+    public async Task KillStep_SharesOneOrphanSnapshotCachePerPass()
+    {
+        var rig = new Rig();
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), started.AddMinutes(75)));
+        rig.Session.Launched.Add(new LaunchedRequest(56, "ICE", 778, started.AddSeconds(2), started, started.AddMinutes(75)));
+        rig.Time.Now = C(27, 5, 16);
+
+        await rig.RunAsync();
+        Assert.Equal(2, rig.Processes.Caches.Count);
+        Assert.Same(rig.Processes.Caches[0], rig.Processes.Caches[1]);
+
+        await rig.RunAsync();
+        Assert.NotSame(rig.Processes.Caches[0], rig.Processes.Caches[2]);
     }
 
     // ... and a run launched without a deadline (KillAfterAt NULL) is never killed, even if one is configured now.

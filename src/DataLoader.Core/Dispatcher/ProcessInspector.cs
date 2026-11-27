@@ -25,8 +25,22 @@ public interface IProcessInspector
     /// <paramref name="expectedStart"/> (the value <see cref="LoaderProcessLauncher"/> read from the same API),
     /// so a reused process id is never killed (spec A.4). Throws when the process exists but cannot be
     /// opened (access denied), so the failure surfaces as a pass error rather than "gone".
+    /// <paramref name="orphanSnapshot"/>: one per pass, shared by every call in it.
     /// </summary>
-    KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart);
+    KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot);
+}
+
+/// <summary>
+/// The process snapshot the orphan search uses, taken at most once per dispatcher pass (on first need) and
+/// reused for every row of that pass. A few seconds' staleness is harmless: every candidate is re-opened and
+/// its creation time checked before anything is killed. Not thread-safe; a pass is sequential.
+/// </summary>
+public sealed class OrphanSnapshotCache
+{
+    internal object? Snapshot;
+
+    /// <summary>How many snapshots this cache took (0 or 1).</summary>
+    public int SnapshotsTaken { get; internal set; }
 }
 
 /// <summary>
@@ -41,13 +55,18 @@ public sealed class ProcessInspector : IProcessInspector
     /// <summary>The loader process the <c>&lt;Loader&gt;.cmd</c> launcher starts.</summary>
     internal const string HostImageName = "DataLoader.Host.exe";
 
-    /// <summary>An orphaned host must have been created within this long after its launcher.</summary>
+    /// <summary>
+    /// An orphaned host must have been created within this long after its launcher. ⚠ A host stall (the daily
+    /// ~05:00 Central stall on ARMH-OPSDB01, when a SYSTEM MSI reconfigure burst freezes the box for minutes)
+    /// can delay the host's start past this window. Such an orphan is then not found and not killed; it is
+    /// reported instead through the watchdog's stuck-run checks (Plan 3).
+    /// </summary>
     internal static readonly TimeSpan OrphanWindow = TimeSpan.FromSeconds(10);
 
     // ⚠ An EXITED launcher stays openable while anything holds a handle to it -- in practice the conhost its
     // console children (the loader) still use. Such a root still matches on creation time, so its living
     // descendants are killed through it (Killed). The orphan search below runs only once the pid is truly gone.
-    public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart)
+    public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot)
     {
         var expectedFileTime = expectedStart.UtcDateTime.ToFileTimeUtc();
         using var root = Native.Open(processId, out var openError);
@@ -57,16 +76,17 @@ public sealed class ProcessInspector : IProcessInspector
                 throw new Win32Exception(openError, $"pid {processId} exists but cannot be opened to be killed (access denied)");
             if (openError != Native.ErrorInvalidParameter)
                 throw new Win32Exception(openError, $"pid {processId} cannot be opened to be killed");
-            return KillOrphans(processId, expectedFileTime, HostImageName);
+            return KillOrphans(processId, expectedFileTime, HostImageName, orphanSnapshot);
         }
 
         if (Native.CreationTime(root) != expectedFileTime) return KillOutcome.Mismatch;
 
+        // A fresh snapshot here, taken while the root is held: its descendants must be current.
         var snapshot = Native.Snapshot();
         var tree = new List<SafeProcessHandle>();
         try
         {
-            CollectDescendants(snapshot, processId, expectedFileTime, tree);
+            CollectDescendants(snapshot, processId, expectedFileTime, tree, Native.CreationTime);
             var killed = Native.Terminate(root, processId);
             foreach (var h in tree) killed |= Native.Terminate(h, null);
             // A root that had already exited (someone else still held a handle) with nothing left under it.
@@ -82,9 +102,9 @@ public sealed class ProcessInspector : IProcessInspector
     /// The launcher (<c>cmd.exe</c>) is gone, e.g. killed on its own: a <see cref="HostImageName"/> it started
     /// still names it as parent. Only one created within <see cref="OrphanWindow"/> after the launcher counts.
     /// </summary>
-    private static KillOutcome KillOrphans(int processId, long expectedFileTime, string orphanImageName)
+    private static KillOutcome KillOrphans(int processId, long expectedFileTime, string orphanImageName, OrphanSnapshotCache cache)
     {
-        var snapshot = Native.Snapshot();
+        var snapshot = OrphanSnapshot(cache);
         var latest = expectedFileTime + OrphanWindow.Ticks;
         var killed = false;
         foreach (var e in snapshot)
@@ -100,7 +120,7 @@ public sealed class ProcessInspector : IProcessInspector
             var tree = new List<SafeProcessHandle>();
             try
             {
-                CollectDescendants(snapshot, e.Pid, created, tree);
+                CollectDescendants(snapshot, e.Pid, created, tree, Native.CreationTime);
                 killed |= Native.Terminate(h, e.Pid);
                 foreach (var d in tree) killed |= Native.Terminate(d, null);
             }
@@ -112,10 +132,20 @@ public sealed class ProcessInspector : IProcessInspector
         return killed ? KillOutcome.Killed : KillOutcome.Gone;
     }
 
+    /// <summary>The pass's orphan-search snapshot: taken on first need, then reused.</summary>
+    private static IReadOnlyList<Native.Entry> OrphanSnapshot(OrphanSnapshotCache cache)
+    {
+        if (cache.Snapshot is IReadOnlyList<Native.Entry> cached) return cached;
+        var taken = Native.Snapshot();
+        cache.Snapshot = taken;
+        cache.SnapshotsTaken++;
+        return taken;
+    }
+
     /// <summary>Opens every descendant of <paramref name="parentPid"/> (recursively) and adds its handle.</summary>
     private static void CollectDescendants(
         IReadOnlyList<Native.Entry> snapshot, int parentPid, long parentCreated, List<SafeProcessHandle> into,
-        HashSet<int>? seen = null)
+        Func<SafeProcessHandle, long> creationTime, HashSet<int>? seen = null)
     {
         seen ??= new HashSet<int> { parentPid };
         foreach (var e in snapshot)
@@ -123,14 +153,23 @@ public sealed class ProcessInspector : IProcessInspector
             if (e.ParentPid != parentPid || !seen.Add(e.Pid)) continue;
             var h = Native.Open(e.Pid, out _);
             if (h is null) continue;   // exited meanwhile, or not ours to kill
-            var created = Native.CreationTime(h);
+            long created;
+            try
+            {
+                created = creationTime(h);
+            }
+            catch (Win32Exception)
+            {
+                h.Dispose();           // unreadable: it cannot be proven a child, so skip it; the kill goes on
+                continue;
+            }
             if (created < parentCreated)
             {
                 h.Dispose();           // pid reuse: a process older than the "parent" is not its child
                 continue;
             }
             into.Add(h);
-            CollectDescendants(snapshot, e.Pid, created, into, seen);
+            CollectDescendants(snapshot, e.Pid, created, into, creationTime, seen);
         }
     }
 
@@ -138,8 +177,28 @@ public sealed class ProcessInspector : IProcessInspector
     /// Test seam: the orphan search alone (the real path reaches it only when the launcher's pid is truly gone,
     /// which a test cannot arrange while the orphans keep their console, and so the launcher, alive).
     /// </summary>
-    internal static KillOutcome KillOrphansForTests(int launcherPid, DateTimeOffset expectedStart, string orphanImageName) =>
-        KillOrphans(launcherPid, expectedStart.UtcDateTime.ToFileTimeUtc(), orphanImageName);
+    internal static KillOutcome KillOrphansForTests(
+        int launcherPid, DateTimeOffset expectedStart, string orphanImageName, OrphanSnapshotCache? cache = null) =>
+        KillOrphans(launcherPid, expectedStart.UtcDateTime.ToFileTimeUtc(), orphanImageName, cache ?? new OrphanSnapshotCache());
+
+    /// <summary>
+    /// Test seam: how many descendants <see cref="CollectDescendants"/> collects (handles closed again), with an
+    /// optional stand-in for reading a child's creation time.
+    /// </summary>
+    internal static int CountDescendantsForTests(int parentPid, DateTimeOffset parentStart, Func<SafeProcessHandle, long>? creationTime)
+    {
+        var tree = new List<SafeProcessHandle>();
+        try
+        {
+            CollectDescendants(Native.Snapshot(), parentPid, parentStart.UtcDateTime.ToFileTimeUtc(), tree,
+                creationTime ?? Native.CreationTime);
+            return tree.Count;
+        }
+        finally
+        {
+            foreach (var h in tree) h.Dispose();
+        }
+    }
 
     /// <summary>Test seam: the Toolhelp snapshot as (pid, parent pid, image).</summary>
     internal static IReadOnlyList<(int Pid, int ParentPid, string Image)> SnapshotForTests() =>

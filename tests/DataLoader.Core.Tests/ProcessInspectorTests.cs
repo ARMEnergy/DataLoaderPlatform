@@ -76,7 +76,8 @@ public sealed class ProcessInspectorTests
         Assert.NotNull(launched.StartedAt);
         Assert.Equal(new DateTimeOffset(cmd.StartTime).UtcTicks, launched.StartedAt!.Value.UtcTicks);
 
-        Assert.Equal(KillOutcome.Killed, new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt.Value));
+        Assert.Equal(KillOutcome.Killed,
+            new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt.Value, new OrphanSnapshotCache()));
 
         Assert.True(cmd.WaitForExit(10_000), "cmd survived");
         Assert.True(ping.WaitForExit(10_000), "ping survived");
@@ -91,7 +92,7 @@ public sealed class ProcessInspectorTests
         var ping = Assert.Single(await rig.WaitForChildrenAsync(launched.ProcessId, "PING.EXE", 1));
 
         Assert.Equal(KillOutcome.Mismatch,
-            new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value.AddTicks(1)));
+            new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value.AddTicks(1), new OrphanSnapshotCache()));
 
         Assert.False(cmd.HasExited);
         Assert.False(ping.HasExited);
@@ -99,7 +100,37 @@ public sealed class ProcessInspectorTests
 
     [Fact]
     public void UnknownProcess_IsGone() =>
-        Assert.Equal(KillOutcome.Gone, new ProcessInspector().KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now));
+        Assert.Equal(KillOutcome.Gone,
+            new ProcessInspector().KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now, new OrphanSnapshotCache()));
+
+    // Fix I: the orphan search takes at most one Toolhelp snapshot per pass, however many rows need it.
+    [Fact]
+    public void OrphanSearch_TakesOneSnapshotPerCache()
+    {
+        var cache = new OrphanSnapshotCache();
+        var inspector = new ProcessInspector();
+
+        Assert.Equal(KillOutcome.Gone, inspector.KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now, cache));
+        Assert.Equal(KillOutcome.Gone, inspector.KillTreeIfStartedAt(int.MaxValue - 11, DateTimeOffset.Now, cache));
+        Assert.Equal(KillOutcome.Gone, ProcessInspector.KillOrphansForTests(int.MaxValue - 13, DateTimeOffset.Now, "PING.EXE", cache));
+
+        Assert.Equal(1, cache.SnapshotsTaken);
+    }
+
+    // Fix I: a child whose creation time cannot be read is skipped (its handle closed), not a reason to abort
+    // the whole kill.
+    [Fact]
+    public async Task DescendantWhoseCreationTimeFails_IsSkipped_NotFatal()
+    {
+        using var rig = new LaunchRig(PingCmd);
+        var launched = rig.Launch();
+        rig.Track(launched.ProcessId);
+        await rig.WaitForChildrenAsync(launched.ProcessId, "PING.EXE", 1);
+
+        Assert.True(ProcessInspector.CountDescendantsForTests(launched.ProcessId, launched.StartedAt!.Value, null) >= 1);
+        Assert.Equal(0, ProcessInspector.CountDescendantsForTests(launched.ProcessId, launched.StartedAt.Value,
+            _ => throw new System.ComponentModel.Win32Exception(5, "access denied")));
+    }
 
     private const string OrphaningCmd = "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 61 127.0.0.1 >nul\r\n";
 
@@ -124,7 +155,8 @@ public sealed class ProcessInspectorTests
         using var rig = new LaunchRig(OrphaningCmd);
         var (launched, pings) = await OrphanTwoPingsAsync(rig);
 
-        Assert.Equal(KillOutcome.Killed, new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value));
+        Assert.Equal(KillOutcome.Killed,
+            new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value, new OrphanSnapshotCache()));
         Assert.All(pings, p => Assert.True(p.WaitForExit(10_000), "orphaned ping survived"));
     }
 
