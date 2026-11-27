@@ -45,6 +45,8 @@
 --
 -- Re-runnable: tables/types/indexes are creation-guarded, the proc and view use
 -- CREATE OR ALTER (which keeps their grants), and the grants are idempotent.
+-- CK_WatchdogFinding_Signal is re-applied on an existing table when it lacks the
+-- dispatcher codes (DISPATCHER_SILENT, DISPATCH_FAILED).
 --
 -- ⚠ SAME PROC AS 008: the proc below is kept identical to 008_WatchdogDataVolume.sql's
 --   (WatchdogProcScriptsInSyncTests), so re-running either script is safe.
@@ -135,6 +137,7 @@ BEGIN
     );
 END
 GO
+
 -- ----------------------------------------------------------------------------
 -- Re-apply CK_WatchdogFinding_Signal on a table that already exists. The
 -- CREATE TABLE above is creation-guarded, so on a live database it never runs
@@ -148,8 +151,14 @@ IF OBJECT_ID('core.WatchdogFinding', 'U') IS NOT NULL
                      FROM sys.check_constraints
                     WHERE parent_object_id = OBJECT_ID('core.WatchdogFinding')
                       AND name = N'CK_WatchdogFinding_Signal'
-                      AND definition LIKE N'%DISPATCH[_]FAILED%')
+                      AND definition LIKE N'%DISPATCH[_]FAILED%'
+                      AND definition LIKE N'%DISPATCHER[_]SILENT%')
 BEGIN
+    -- One transaction: a failure between DROP and ADD must not leave the table
+    -- without its signal CHECK.
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
     IF EXISTS (SELECT 1 FROM sys.check_constraints
                 WHERE parent_object_id = OBJECT_ID('core.WatchdogFinding')
                   AND name = N'CK_WatchdogFinding_Signal')
@@ -158,6 +167,8 @@ BEGIN
     ALTER TABLE core.WatchdogFinding WITH CHECK ADD CONSTRAINT CK_WatchdogFinding_Signal CHECK (Signal IN
         ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE',
          'DISPATCHER_SILENT', 'DISPATCH_FAILED'));
+
+    COMMIT TRANSACTION;
 END
 GO
 
@@ -237,6 +248,7 @@ GO
 -- The body is kept IDENTICAL to sql/Core/008's (WatchdogProcScriptsInSyncTests);
 -- change both or neither. The closing rules are documented in 008's header.
 -- ----------------------------------------------------------------------------
+GO
 CREATE OR ALTER PROCEDURE core.usp_RecordWatchdogPass
     @StartedAtUtc    DATETIME2(3),
     @HostName        NVARCHAR(128),
@@ -361,7 +373,7 @@ BEGIN
                    WHEN w.Signal = 'DATA_VOLUME' THEN
                        CASE WHEN h.ResolutionReason IN ('AgedOutUnresolved', 'LoaderDisabled', 'ConfigRemoved')
                             THEN h.ResolutionReason ELSE 'NotDetected' END
-                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_STALE (reserved)
+                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_STALE (reserved), DISPATCHER_SILENT
                END
       FROM core.WatchdogFinding AS w WITH (UPDLOCK, HOLDLOCK)
       JOIN @Checked AS c ON c.Signal = w.Signal
@@ -457,6 +469,7 @@ BEGIN
     GRANT EXECUTE ON TYPE::core.WatchdogFindingType            TO [ARM\sqltask_svc];
     GRANT EXECUTE ON TYPE::core.WatchdogResolutionHintType     TO [ARM\sqltask_svc];
     GRANT SELECT  ON OBJECT::core.vw_WatchdogFinding_Open      TO [ARM\sqltask_svc];
+    GRANT SELECT  ON OBJECT::core.WatchdogFinding              TO [ARM\sqltask_svc];
 END
 ELSE
     PRINT 'ARM\sqltask_svc has no user in this database -- watchdog grants NOT applied.';

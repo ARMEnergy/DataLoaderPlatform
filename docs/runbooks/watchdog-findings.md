@@ -239,8 +239,9 @@ FAILURES (one line per anomaly, the same text as `Summary`), the subject gains
 
 1. In SSMS, connected to `ARMH-OPSDB01`, run `sql/Core/008_WatchdogDataVolume.sql`. It
    starts with `USE DataLoaderPlatform;`. It replaces `core.usp_RecordWatchdogPass` so the
-   proc honours the volume hints. ⚠ **Re-running 007 after 008 reverts the proc**, so re-run
-   008 afterwards.
+   proc honours the volume hints. The proc body is identical in 007 and 008, so either can be
+   re-run safely; 007 also widens the signal CHECK to allow `DISPATCHER_SILENT` and
+   `DISPATCH_FAILED`.
 2. Release with `DataVolume.Enabled` absent or `false`:
    ```powershell
    .\scripts\Release.ps1 -DryRun

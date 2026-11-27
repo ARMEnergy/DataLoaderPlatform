@@ -238,6 +238,58 @@ BEGIN TRY
         THROW 50012, '12: pass row must be Failed with SignalsChecked empty', 1;
     PRINT 'PASS 12 (Failed pass is a heartbeat that closes nothing)';
 
+    ---------------------------------------------------------------------------
+    -- 14-19. Dispatcher signals (2026-11-27). DISPATCH_FAILED closes like FAILED:
+    --  SelfHealed on hint, otherwise AgedOutUnresolved (a LoaderDisabled hint is
+    --  nonsense for it and is ignored). A suppressed one never seen before is
+    --  inserted already resolved, once. DISPATCHER_SILENT closes NotDetected.
+    --  The CHECK must accept both codes (the first pass below inserts them).
+    ---------------------------------------------------------------------------
+    DECLARE @DispSignals VARCHAR(200) = 'DISPATCH_FAILED,DISPATCHER_SILENT';
+
+    DELETE @F;
+    INSERT @F VALUES (N'DISPATCH_FAILED|zzTest_heal',   'DISPATCH_FAILED',   N'zzTest_A', NULL, 'Warning', N'df', N'{}', 0),
+                     (N'DISPATCH_FAILED|zzTest_aged',   'DISPATCH_FAILED',   N'zzTest_A', NULL, 'Warning', N'df', N'{}', 0),
+                     (N'DISPATCH_FAILED|zzTest_disab',  'DISPATCH_FAILED',   N'zzTest_A', NULL, 'Warning', N'df', N'{}', 0),
+                     (N'DISPATCHER_SILENT|zzTest_sil',  'DISPATCHER_SILENT', NULL,        NULL, 'Critical', N'ds', N'{}', 0);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @DispSignals, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+
+    IF (SELECT COUNT(*) FROM core.WatchdogFinding
+         WHERE FindingKey LIKE N'DISPATCH%|zzTest[_]%' AND ResolvedAtUtc IS NULL) <> 4
+        THROW 50021, '19: the CHECK must accept DISPATCH_FAILED and DISPATCHER_SILENT (4 open rows expected)', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCHER_SILENT|zzTest_sil' AND Signal = 'DISPATCHER_SILENT' AND ResolvedAtUtc IS NULL)
+        THROW 50021, '19: DISPATCHER_SILENT row must be open', 1;
+    PRINT 'PASS 19 (CHECK accepts DISPATCHER_SILENT / DISPATCH_FAILED)';
+
+    DELETE @F;
+    DELETE @H;
+    INSERT @H VALUES (N'DISPATCH_FAILED|zzTest_heal',  'SelfHealed'),
+                     (N'DISPATCH_FAILED|zzTest_disab', 'LoaderDisabled');   -- nonsense for DISPATCH_FAILED: ignored
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @DispSignals, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @H;
+
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCH_FAILED|zzTest_heal' AND ResolutionReason = 'SelfHealed')
+        THROW 50022, '14: hinted DISPATCH_FAILED must close SelfHealed', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCH_FAILED|zzTest_aged' AND ResolutionReason = 'AgedOutUnresolved')
+        THROW 50023, '15: DISPATCH_FAILED with no hint must close AgedOutUnresolved', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCH_FAILED|zzTest_disab' AND ResolutionReason = 'AgedOutUnresolved')
+        THROW 50024, '16: DISPATCH_FAILED hinted LoaderDisabled must close AgedOutUnresolved', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCHER_SILENT|zzTest_sil' AND ResolutionReason = 'NotDetected')
+        THROW 50026, '18: DISPATCHER_SILENT not re-detected must close NotDetected', 1;
+    PRINT 'PASS 14 + 15 + 16 + 18 (DISPATCH_FAILED like FAILED; DISPATCHER_SILENT NotDetected)';
+
+    -- 17. Suppressed, never seen before -> inserted already resolved, exactly one row.
+    DELETE @F;
+    INSERT @F VALUES (N'DISPATCH_FAILED|zzTest_supp', 'DISPATCH_FAILED', N'zzTest_A', NULL, 'Info', N'df', N'{}', 1);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @DispSignals, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+
+    IF (SELECT COUNT(*) FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCH_FAILED|zzTest_supp') <> 1
+        THROW 50025, '17: a suppressed DISPATCH_FAILED must be recorded exactly once', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'DISPATCH_FAILED|zzTest_supp'
+                   AND ResolvedAtUtc IS NOT NULL AND ResolvedAtUtc = FirstDetectedAtUtc AND ResolutionReason = 'SelfHealed')
+        THROW 50025, '17: expected inserted already resolved (SelfHealed)', 1;
+    PRINT 'PASS 17 (suppressed DISPATCH_FAILED inserted resolved, once)';
+
     -- The view exposes exactly the open rows.
     IF EXISTS (SELECT 1 FROM core.vw_WatchdogFinding_Open v
                JOIN core.WatchdogFinding w ON w.FindingId = v.FindingId

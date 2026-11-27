@@ -6,7 +6,8 @@
 -- Design: docs/superpowers/specs/2026-11-20-watchdog-data-volume-design.md
 --         (section D8; the closure rules come from amendments A3 and A4).
 --
--- What changes, and ONLY this (everything else is 007's proc, copied verbatim):
+-- What changes, and ONLY this (007 now carries this same proc body, pinned by
+-- WatchdogProcScriptsInSyncTests):
 --   1. The step 3-5 closing CASE gains a DATA_VOLUME branch. It honours the
 --      hints AgedOutUnresolved (the day left the window unconfirmed),
 --      LoaderDisabled (loader / its volume check / the master switch is off --
@@ -23,6 +24,8 @@
 --   3. GRANT SELECT ON core.WatchdogFinding TO [ARM\sqltask_svc] -- the sink
 --      reads open DATA_VOLUME findings and the evaluator reads excluded days
 --      (design D3, R.8).
+--   4. The step 3-5 closing CASE gains a DISPATCH_FAILED branch (2026-11-27): it
+--      closes like FAILED (SelfHealed on hint, otherwise AgedOutUnresolved).
 --
 -- No table, TVP type, constraint, index or view changes: 'DATA_VOLUME' is
 -- already allowed by CK_WatchdogFinding_Signal (007).
@@ -81,6 +84,7 @@ GO
 -- * 007 carries this SAME proc body (WatchdogProcScriptsInSyncTests), so running
 --   007 after 008 no longer reverts it.
 -- ----------------------------------------------------------------------------
+GO
 CREATE OR ALTER PROCEDURE core.usp_RecordWatchdogPass
     @StartedAtUtc    DATETIME2(3),
     @HostName        NVARCHAR(128),
@@ -205,7 +209,7 @@ BEGIN
                    WHEN w.Signal = 'DATA_VOLUME' THEN
                        CASE WHEN h.ResolutionReason IN ('AgedOutUnresolved', 'LoaderDisabled', 'ConfigRemoved')
                             THEN h.ResolutionReason ELSE 'NotDetected' END
-                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_STALE (reserved)
+                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_STALE (reserved), DISPATCHER_SILENT
                END
       FROM core.WatchdogFinding AS w WITH (UPDLOCK, HOLDLOCK)
       JOIN @Checked AS c ON c.Signal = w.Signal
