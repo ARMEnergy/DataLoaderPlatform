@@ -116,24 +116,37 @@ public sealed class DispatcherRunner
 
         foreach (var r in await session.GetLaunchedAsync(lookbackHours, ct).ConfigureAwait(false))
         {
+            ct.ThrowIfCancellationRequested();
             var deadline = _platform.RunDeadlineFor(r.LoaderName);
             if (deadline is null) continue;
             if (now - r.StartedAt < deadline.Value + grace) continue;
+            // No recorded creation time: a reused pid could not be told apart, so it is never killed.
+            if (r.ProcessStartedAt is not { } expectedStart) continue;
 
+            KillOutcome outcome;
             try
             {
-                var live = _processes.TryGetStartTime(r.ProcessId);
-                if (live is null || r.ProcessStartedAt is null || live.Value != r.ProcessStartedAt.Value) continue;
-
-                _processes.KillTree(r.ProcessId);
-                var minutes = (int)(now - r.StartedAt).TotalMinutes;
-                var detail = $"killed after {minutes} min: run deadline {deadline.Value.TotalMinutes:0} + grace {_settings.KillGraceMinutes} min";
-                _logger.LogWarning("Killed {Loader} (pid {Pid}, request {RequestId}): {Detail}", r.LoaderName, r.ProcessId, r.RequestId, detail);
-                if (await session.MarkKilledAsync(r.RequestId, detail, ct).ConfigureAwait(false)) pass.Killed++;
+                outcome = _processes.KillTreeIfStartedAt(r.ProcessId, expectedStart);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
+                _logger.LogError(ex, "Could not kill {Loader} (pid {Pid}, request {RequestId})", r.LoaderName, r.ProcessId, r.RequestId);
                 pass.Errors.Add($"{r.LoaderName}: could not kill pid {r.ProcessId}: {ex.Message}");
+                continue;
+            }
+
+            if (outcome != KillOutcome.Killed) continue;   // Gone: it finished. Mismatch: the pid is someone else's.
+
+            var minutes = (int)(now - r.StartedAt).TotalMinutes;
+            var detail = $"killed after {minutes} min: run deadline {deadline.Value.TotalMinutes:0} + grace {_settings.KillGraceMinutes} min";
+            _logger.LogWarning("Killed {Loader} (pid {Pid}, request {RequestId}): {Detail}", r.LoaderName, r.ProcessId, r.RequestId, detail);
+            try
+            {
+                if (await session.MarkKilledAsync(r.RequestId, detail, CancellationToken.None).ConfigureAwait(false)) pass.Killed++;
+            }
+            catch (Exception ex)
+            {
+                pass.Errors.Add($"{r.LoaderName}: killed pid {r.ProcessId} but could not record it on request {r.RequestId}: {ex.Message}");
             }
         }
     }
@@ -300,9 +313,30 @@ public sealed class DispatcherRunner
             return;
         }
 
-        var job = launched.BrokeAwayFromJob ? "outside the dispatcher's job" : "inside the dispatcher's job";
-        await RecordLaunchAsync(session, q, pass, true, $"pid {launched.ProcessId} ({job})",
-            launched.ProcessId, launched.StartedAt).ConfigureAwait(false);
+        var detail = LaunchDetail(launched);
+        if (!launched.BrokeAwayFromJob && launched.DispatcherInJob)
+        {
+            // The \DLP\Dispatcher task's job (and its time limit) now contains the loader: visible, exit code 1.
+            _logger.LogError("{Loader} (pid {Pid}, request {RequestId}) runs INSIDE the dispatcher's job: its time limit can end this loader",
+                q.LoaderName, launched.ProcessId, q.RequestId);
+            pass.Errors.Add($"{q.LoaderName}: pid {launched.ProcessId} runs INSIDE the dispatcher's job: its time limit can end this loader");
+        }
+        if (launched.StartedAt is null)
+            _logger.LogWarning("{Loader} (pid {Pid}, request {RequestId}): start time unknown; this run cannot be killed at its run deadline",
+                q.LoaderName, launched.ProcessId, q.RequestId);
+
+        await RecordLaunchAsync(session, q, pass, true, detail, launched.ProcessId, launched.StartedAt).ConfigureAwait(false);
+    }
+
+    internal static string LaunchDetail(LaunchedProcess launched)
+    {
+        var job = launched.BrokeAwayFromJob ? "left the dispatcher's job"
+            : !launched.DispatcherInJob ? "no job"
+            : "INSIDE the dispatcher's job: its time limit can end this loader";
+        var detail = $"pid {launched.ProcessId} ({job})";
+        return launched.StartedAt is null
+            ? detail + "; start time unknown: this run cannot be killed at its run deadline"
+            : detail;
     }
 
     private async Task StartTaskAsync(IDispatcherSession session, QueuedRequest q, PassState pass, CancellationToken ct)

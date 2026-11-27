@@ -139,7 +139,12 @@ public sealed class DispatcherRunnerTests
             return Task.FromResult<IReadOnlyList<LaunchedRequest>>(Launched);
         }
 
-        public Task<bool> MarkKilledAsync(long id, string detail, CancellationToken ct) { Killed.Add((id, detail)); return Task.FromResult(true); }
+        public Task<bool> MarkKilledAsync(long id, string detail, CancellationToken ct)
+        {
+            Assert.False(ct.CanBeCanceled, "MarkKilled follows a kill and must not be cancellable");
+            Killed.Add((id, detail));
+            return Task.FromResult(true);
+        }
 
         public Task CompletePassAsync(long passId, PassTotals totals, string? errorText, int retention, CancellationToken ct)
         {
@@ -163,11 +168,12 @@ public sealed class DispatcherRunnerTests
         public readonly List<(string Name, DateTimeOffset? At)> Calls = new();
         public Exception? Throw;
         public static readonly DateTimeOffset Started = new(2026, 11, 27, 6, 5, 0, TimeSpan.FromHours(-6));
+        public LaunchedProcess Result = new(4242, Started, BrokeAwayFromJob: true, DispatcherInJob: true);
         public LaunchedProcess Launch(string name, DateTimeOffset? at)
         {
             Calls.Add((name, at));
             if (Throw is not null) throw Throw;
-            return new LaunchedProcess(4242, Started, true);
+            return Result;
         }
     }
 
@@ -188,8 +194,19 @@ public sealed class DispatcherRunnerTests
     {
         public readonly Dictionary<int, DateTimeOffset> Alive = new();
         public readonly List<int> Killed = new();
-        public DateTimeOffset? TryGetStartTime(int pid) => Alive.TryGetValue(pid, out var t) ? t : null;
-        public void KillTree(int pid) { Killed.Add(pid); Alive.Remove(pid); }
+        public readonly List<(int Pid, DateTimeOffset Expected)> Calls = new();
+        public Exception? Throw;
+
+        public KillOutcome KillTreeIfStartedAt(int pid, DateTimeOffset expected)
+        {
+            Calls.Add((pid, expected));
+            if (Throw is not null) throw Throw;
+            if (!Alive.TryGetValue(pid, out var actual)) return KillOutcome.Gone;
+            if (actual != expected) return KillOutcome.Mismatch;
+            Killed.Add(pid);
+            Alive.Remove(pid);
+            return KillOutcome.Killed;
+        }
     }
 
     private sealed class Rig
@@ -536,6 +553,86 @@ public sealed class DispatcherRunnerTests
 
         Assert.Empty(rig.Processes.Killed);
         Assert.Empty(rig.Session.Killed);
+    }
+
+    [Fact]
+    public async Task KillFailure_IsAPassError_AndNotMarkedKilled()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        rig.Processes.Throw = new System.ComponentModel.Win32Exception(5, "access denied");
+        rig.Time.Now = C(27, 5, 16);
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Empty(rig.Session.Killed);
+        Assert.Contains("could not kill pid 777", rig.Session.ErrorText);
+    }
+
+    [Fact]
+    public async Task LaunchedWithoutAStartTime_IsNeverKilled()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, null, started));
+        rig.Processes.Alive[777] = started;
+        rig.Time.Now = C(27, 5, 16);
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Empty(rig.Processes.Calls);
+        Assert.Empty(rig.Session.Killed);
+    }
+
+    // spec A.4 vs usp_DispatcherGetLaunched: a process older than the lookback is never returned, so never killed.
+    [Fact]
+    public async Task KillLookback_CoversTheLargestDeadlinePlusGrace()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        rig.Settings.KillGraceMinutes = 15;
+
+        await rig.RunAsync();
+
+        Assert.True(rig.Session.LookbackAsked >= 2, $"lookback {rig.Session.LookbackAsked}h < ceil(75/60)");
+    }
+
+    // Fix 3: where the launched loader ended up relative to the dispatcher's job.
+    [Theory]
+    [InlineData(true, true, "pid 4242 (left the dispatcher's job)", 0)]
+    [InlineData(false, false, "pid 4242 (no job)", 0)]
+    [InlineData(false, true, "pid 4242 (INSIDE the dispatcher's job: its time limit can end this loader)", 1)]
+    public async Task LaunchDetail_SaysWhereTheLoaderRuns(bool brokeAway, bool inJob, string detail, int exitCode)
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Launcher.Result = new LaunchedProcess(4242, FakeLauncher.Started, brokeAway, inJob);
+
+        Assert.Equal(exitCode, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Started, r.Status);
+        Assert.Equal(detail, r.Detail);
+        if (exitCode == 1) Assert.Contains("INSIDE the dispatcher's job", rig.Session.ErrorText);
+    }
+
+    [Fact]
+    public async Task LaunchWithoutAStartTime_IsStarted_AndSaysItCannotBeKilled()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Launcher.Result = new LaunchedProcess(4242, null, true, true);
+
+        await rig.RunAsync();
+
+        Assert.Equal(RunRequestStatus.Started, r.Status);
+        Assert.Equal(4242, r.ProcessId);
+        Assert.Null(r.ProcessStartedAt);
+        Assert.Contains("cannot be killed at its run deadline", r.Detail);
     }
 
     [Fact]

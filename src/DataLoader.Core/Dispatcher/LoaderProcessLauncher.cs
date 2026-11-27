@@ -1,13 +1,20 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace DataLoader.Core.Dispatcher;
 
-public sealed record LaunchedProcess(int ProcessId, DateTimeOffset StartedAt, bool BrokeAwayFromJob);
+/// <param name="ProcessId">The launcher <c>cmd.exe</c>.</param>
+/// <param name="StartedAt">Its creation time (Central, full precision); null when it could not be read after the
+/// process was created, in which case the run cannot be killed at its deadline.</param>
+/// <param name="BrokeAwayFromJob">The child left the dispatcher's job object.</param>
+/// <param name="DispatcherInJob">The dispatcher itself runs in a job (the <c>\DLP\Dispatcher</c> task's).
+/// In a job and not broken away: the job's time limit can end the loader.</param>
+public sealed record LaunchedProcess(int ProcessId, DateTimeOffset? StartedAt, bool BrokeAwayFromJob, bool DispatcherInJob);
 
 public interface ILoaderProcessLauncher
 {
@@ -21,6 +28,7 @@ public interface ILoaderProcessLauncher
 /// no handles are inherited (so the loader never holds <c>Log\Dispatcher.log</c> open), and the
 /// child can break away from the <c>\DLP\Dispatcher</c> task's job object.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
 {
     /// <summary>Central ISO 8601 with offset; read by the host (Plan 4).</summary>
@@ -48,8 +56,9 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
             .ToDictionary(e => (string)e.Key, e => (string?)e.Value ?? "", StringComparer.OrdinalIgnoreCase);
         var block = BuildEnvironmentBlock(BuildEnvironment(parentEnv, scheduledAt));
 
+        var inJob = Native.IsInJob();
         var (pid, createdUtc, brokeAway) = Native.Start(cmdExe, BuildCommandLine(cmdExe, cmdPath), root, block);
-        return new LaunchedProcess(pid, CentralTime.ToCentral(createdUtc), brokeAway);
+        return new LaunchedProcess(pid, createdUtc is { } c ? CentralTime.ToCentral(c) : null, brokeAway && inJob, inJob);
     }
 
     internal static bool IsSafeLoaderName(string name) => SafeName.IsMatch(name);
@@ -129,7 +138,20 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
-        public static (int Pid, DateTimeOffset CreatedUtc, bool BrokeAway) Start(
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+
+        /// <summary>Whether this process runs in any job object. Unknown (the call failed) counts as yes.</summary>
+        public static bool IsInJob() => !IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out var inJob) || inJob;
+
+        /// <summary>
+        /// <c>CreatedUtc</c> is null when <c>GetProcessTimes</c> fails AFTER the process was created: the process
+        /// runs, so the pid is still returned rather than an exception that would hide it.
+        /// </summary>
+        public static (int Pid, DateTimeOffset? CreatedUtc, bool BrokeAway) Start(
             string applicationPath, string commandLine, string workingDirectory, string environmentBlock)
         {
             var env = Marshal.StringToHGlobalUni(environmentBlock);   // keeps the embedded \0s
@@ -145,9 +167,10 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
                     {
                         try
                         {
-                            if (!GetProcessTimes(pi.hProcess, out var created, out _, out _, out _))
-                                throw new Win32Exception(Marshal.GetLastWin32Error());
-                            return (pi.dwProcessId, new DateTimeOffset(DateTime.FromFileTimeUtc(created), TimeSpan.Zero), breakaway);
+                            DateTimeOffset? createdUtc = GetProcessTimes(pi.hProcess, out var created, out _, out _, out _)
+                                ? new DateTimeOffset(DateTime.FromFileTimeUtc(created), TimeSpan.Zero)
+                                : null;
+                            return (pi.dwProcessId, createdUtc, breakaway);
                         }
                         finally
                         {

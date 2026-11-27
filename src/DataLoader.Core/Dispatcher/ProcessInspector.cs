@@ -1,35 +1,260 @@
 using System.ComponentModel;
-using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace DataLoader.Core.Dispatcher;
 
-public interface IProcessInspector
+/// <summary>What <see cref="IProcessInspector.KillTreeIfStartedAt"/> did.</summary>
+public enum KillOutcome
 {
-    /// <summary>The process's creation time in Central, or null when it no longer exists.</summary>
-    DateTimeOffset? TryGetStartTime(int processId);
+    /// <summary>The process (or, when it was gone, its orphaned host) was terminated with its descendants.</summary>
+    Killed,
 
-    /// <summary>Kills the process and every process it started.</summary>
-    void KillTree(int processId);
+    /// <summary>No such process, and no orphan to kill.</summary>
+    Gone,
+
+    /// <summary>The process id now belongs to another process (creation time differs); nothing was touched.</summary>
+    Mismatch
 }
 
+public interface IProcessInspector
+{
+    /// <summary>
+    /// Kills the process and every process it started, but only when its creation time is EXACTLY
+    /// <paramref name="expectedStart"/> (the value <see cref="LoaderProcessLauncher"/> read from the same API),
+    /// so a reused process id is never killed (spec A.4). Throws when the process exists but cannot be
+    /// opened (access denied), so the failure surfaces as a pass error rather than "gone".
+    /// </summary>
+    KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart);
+}
+
+/// <summary>
+/// Win32 process-tree kill. Every process is held by HANDLE from the moment its creation time is checked
+/// until it is terminated, so a process id cannot be recycled under it mid-operation. Descendants are found
+/// with a Toolhelp snapshot; a child must name the parent's pid AND have been created no earlier than the
+/// parent (a parent pid alone can be stale: the real parent may have exited and its pid been reused).
+/// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class ProcessInspector : IProcessInspector
 {
-    public DateTimeOffset? TryGetStartTime(int processId)
+    /// <summary>The loader process the <c>&lt;Loader&gt;.cmd</c> launcher starts.</summary>
+    internal const string HostImageName = "DataLoader.Host.exe";
+
+    /// <summary>An orphaned host must have been created within this long after its launcher.</summary>
+    internal static readonly TimeSpan OrphanWindow = TimeSpan.FromSeconds(10);
+
+    // ⚠ An EXITED launcher stays openable while anything holds a handle to it -- in practice the conhost its
+    // console children (the loader) still use. Such a root still matches on creation time, so its living
+    // descendants are killed through it (Killed). The orphan search below runs only once the pid is truly gone.
+    public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart)
     {
+        var expectedFileTime = expectedStart.UtcDateTime.ToFileTimeUtc();
+        using var root = Native.Open(processId, out var openError);
+        if (root is null)
+        {
+            if (openError == Native.ErrorAccessDenied)
+                throw new Win32Exception(openError, $"pid {processId} exists but cannot be opened to be killed (access denied)");
+            if (openError != Native.ErrorInvalidParameter)
+                throw new Win32Exception(openError, $"pid {processId} cannot be opened to be killed");
+            return KillOrphans(processId, expectedFileTime, HostImageName);
+        }
+
+        if (Native.CreationTime(root) != expectedFileTime) return KillOutcome.Mismatch;
+
+        var snapshot = Native.Snapshot();
+        var tree = new List<SafeProcessHandle>();
         try
         {
-            using var p = Process.GetProcessById(processId);
-            if (p.HasExited) return null;
-            return CentralTime.ToCentral(new DateTimeOffset(p.StartTime));
+            CollectDescendants(snapshot, processId, expectedFileTime, tree);
+            var killed = Native.Terminate(root, processId);
+            foreach (var h in tree) killed |= Native.Terminate(h, null);
+            // A root that had already exited (someone else still held a handle) with nothing left under it.
+            return killed ? KillOutcome.Killed : KillOutcome.Gone;
         }
-        catch (ArgumentException) { return null; }          // no such process
-        catch (InvalidOperationException) { return null; }  // exited meanwhile
-        catch (Win32Exception) { return null; }             // gone or not ours
+        finally
+        {
+            foreach (var h in tree) h.Dispose();
+        }
     }
 
-    public void KillTree(int processId)
+    /// <summary>
+    /// The launcher (<c>cmd.exe</c>) is gone, e.g. killed on its own: a <see cref="HostImageName"/> it started
+    /// still names it as parent. Only one created within <see cref="OrphanWindow"/> after the launcher counts.
+    /// </summary>
+    private static KillOutcome KillOrphans(int processId, long expectedFileTime, string orphanImageName)
     {
-        using var p = Process.GetProcessById(processId);
-        p.Kill(entireProcessTree: true);
+        var snapshot = Native.Snapshot();
+        var latest = expectedFileTime + OrphanWindow.Ticks;
+        var killed = false;
+        foreach (var e in snapshot)
+        {
+            if (e.ParentPid != processId || !string.Equals(e.Image, orphanImageName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            using var h = Native.Open(e.Pid, out _);
+            if (h is null) continue;
+            var created = Native.CreationTime(h);
+            if (created < expectedFileTime || created > latest) continue;
+
+            var tree = new List<SafeProcessHandle>();
+            try
+            {
+                CollectDescendants(snapshot, e.Pid, created, tree);
+                killed |= Native.Terminate(h, e.Pid);
+                foreach (var d in tree) killed |= Native.Terminate(d, null);
+            }
+            finally
+            {
+                foreach (var d in tree) d.Dispose();
+            }
+        }
+        return killed ? KillOutcome.Killed : KillOutcome.Gone;
+    }
+
+    /// <summary>Opens every descendant of <paramref name="parentPid"/> (recursively) and adds its handle.</summary>
+    private static void CollectDescendants(
+        IReadOnlyList<Native.Entry> snapshot, int parentPid, long parentCreated, List<SafeProcessHandle> into,
+        HashSet<int>? seen = null)
+    {
+        seen ??= new HashSet<int> { parentPid };
+        foreach (var e in snapshot)
+        {
+            if (e.ParentPid != parentPid || !seen.Add(e.Pid)) continue;
+            var h = Native.Open(e.Pid, out _);
+            if (h is null) continue;   // exited meanwhile, or not ours to kill
+            var created = Native.CreationTime(h);
+            if (created < parentCreated)
+            {
+                h.Dispose();           // pid reuse: a process older than the "parent" is not its child
+                continue;
+            }
+            into.Add(h);
+            CollectDescendants(snapshot, e.Pid, created, into, seen);
+        }
+    }
+
+    /// <summary>
+    /// Test seam: the orphan search alone (the real path reaches it only when the launcher's pid is truly gone,
+    /// which a test cannot arrange while the orphans keep their console, and so the launcher, alive).
+    /// </summary>
+    internal static KillOutcome KillOrphansForTests(int launcherPid, DateTimeOffset expectedStart, string orphanImageName) =>
+        KillOrphans(launcherPid, expectedStart.UtcDateTime.ToFileTimeUtc(), orphanImageName);
+
+    /// <summary>Test seam: the Toolhelp snapshot as (pid, parent pid, image).</summary>
+    internal static IReadOnlyList<(int Pid, int ParentPid, string Image)> SnapshotForTests() =>
+        Native.Snapshot().Select(e => (e.Pid, e.ParentPid, e.Image)).ToList();
+
+    private static class Native
+    {
+        public const int ErrorAccessDenied = 5;
+        public const int ErrorInvalidParameter = 87;
+
+        private const uint ProcessTerminate = 0x0001;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint Synchronize = 0x00100000;
+        private const uint Th32csSnapProcess = 0x00000002;
+        private const uint WaitObject0 = 0;
+        private static readonly IntPtr InvalidHandleValue = new(-1);
+
+        public readonly record struct Entry(int Pid, int ParentPid, string Image);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(SafeProcessHandle process, out long creation, out long exit, out long kernel, out long user);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")]
+        private static extern bool Process32First(IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")]
+        private static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        /// <summary>Null when it cannot be opened; <paramref name="error"/> says why (87: no such process).</summary>
+        public static SafeProcessHandle? Open(int pid, out int error)
+        {
+            var h = OpenProcess(ProcessTerminate | ProcessQueryLimitedInformation | Synchronize, false, pid);
+            error = h.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+            if (!h.IsInvalid) return h;
+            h.Dispose();
+            return null;
+        }
+
+        /// <summary>FILETIME (UTC, 100 ns) the process was created: the launcher's own source.</summary>
+        public static long CreationTime(SafeProcessHandle h)
+        {
+            if (!GetProcessTimes(h, out var created, out _, out _, out _))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetProcessTimes failed");
+            return created;
+        }
+
+        /// <summary>
+        /// True when this call ended a running process. A process that already exited is not an error.
+        /// A failure to end a RUNNING root (<paramref name="rootPid"/> set) throws; for a descendant it is ignored.
+        /// </summary>
+        public static bool Terminate(SafeProcessHandle h, int? rootPid)
+        {
+            if (WaitForSingleObject(h, 0) == WaitObject0) return false;   // already exited
+            if (!TerminateProcess(h, 1))
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (WaitForSingleObject(h, 0) == WaitObject0) return false;
+                if (rootPid is { } pid) throw new Win32Exception(error, $"TerminateProcess failed for pid {pid}");
+                return false;
+            }
+            WaitForSingleObject(h, 5000);
+            return true;
+        }
+
+        public static IReadOnlyList<Entry> Snapshot()
+        {
+            var snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+            if (snap == InvalidHandleValue)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateToolhelp32Snapshot failed");
+            try
+            {
+                var list = new List<Entry>();
+                var e = new ProcessEntry32 { dwSize = (uint)Marshal.SizeOf<ProcessEntry32>() };
+                if (!Process32First(snap, ref e)) return list;
+                do
+                {
+                    list.Add(new Entry((int)e.th32ProcessID, (int)e.th32ParentProcessID, e.szExeFile ?? ""));
+                    e.dwSize = (uint)Marshal.SizeOf<ProcessEntry32>();
+                } while (Process32Next(snap, ref e));
+                return list;
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+        }
     }
 }

@@ -1,29 +1,151 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using DataLoader.Core.Dispatcher;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace DataLoader.Core.Tests;
 
+/// <summary>
+/// Real processes: a throwaway <c>ZzKill.cmd</c> started through <see cref="LoaderProcessLauncher"/> (the same
+/// creation-time source the dispatcher records), running <c>ping</c>. Every test kills what it started in finally.
+/// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class ProcessInspectorTests
 {
-    [Fact]
-    public void StartTime_IsTheProcessCreationTime_InCentral_AndKillTreeEndsIt()
+    private sealed class LaunchRig : IDisposable
     {
-        using var p = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul")
-            { UseShellExecute = false, CreateNoWindow = true })!;
-        var inspector = new ProcessInspector();
+        private readonly string _root = Path.Combine(Path.GetTempPath(), "dlp-kill-" + Guid.NewGuid().ToString("N"));
+        private readonly List<Process> _tracked = new();
 
-        var start = inspector.TryGetStartTime(p.Id);
-        Assert.NotNull(start);
-        Assert.Equal(new DateTimeOffset(p.StartTime).UtcDateTime, start!.Value.UtcDateTime);
-        Assert.Equal(CentralTime.Zone.GetUtcOffset(start.Value.UtcDateTime), start.Value.Offset);
+        public LaunchRig(string cmdBody)
+        {
+            Directory.CreateDirectory(_root);
+            File.WriteAllText(Path.Combine(_root, "ZzKill.cmd"), cmdBody);
+        }
 
-        inspector.KillTree(p.Id);
-        Assert.True(p.WaitForExit(10_000));
-        Assert.Null(inspector.TryGetStartTime(p.Id));
+        public LaunchedProcess Launch() =>
+            new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = _root })).Launch("ZzKill", null);
+
+        /// <summary>Opens (and keeps) a handle now, so the pid cannot be reused before the test checks it.</summary>
+        public Process Track(int pid)
+        {
+            var p = Process.GetProcessById(pid);
+            _ = p.SafeHandle;
+            _tracked.Add(p);
+            return p;
+        }
+
+        public async Task<List<Process>> WaitForChildrenAsync(int parentPid, string image, int count)
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                var pids = ProcessInspector.SnapshotForTests()
+                    .Where(e => e.ParentPid == parentPid && string.Equals(e.Image, image, StringComparison.OrdinalIgnoreCase))
+                    .Select(e => e.Pid).ToList();
+                if (pids.Count >= count) return pids.Select(Track).ToList();
+                await Task.Delay(100);
+            }
+            throw new TimeoutException($"{count} {image} child(ren) of pid {parentPid} did not appear");
+        }
+
+        public void Dispose()
+        {
+            foreach (var p in _tracked)
+            {
+                try { if (!p.HasExited) { p.Kill(entireProcessTree: true); p.WaitForExit(5000); } } catch { /* best effort */ }
+                p.Dispose();
+            }
+            for (var i = 0; i < 20; i++)
+            {
+                try { Directory.Delete(_root, true); break; } catch (IOException) { Thread.Sleep(100); }
+            }
+        }
+    }
+
+    private const string PingCmd = "@echo off\r\nping -n 60 127.0.0.1 >nul\r\n";
+
+    [Fact]
+    public async Task MatchingStart_KillsTheLauncherAndItsChildren()
+    {
+        using var rig = new LaunchRig(PingCmd);
+        var launched = rig.Launch();
+        var cmd = rig.Track(launched.ProcessId);
+        var ping = Assert.Single(await rig.WaitForChildrenAsync(launched.ProcessId, "PING.EXE", 1));
+
+        Assert.NotNull(launched.StartedAt);
+        Assert.Equal(new DateTimeOffset(cmd.StartTime).UtcTicks, launched.StartedAt!.Value.UtcTicks);
+
+        Assert.Equal(KillOutcome.Killed, new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt.Value));
+
+        Assert.True(cmd.WaitForExit(10_000), "cmd survived");
+        Assert.True(ping.WaitForExit(10_000), "ping survived");
     }
 
     [Fact]
-    public void UnknownProcess_HasNoStartTime() =>
-        Assert.Null(new ProcessInspector().TryGetStartTime(int.MaxValue - 7));
+    public async Task DifferentStart_IsAMismatch_AndKillsNothing()
+    {
+        using var rig = new LaunchRig(PingCmd);
+        var launched = rig.Launch();
+        var cmd = rig.Track(launched.ProcessId);
+        var ping = Assert.Single(await rig.WaitForChildrenAsync(launched.ProcessId, "PING.EXE", 1));
+
+        Assert.Equal(KillOutcome.Mismatch,
+            new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value.AddTicks(1)));
+
+        Assert.False(cmd.HasExited);
+        Assert.False(ping.HasExited);
+    }
+
+    [Fact]
+    public void UnknownProcess_IsGone() =>
+        Assert.Equal(KillOutcome.Gone, new ProcessInspector().KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now));
+
+    private const string OrphaningCmd = "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 61 127.0.0.1 >nul\r\n";
+
+    /// <summary>Launches <see cref="OrphaningCmd"/>, waits for its two pings, then kills ONLY the cmd.</summary>
+    private static async Task<(LaunchedProcess Launched, List<Process> Pings)> OrphanTwoPingsAsync(LaunchRig rig)
+    {
+        var launched = rig.Launch();
+        var cmd = rig.Track(launched.ProcessId);
+        var pings = await rig.WaitForChildrenAsync(launched.ProcessId, "PING.EXE", 2);
+        cmd.Kill(entireProcessTree: false);
+        Assert.True(cmd.WaitForExit(10_000));
+        cmd.Dispose();   // release our own handle on it
+        return (launched, pings);
+    }
+
+    // The launcher was killed on its own and its children live on. Measured: the exited cmd stays openable
+    // (error 87 only once its console's conhost and children are gone), so the real path still matches it on
+    // creation time and kills what it left behind.
+    [Fact]
+    public async Task KilledLauncher_WithLivingChildren_IsKilledThroughTheExitedRoot()
+    {
+        using var rig = new LaunchRig(OrphaningCmd);
+        var (launched, pings) = await OrphanTwoPingsAsync(rig);
+
+        Assert.Equal(KillOutcome.Killed, new ProcessInspector().KillTreeIfStartedAt(launched.ProcessId, launched.StartedAt!.Value));
+        Assert.All(pings, p => Assert.True(p.WaitForExit(10_000), "orphaned ping survived"));
+    }
+
+    // The orphan search (reached for real only when the launcher pid is truly gone): only a DataLoader.Host.exe
+    // counts as an orphan, so pings are left alone (Gone); with the image set to PING.EXE the same search kills them.
+    [Fact]
+    public async Task OrphanSearch_MatchesOnlyTheHostImage()
+    {
+        using var rig = new LaunchRig(OrphaningCmd);
+        var (launched, pings) = await OrphanTwoPingsAsync(rig);
+
+        Assert.Equal(KillOutcome.Gone,
+            ProcessInspector.KillOrphansForTests(launched.ProcessId, launched.StartedAt!.Value, ProcessInspector.HostImageName));
+        Assert.All(pings, p => Assert.False(p.HasExited));
+
+        // Outside the 10 s window after the launcher's start: not an orphan of it.
+        Assert.Equal(KillOutcome.Gone,
+            ProcessInspector.KillOrphansForTests(launched.ProcessId, launched.StartedAt.Value.AddSeconds(-30), "PING.EXE"));
+        Assert.All(pings, p => Assert.False(p.HasExited));
+
+        Assert.Equal(KillOutcome.Killed, ProcessInspector.KillOrphansForTests(launched.ProcessId, launched.StartedAt.Value, "PING.EXE"));
+        Assert.All(pings, p => Assert.True(p.WaitForExit(10_000), "orphaned ping survived"));
+    }
 }

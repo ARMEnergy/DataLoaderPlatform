@@ -1,9 +1,11 @@
+using System.Runtime.Versioning;
 using DataLoader.Core.Dispatcher;
 using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace DataLoader.Core.Tests;
 
+[SupportedOSPlatform("windows")]
 public sealed class LoaderProcessLauncherTests
 {
     [Fact]
@@ -74,7 +76,10 @@ public sealed class LoaderProcessLauncherTests
             var launched = launcher.Launch("ZzTest", at);
 
             Assert.True(launched.ProcessId > 0);
-            Assert.InRange(launched.StartedAt, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+            Assert.NotNull(launched.StartedAt);
+            Assert.InRange(launched.StartedAt!.Value, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+            // Broke away only if there was a job to leave.
+            Assert.True(!launched.BrokeAwayFromJob || launched.DispatcherInJob);
             for (var i = 0; i < 100 && !File.Exists(outFile); i++) await Task.Delay(100);
             Assert.Equal("2026-11-27T06:00:00-06:00", (await File.ReadAllTextAsync(outFile)).Trim());
         }
