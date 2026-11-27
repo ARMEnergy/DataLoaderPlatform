@@ -453,7 +453,13 @@ GO
 --   * a slot at or before the latest one already recorded -> AlreadyHandled
 --     (also on a duplicate-key race: the unique slot index is the backstop)
 --   * @Skip = 1 (missed outside the grace window) -> Skipped with @Detail
---   * the loader already has a Queued request -> Skipped "covered by request <id>"
+--   * the loader has a Queued ON-DEMAND request -> Skipped "covered by request <id>"
+--   * the loader has a Queued SLOT (left by an earlier pass, e.g. while the loader
+--     was running) -> that old slot becomes Skipped, Detail + "superseded by slot
+--     <new DueAt yyyy-MM-dd HH:mm zzz>", and the new slot is Queued. The old row
+--     leaves Queued BEFORE the insert (UX_LoaderRunRequest_OneQueued). If the insert
+--     then collides with a request queued in between, the retry records the new
+--     slot as covered by that request.
 --   * otherwise -> Queued
 --   51010 @RunRequestTypeId is not 1 or 2
 -- ----------------------------------------------------------------------------
@@ -474,7 +480,11 @@ BEGIN
         THROW 51010, N'core.usp_DispatcherRecordSlot: @RunRequestTypeId must be 1 (Scheduled) or 2 (CatchUp).', 1;
 
     DECLARE @Now DATETIMEOFFSET(0) = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
-            @Queued BIGINT, @Status TINYINT, @Text NVARCHAR(2000), @Attempt INT = 0;
+            @Queued BIGINT, @QueuedDueAt DATETIMEOFFSET(0), @Status TINYINT, @Text NVARCHAR(2000),
+            @Attempt INT = 0,
+            -- 'superseded by slot 2026-11-02 06:30 -06:00': style 120 starts 'yyyy-mm-dd hh:mi'.
+            @Superseded NVARCHAR(60) = CONCAT(N'superseded by slot ', CONVERT(NVARCHAR(16), @DueAt, 120),
+                                              N' ', DATENAME(TZOFFSET, @DueAt));
 
     SELECT @RequestId = NULL, @Outcome = NULL;
 
@@ -489,13 +499,13 @@ BEGIN
             RETURN;
         END
 
-        SET @Queued = NULL;
-        SELECT @Queued = RequestId FROM core.LoaderRunRequest
+        SELECT @Queued = NULL, @QueuedDueAt = NULL;
+        SELECT @Queued = RequestId, @QueuedDueAt = DueAt FROM core.LoaderRunRequest
          WHERE LoaderId = @LoaderId AND RunRequestStatusId = 1;
 
         IF @Skip = 1
             SELECT @Status = 3, @Text = @Detail;
-        ELSE IF @Queued IS NOT NULL
+        ELSE IF @Queued IS NOT NULL AND @QueuedDueAt IS NULL
             SELECT @Status = 3,
                    @Text = LEFT(CONCAT(N'covered by request ', @Queued,
                                        CASE WHEN @Detail IS NULL THEN N'' ELSE N'; ' + @Detail END), 2000);
@@ -503,6 +513,19 @@ BEGIN
             SELECT @Status = 1, @Text = @Detail;
 
         BEGIN TRY
+            -- A Queued slot is superseded by this newer one: it leaves Queued first, or the
+            -- insert below would collide with it on UX_LoaderRunRequest_OneQueued. Zero rows
+            -- (it was claimed or completed meanwhile) is fine.
+            IF @Status = 1 AND @Queued IS NOT NULL
+                UPDATE core.LoaderRunRequest
+                   SET RunRequestStatusId = 3,
+                       StartedAt          = @Now,
+                       Detail             = CASE WHEN Detail IS NULL THEN @Superseded
+                                                 ELSE CONCAT(LEFT(Detail, 2000 - 3 - DATALENGTH(@Superseded) / 2),
+                                                             N' | ', @Superseded) END
+                 WHERE RequestId = @Queued
+                   AND RunRequestStatusId = 1;
+
             INSERT core.LoaderRunRequest
                 (LoaderId, RunRequestTypeId, RunRequestStatusId, DueAt, RequestedBy, StartedAt, Detail)
             VALUES
@@ -528,16 +551,21 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherGetQueued -- oldest first, at most @MaxRows.
+-- @MaxRows NULL -> 10; below 1 -> no rows (an empty result set, same columns).
+-- The schedule columns (ScheduleSourceId, TaskName, IsEnabled, CatchUpMinutes) are
+-- NULL when the loader has no core.LoaderSchedule row. The dispatcher skips a
+-- Queued SLOT whose DueAt + CatchUpMinutes has passed rather than start it late.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherGetQueued
     @MaxRows INT = 10
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF @MaxRows IS NULL OR @MaxRows < 1 SET @MaxRows = 10;
+    IF @MaxRows IS NULL SET @MaxRows = 10;
+    IF @MaxRows < 1 SET @MaxRows = 0;
     SELECT TOP (@MaxRows)
            r.RequestId, r.LoaderId, li.Name AS LoaderName, r.RunRequestTypeId, r.DueAt, r.RequestedAt,
-           s.ScheduleSourceId, s.TaskName, s.IsEnabled
+           s.ScheduleSourceId, s.TaskName, s.IsEnabled, s.CatchUpMinutes
       FROM core.LoaderRunRequest AS r
       JOIN core.LoaderInfo       AS li ON li.Id = r.LoaderId
       LEFT JOIN core.LoaderSchedule AS s ON s.LoaderId = r.LoaderId

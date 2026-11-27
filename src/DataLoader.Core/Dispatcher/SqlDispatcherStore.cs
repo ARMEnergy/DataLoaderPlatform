@@ -260,6 +260,7 @@ public sealed class SqlDispatcherStore : IDispatcherStore
             {
                 var sourceOrdinal = r.GetOrdinal("ScheduleSourceId");
                 var enabledOrdinal = r.GetOrdinal("IsEnabled");
+                var catchUpOrdinal = r.GetOrdinal("CatchUpMinutes");
                 list.Add(new QueuedRequest(
                     r.GetInt64(r.GetOrdinal("RequestId")),
                     r.GetInt32(r.GetOrdinal("LoaderId")),
@@ -269,7 +270,8 @@ public sealed class SqlDispatcherStore : IDispatcherStore
                     r.GetDateTimeOffset(r.GetOrdinal("RequestedAt")),
                     r.IsDBNull(sourceOrdinal) ? null : (ScheduleSource)r.GetByte(sourceOrdinal),
                     NullableString(r, "TaskName"),
-                    r.IsDBNull(enabledOrdinal) ? null : r.GetBoolean(enabledOrdinal)));
+                    r.IsDBNull(enabledOrdinal) ? null : r.GetBoolean(enabledOrdinal),
+                    r.IsDBNull(catchUpOrdinal) ? null : r.GetInt32(catchUpOrdinal)));
             }
             return list;
         }

@@ -26,6 +26,7 @@ public sealed class DispatcherRunnerTests
         public RunRequestType Type;
         public RunRequestStatus Status = RunRequestStatus.Queued;
         public DateTimeOffset? DueAt;
+        public DateTimeOffset RequestedAt = C(27, 0, 0);
         public string? Detail;
         public int? ProcessId;
         public DateTimeOffset? ProcessStartedAt;
@@ -56,6 +57,18 @@ public sealed class DispatcherRunnerTests
             return r;
         }
 
+        /// <summary>A slot request left Queued by an earlier pass (e.g. the loader was running then).</summary>
+        public Req AddQueuedSlot(int loaderId, string name, DateTimeOffset dueAt)
+        {
+            var r = new Req
+            {
+                Id = _next++, LoaderId = loaderId, LoaderName = name, Type = RunRequestType.CatchUp, DueAt = dueAt,
+                RequestedAt = dueAt.AddMinutes(1)
+            };
+            Requests.Add(r);
+            return r;
+        }
+
         public Exception? BeginPassThrows;
 
         public Task<long> BeginPassAsync(string h, string? v, CancellationToken ct)
@@ -79,12 +92,21 @@ public sealed class DispatcherRunnerTests
             if (ForceOutcome is { } forced) return Task.FromResult(forced);
             if (Requests.Any(r => r.LoaderId == d.LoaderId && r.DueAt >= d.DueAt)) return Task.FromResult(SlotOutcome.AlreadyHandled);
             var queued = Requests.FirstOrDefault(r => r.LoaderId == d.LoaderId && r.Status == RunRequestStatus.Queued);
-            var skip = d.Skip || queued is not null;
+            // Like usp_DispatcherRecordSlot: an OnDemand Queued request covers the slot; a Queued SLOT is
+            // superseded by a newer one that is not a skip.
+            var covered = !d.Skip && queued is { DueAt: null };
+            if (!d.Skip && queued is { DueAt: not null })
+            {
+                queued.Status = RunRequestStatus.Skipped;
+                var note = $"superseded by slot {d.DueAt:yyyy-MM-dd HH:mm zzz}";
+                queued.Detail = queued.Detail is null ? note : queued.Detail + " | " + note;
+            }
+            var skip = d.Skip || covered;
             Requests.Add(new Req
             {
                 Id = _next++, LoaderId = d.LoaderId, LoaderName = d.LoaderName, Type = d.Type, DueAt = d.DueAt,
                 Status = skip ? RunRequestStatus.Skipped : RunRequestStatus.Queued,
-                Detail = queued is not null ? $"covered by request {queued.Id}" : d.Detail
+                Detail = covered ? $"covered by request {queued!.Id}" : d.Detail
             });
             return Task.FromResult(skip ? SlotOutcome.Skipped : SlotOutcome.Queued);
         }
@@ -96,8 +118,8 @@ public sealed class DispatcherRunnerTests
                 .Select(r =>
                 {
                     var s = Schedules.FirstOrDefault(x => x.LoaderId == r.LoaderId);
-                    return new QueuedRequest(r.Id, r.LoaderId, r.LoaderName, r.Type, r.DueAt, C(27, 0, 0),
-                        s?.Source, s?.TaskName, s is null ? null : !DisabledLoaders.Contains(r.LoaderId));
+                    return new QueuedRequest(r.Id, r.LoaderId, r.LoaderName, r.Type, r.DueAt, r.RequestedAt,
+                        s?.Source, s?.TaskName, s is null ? null : !DisabledLoaders.Contains(r.LoaderId), s?.CatchUpMinutes);
                 }).ToList();
             return Task.FromResult(list);
         }
@@ -273,9 +295,11 @@ public sealed class DispatcherRunnerTests
 
         public Task<int> RunAsync() => Runner().RunAsync(Cts.Token);
 
-        public void Dispatcher(int id, string name, params string[] cron)
+        public void Dispatcher(int id, string name, params string[] cron) => Dispatcher(id, name, 120, cron);
+
+        public void Dispatcher(int id, string name, int catchUpMinutes, params string[] cron)
         {
-            Session.Schedules.Add(new LoaderScheduleRow(id, name, ScheduleSource.Dispatcher, null, 120, C(26, 0, 0), null, null));
+            Session.Schedules.Add(new LoaderScheduleRow(id, name, ScheduleSource.Dispatcher, null, catchUpMinutes, C(26, 0, 0), null, null));
             foreach (var c in cron) Session.Cron.Add(new CronLine(Session.Cron.Count + 1, id, c));
         }
 
@@ -472,6 +496,78 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(RunRequestStatus.Skipped, slot.Status);
         Assert.Equal($"covered by request {onDemand.Id}", slot.Detail);
         Assert.Single(rig.Launcher.Calls);
+    }
+
+    // Fix B.1: a Queued SLOT left by an earlier pass is superseded by the newer slot, which runs with its own
+    // scheduled time (an OnDemand request still covers a slot, above).
+    [Fact]
+    public async Task NewSlot_SupersedesAQueuedSlot_AndRunsWithItsOwnTime()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        var old = rig.Session.AddQueuedSlot(1, "OilX", C(27, 5, 0));
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Skipped, old.Status);
+        Assert.Equal("superseded by slot 2026-11-27 06:00 -06:00", old.Detail);
+        Assert.Equal(("OilX", (DateTimeOffset?)C(27, 6, 0)), Assert.Single(rig.Launcher.Calls));
+    }
+
+    // Fix B.2: a Queued slot whose grace window has passed (it sat behind a running loader, or the dispatcher
+    // was down) is not started hours late.
+    [Fact]
+    public async Task QueuedSlotOutsideItsGraceWindow_IsSkipped_NotStarted()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * 0");   // no slot due this pass
+        var stale = rig.Session.AddQueuedSlot(1, "OilX", C(27, 3, 0));   // 03:00 + 120 min < 06:02
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Skipped, stale.Status);
+        Assert.Equal("missed, outside the grace window (queued since 2026-11-27 03:01 -06:00)", stale.Detail);
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Equal(0, rig.Session.ClaimCalls);
+    }
+
+    [Fact]
+    public async Task QueuedSlotInsideItsGraceWindow_IsStarted()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * 0");
+        var slot = rig.Session.AddQueuedSlot(1, "OilX", C(27, 4, 10));   // 04:10 + 120 min > 06:02
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Started, slot.Status);
+        Assert.Single(rig.Launcher.Calls);
+    }
+
+    // The planner queues a slot within OnTimeToleranceMinutes even when CatchUpMinutes is smaller, so the start
+    // step's grace is the larger of the two; otherwise CatchUpMinutes = 0 would skip every on-time slot.
+    [Fact]
+    public async Task CatchUpZero_OnTimeSlot_IsStillStarted()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", 0, "0 6 * * *");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Single(rig.Launcher.Calls);
+    }
+
+    [Fact]
+    public async Task OldOnDemandRequest_IsNeverSkippedAsMissed()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * 0");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        r.RequestedAt = C(25, 0, 0);
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Started, r.Status);
     }
 
     // B §8 test 2

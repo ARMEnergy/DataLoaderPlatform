@@ -308,6 +308,13 @@ public sealed class DispatcherRunner
             return;
         }
 
+        if (IsPastItsGraceWindow(q))
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Skipped,
+                $"{SlotPlanner.MissedDetail} (queued since {q.RequestedAt:yyyy-MM-dd HH:mm zzz})").ConfigureAwait(false);
+            return;
+        }
+
         if (await session.IsLoaderRunningAsync(q.LoaderName, ct).ConfigureAwait(false))
         {
             await DecideAsync(session, q, pass, RunRequestStatus.Skipped, AlreadyRunning).ConfigureAwait(false);
@@ -318,6 +325,19 @@ public sealed class DispatcherRunner
             await StartTaskAsync(session, q, pass, ct).ConfigureAwait(false);
         else
             await LaunchProcessAsync(session, q, pass, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A Queued SLOT (Scheduled/CatchUp) that waited past its grace window, e.g. behind a running loader or a
+    /// stopped dispatcher, is not started late. The grace is the larger of the schedule's CatchUpMinutes and
+    /// OnTimeToleranceMinutes, because the planner queues a slot within OnTimeToleranceMinutes even when
+    /// CatchUpMinutes is smaller. OnDemand requests (no DueAt) are never skipped this way.
+    /// </summary>
+    private bool IsPastItsGraceWindow(QueuedRequest q)
+    {
+        if (q.DueAt is not { } due || q.CatchUpMinutes is not { } catchUp) return false;
+        var grace = Math.Max(catchUp, _settings.OnTimeToleranceMinutes);
+        return due.AddMinutes(grace) < _time.GetUtcNow();
     }
 
     private async Task DecideAsync(IDispatcherSession session, QueuedRequest q, PassState pass, RunRequestStatus status, string detail)

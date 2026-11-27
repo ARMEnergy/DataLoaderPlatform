@@ -70,6 +70,19 @@ public sealed class DispatcherStoreContractTests
     [Fact] public void MarkKilled() => AssertMatchesProc(SqlDispatcherStore.BuildMarkKilled(null, 1, "d"), Sql010);
     [Fact] public void CompletePass() => AssertMatchesProc(SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(1, 2, 3, 4, 5), null, 30), Sql010);
 
+    // Fix B.1: a newer slot supersedes a Queued slot; an OnDemand Queued request still covers it.
+    [Fact]
+    public void RecordSlot_SupersedesAQueuedSlot_BeforeInsertingTheNewOne()
+    {
+        var (_, body) = Proc(Sql010, "core.usp_DispatcherRecordSlot");
+        Assert.Contains("superseded by slot ", body);
+        Assert.Contains("covered by request ", body);
+        var supersede = body.IndexOf("UPDATE core.LoaderRunRequest", StringComparison.Ordinal);
+        var insert = body.IndexOf("INSERT core.LoaderRunRequest", StringComparison.Ordinal);
+        Assert.True(supersede >= 0 && supersede < insert,
+            "the old Queued slot must leave Queued before the new one is inserted (UX_LoaderRunRequest_OneQueued)");
+    }
+
     [Fact]
     public void LockName_BuildsTheDispatcherResource()
     {
@@ -104,7 +117,7 @@ public sealed class DispatcherStoreContractTests
 
     [Theory]
     [InlineData("core.usp_DispatcherGetSchedules", "LoaderId,LoaderName,ScheduleSourceId,TaskName,CatchUpMinutes,ScheduleSourceChangedAt,LastDueAt,QueuedRequestId,LoaderScheduleCronId,CronExpression")]
-    [InlineData("core.usp_DispatcherGetQueued", "RequestId,LoaderId,LoaderName,RunRequestTypeId,DueAt,RequestedAt,ScheduleSourceId,TaskName,IsEnabled")]
+    [InlineData("core.usp_DispatcherGetQueued", "RequestId,LoaderId,LoaderName,RunRequestTypeId,DueAt,RequestedAt,ScheduleSourceId,TaskName,IsEnabled,CatchUpMinutes")]
     [InlineData("core.usp_DispatcherGetLaunched", "RequestId,LoaderName,ProcessId,ProcessStartedAt,StartedAt")]
     public void ColumnsTheStoreReads_AreReturnedByTheProc(string proc, string columns)
     {

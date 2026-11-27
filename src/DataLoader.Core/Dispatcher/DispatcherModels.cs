@@ -28,7 +28,8 @@ public enum SlotOutcome { Queued, Skipped, AlreadyHandled, Retry }
 
 public sealed record PlanResult(IReadOnlyList<SlotDecision> Decisions, IReadOnlyList<string> Errors);
 
-/// <summary>One Queued request (<c>usp_DispatcherGetQueued</c>). The schedule columns are NULL
+/// <summary>One Queued request (<c>usp_DispatcherGetQueued</c>). The schedule columns
+/// (<see cref="Source"/>, <see cref="TaskName"/>, <see cref="IsEnabled"/>, <see cref="CatchUpMinutes"/>) are NULL
 /// when the loader has no schedule row.</summary>
 public sealed record QueuedRequest(
     long RequestId,
@@ -39,7 +40,8 @@ public sealed record QueuedRequest(
     DateTimeOffset RequestedAt,
     ScheduleSource? Source,
     string? TaskName,
-    bool? IsEnabled);
+    bool? IsEnabled,
+    int? CatchUpMinutes);
 
 /// <summary>A process the dispatcher started and has not killed (<c>usp_DispatcherGetLaunched</c>).</summary>
 public sealed record LaunchedRequest(

@@ -45,7 +45,7 @@ BEGIN TRY
                              ProcessStartedAt DATETIMEOFFSET(7), StartedAt DATETIMEOFFSET(0));
     DECLARE @Q TABLE (RequestId BIGINT, LoaderId INT, LoaderName NVARCHAR(200), RunRequestTypeId TINYINT,
                       DueAt DATETIMEOFFSET(0), RequestedAt DATETIMEOFFSET(0), ScheduleSourceId TINYINT,
-                      TaskName NVARCHAR(260), IsEnabled BIT);
+                      TaskName NVARCHAR(260), IsEnabled BIT, CatchUpMinutes INT);
 
     INSERT core.LoaderInfo (Name) VALUES ('zzDispA'); SET @A = SCOPE_IDENTITY();   -- source 1, enabled
     INSERT core.LoaderInfo (Name) VALUES ('zzDispB'); SET @B = SCOPE_IDENTITY();   -- source 2, enabled
@@ -68,13 +68,29 @@ BEGIN TRY
     BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispA'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     SELECT @N = COUNT(*) FROM core.LoaderRunRequest WHERE LoaderId = @A AND RunRequestStatusId = 1;
     IF @Err <> 51005 OR @N <> 1 THROW 51902, '2: expected 51005 and one Queued row', 1;
-    -- 2b. usp_DispatcherGetQueued lists the Queued request (NULL / 0 @MaxRows fall back to 10).
+    -- 2b. usp_DispatcherGetQueued lists the Queued request with its schedule's CatchUpMinutes.
     INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = 1000;
-    IF NOT EXISTS (SELECT 1 FROM @Q WHERE LoaderId = @A AND RunRequestTypeId = 3)
-        THROW 51902, '2b: GetQueued did not list the Queued request', 1;
+    IF NOT EXISTS (SELECT 1 FROM @Q WHERE LoaderId = @A AND RunRequestTypeId = 3 AND CatchUpMinutes = 120)
+        THROW 51902, '2b: GetQueued did not list the Queued request with CatchUpMinutes 120', 1;
+    -- 2c. @MaxRows NULL falls back to 10; below 1 returns no rows.
     DELETE @Q;
     INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = NULL;
     IF (SELECT COUNT(*) FROM @Q) > 10 THROW 51902, '2c: GetQueued @MaxRows NULL not capped at 10', 1;
+    DELETE @Q;
+    INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = 0;
+    IF EXISTS (SELECT 1 FROM @Q) THROW 51902, '2d: GetQueued @MaxRows 0 returned rows', 1;
+    INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = -5;
+    IF EXISTS (SELECT 1 FROM @Q) THROW 51902, '2e: GetQueued @MaxRows -5 returned rows', 1;
+    -- 2f. A loader without a schedule row: the schedule columns, CatchUpMinutes included, are NULL.
+    -- (usp_RequestLoaderRun refuses such a loader, so the row is inserted directly, then closed.)
+    INSERT core.LoaderRunRequest (LoaderId, RunRequestTypeId) VALUES (@C, 3);
+    SET @Id = SCOPE_IDENTITY();
+    INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = 1000;
+    IF NOT EXISTS (SELECT 1 FROM @Q WHERE RequestId = @Id AND ScheduleSourceId IS NULL AND IsEnabled IS NULL
+                     AND CatchUpMinutes IS NULL)
+        THROW 51902, '2f: unscheduled loader''s schedule columns not NULL', 1;
+    UPDATE core.LoaderRunRequest SET RunRequestStatusId = 3 WHERE RequestId = @Id;
+    DELETE @Q;
     PRINT 'PASS 2';
 
     -- 3. Unknown name, wrong case and a trailing space are all unknown (51002).
@@ -156,13 +172,34 @@ BEGIN TRY
     IF @Out <> 'AlreadyHandled' THROW 51908, '8c: earlier slot not AlreadyHandled', 1;
     PRINT 'PASS 8';
 
-    -- 9. A later slot while a request is Queued -> Skipped "covered by request <id>".
+    -- 9. A later slot while a SLOT is Queued: the old slot is Skipped "superseded by slot <new>",
+    -- the new one is Queued, and there is still exactly one Queued request.
     SELECT @Id = RequestId FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1;
-    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-02T06:30:00-06:00', @RunRequestTypeId = 1, @Outcome = @Out OUTPUT;
-    IF @Out <> 'Skipped' OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @B
-         AND DueAt = '2026-11-02T06:30:00-06:00' AND RunRequestStatusId = 3 AND StartedAt IS NOT NULL
-         AND Detail LIKE CONCAT(N'covered by request ', @Id, N'%'))
-        THROW 51909, '9: slot not Skipped as covered', 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-02T06:30:00-06:00', @RunRequestTypeId = 1,
+         @Detail = N'2 earlier slots folded into this one', @RequestId = @Id2 OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Queued' OR @Id2 IS NULL OR @Id2 = @Id
+        THROW 51909, '9a: a newer slot was not Queued over a Queued slot', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 3
+                     AND StartedAt IS NOT NULL
+                     AND Detail = N'2 earlier slots folded into this one | superseded by slot 2026-11-02 06:30 -06:00')
+        THROW 51909, '9b: the old Queued slot was not Skipped as superseded', 1;
+    IF (SELECT COUNT(*) FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1) <> 1
+        THROW 51909, '9c: not exactly one Queued request after superseding', 1;
+    -- 9d. A skipped slot (missed) supersedes nothing: the Queued slot stays Queued.
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-02T06:45:00-06:00', @RunRequestTypeId = 2,
+         @Skip = 1, @Detail = N'missed, outside the grace window', @Outcome = @Out OUTPUT;
+    IF @Out <> 'Skipped' OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND RunRequestStatusId = 1)
+        THROW 51909, '9d: a skipped slot changed the Queued slot', 1;
+    -- 9e. A Queued ON-DEMAND request (zzDispA's, from scenario 1) covers the slot: Skipped "covered by request <id>".
+    SELECT @Id = RequestId FROM core.LoaderRunRequest WHERE LoaderId = @A AND RunRequestStatusId = 1;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @A, @DueAt = @T, @RunRequestTypeId = 1, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Skipped' OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE LoaderId = @A
+         AND DueAt = @T AND RunRequestStatusId = 3 AND StartedAt IS NOT NULL
+         AND Detail = CONCAT(N'covered by request ', @Id))
+        THROW 51909, '9e: slot not Skipped as covered by the OnDemand request', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 1)
+        THROW 51909, '9f: the covering OnDemand request did not stay Queued', 1;
+    SET @Id = @Id2;   -- scenario 10 starts the Queued slot
     PRINT 'PASS 9';
 
     -- 10. Claim + RecordLaunch: Queued -> Started with its pid; CompleteRequest on it -> 51012.
