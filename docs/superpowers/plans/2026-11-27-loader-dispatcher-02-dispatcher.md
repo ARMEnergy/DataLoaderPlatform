@@ -1,5 +1,7 @@
 # Loader Dispatcher — Plan 2: the `--dispatch` mode
 
+> **Implementation note (2026-11-27):** review fixes changed the store, runner, inspector and 010 after this plan was written; the code in the repo, not the code blocks below, is authoritative.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `DataLoader.Host.exe --dispatch` runs one dispatcher pass: kill loaders it started that overran their deadline, turn due cron slots into requests, start Queued requests as separate processes (or through their `\DLP\` task), and record the pass.
