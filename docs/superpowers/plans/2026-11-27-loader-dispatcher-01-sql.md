@@ -1613,7 +1613,13 @@ Write nothing to any server. Put this block in the PR description and in your re
 7. `sql/Core/tests/007_WatchdogFindings.Tests.sql` → expect `ALL WATCHDOG PROC TESTS PASSED`
 8. `sql/Core/011_SeedLoaderSchedules.sql` → expect 23 rows in the final result, all `TaskScheduler`
 
-**PROD (owner, `ARMH-OPSDB01`, after DEV passes):** steps 1, 2, 3, 5, 8 — not the test scripts.
-What changes on PROD: `CK_WatchdogFinding_Signal` is dropped and re-added with two more codes; `usp_RecordWatchdogPass` is re-issued with one extra `CASE` branch; 009 re-issues `usp_RunAdditionalProcesses` with the body it already has (verified in Task 1 Step 3) and creates nothing else; 010 adds new tables and procedures only; 011 inserts 23 schedule rows and 33 cron lines, all on source 1, so nothing runs differently until the cutover.
+**PROD (owner, `ARMH-OPSDB01`, after DEV passes)** — revised after the final review (2026-11-27):
+1. `007`, with `SET LOCK_TIMEOUT 10000;` at the top of the window, **not** in the minutes around the hourly `\DLP\Watchdog` pass. On prod it drops and re-adds `CK_WatchdogFinding_Signal` (one transaction, a brief schema lock on `core.WatchdogFinding` that blocks DBAgent reads for seconds) and re-issues `usp_RecordWatchdogPass` (one extra `CASE` branch) and its grants. All four `core.WatchdogFinding` indexes already exist on prod (checked read-only 2026-11-27), so none is created.
+2. `008`: re-issues the identical proc and one grant. Optional on prod after step 1; harmless.
+3. **Skip `009` on prod.** Its only effect there would be re-issuing `usp_RunAdditionalProcesses` with the body prod already has (identical text; `uses_ansi_nulls`/`uses_quoted_identifier` both 1, checked 2026-11-27). It exists for DEV and fresh databases.
+4. `010`: new tables, procedures, trigger and indexes only. Creating its foreign keys briefly locks `core.LoaderInfo`.
+5. `011`: expect 23 schedules and 33 cron lines, all `TaskScheduler`, so nothing runs differently until the cutover.
 
-**Rollback (PROD):** drop the 010 objects in this order — procs, trigger, `core.DispatcherPass`, `core.LoaderRunRequest`, `core.LoaderScheduleCron`, `core.LoaderSchedule`, the three lookups. 007's widened constraint can stay (it only allows more codes).
+Not the test scripts. DbaAgent must not switch `RERUN_LOADER` to `core.usp_RequestLoaderRun` until `\DLP\Dispatcher` exists: until then a request just sits Queued and blocks the next one for that loader.
+
+**Rollback (PROD):** drop the 010 objects in this order — procs, trigger, `core.DispatcherPass`, `core.LoaderRunRequest`, `core.LoaderScheduleCron`, `core.LoaderSchedule`, the three lookups. Dropping `usp_RequestLoaderRun` also removes DbaAgent's EXECUTE grant on it. 007's widened constraint can stay (it only allows more codes).

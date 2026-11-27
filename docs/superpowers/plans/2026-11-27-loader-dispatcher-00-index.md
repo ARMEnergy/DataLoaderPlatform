@@ -6,7 +6,7 @@
 
 | # | Plan | Delivers | Depends on | Status |
 |---|---|---|---|---|
-| 1 | `2026-11-27-loader-dispatcher-01-sql.md` | 009 prod baseline, 005 guard, 007/008 signals, 010 dispatcher objects + rollback-only tests, 011 seed, C# SQL pins | — | Written |
+| 1 | `2026-11-27-loader-dispatcher-01-sql.md` | 009 prod baseline, 005 guard, 007/008 signals, 010 dispatcher objects + rollback-only tests, 011 seed, C# SQL pins | — | Done 2026-11-27 (reviewed; awaiting the owner's DEV run) |
 | 2 | `2026-11-27-loader-dispatcher-02-dispatcher.md` | `--dispatch` mode: settings, Cronos slot planner (DST rules A.7), SQL store, process launcher (`DLP_SCHEDULED_AT`), Task Scheduler source (A.6), run-deadline kill (A.4), `Dispatcher.cmd` template branch, `Generate-Launchers.ps1`, acceptance test 1 procedure | 1 | To write |
 | 3 | `2026-11-27-loader-dispatcher-03-watchdog.md` | `DISPATCHER_SILENT` / `DISPATCH_FAILED`: repository reads, evaluator, mapper keys + `SelfHealed`/`AgedOutUnresolved` hints, opt-in gating (Enabled AND ≥1 pass), degraded code | 1 | To write |
 | 4 | `2026-11-27-loader-dispatcher-04-scheduled-time.md` | Host reads `DLP_SCHEDULED_AT` into `LoaderRunContext`; ICE `FullVersionCheckHoursCentral`, IHS `RunHoursCST` and `RunHour` hot keys use it (A.5) | 2 | To write |
@@ -20,6 +20,19 @@ Plans 2-5 are written in full (same format as Plan 1) before each is executed, a
 3. Create `\DLP\Dispatcher` from the repo XML. It handles OnDemand requests only while every source is 1.
 4. At least one clean day, then the cutover window: `Switch-LoadersToDispatcher.ps1 -DryRun`, review, `-Apply`.
 5. DbaAgent switches `RERUN_LOADER` to `core.usp_RequestLoaderRun`.
+
+## SQL ↔ C# contract Plan 2 must pin (from Plan 1's final review)
+- Ids: lookup ids `tinyint` (`byte`), `LoaderId` `int`, `RequestId`/`PassId` `bigint`.
+- `DueAt` is `datetimeoffset(0)`: send whole-minute Central slots. A slot counts only if strictly after `ScheduleSourceChangedAt` (`datetimeoffset(3)`) and after `LastDueAt` (may be NULL).
+- `ProcessStartedAt` is `datetimeoffset(7)`: send `Process.StartTime` converted to Central with `SqlDbType.DateTimeOffset`, Scale 7; compare exactly on read-back (process-id reuse check, spec A.4).
+- `@Outcome` `VARCHAR(20)` OUTPUT (Size ≥ 14): `Queued` | `Skipped` | `AlreadyHandled` | `Retry` (count `Retry` as a pass error). `@RequestId` is NULL for the last two.
+- Truncate in C# before SQL does: `@Detail` 2000 (RecordSlot), 1000 (CompleteRequest, MarkKilled); `@ErrorText` 2000.
+- `usp_DispatcherGetSchedules`: set 1 includes source-1 loaders; only source 2 generates slots, and set 2 lists cron lines for source 2 only.
+- `usp_DispatcherGetQueued`: `ScheduleSourceId`/`TaskName`/`IsEnabled` can be NULL (no schedule row). Decide and test: such a request, or one whose schedule is disabled, is marked Failed with a reason.
+- `usp_DispatcherGetLaunched @LookbackHours` ≥ ceil((max RunDeadlineMinutes + KillGraceMinutes) / 60), or an overrunning loader is never killed; test it.
+- `usp_IsLoaderRunning @LoaderName`: app-lock names compare binary — pass exactly the string the host gives `usp_TryAcquireLoaderLock` and check it equals `LoaderInfo.Name` for all 23. It reports 0 for a lock held by the CALLING session, so the dispatcher must never take a loader lock.
+- Errors: 51001-51005 `usp_RequestLoaderRun`; 51010 RecordSlot type; 51011/51012 CompleteRequest; 51013 trigger (dooms the caller's transaction); 51090 seed.
+- No caller transaction around RecordSlot / RequestLoaderRun (spec A.14). Never put `LoaderId` in an UPDATE's SET list on `core.LoaderSchedule` (trigger refuses it) — matters for Plan 5's switch script.
 
 ## Follow-ups found during Plan 1 (not in this PR)
 

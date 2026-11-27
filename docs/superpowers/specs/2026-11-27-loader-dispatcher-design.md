@@ -123,6 +123,14 @@ The dispatcher migration is therefore `010`, the seed `011`.
 `THROW` numbers 51000-51099 belong to the dispatcher objects (`sql/Core/010`, `011`). 51900-51999 are reserved
 for its rollback-only test script.
 
+### A.14 No caller transaction around a slot or a request
+Part B §4.2 step 2 says "do the read and the insert for one loader in one transaction". Instead, the unique indexes
+are the arbiter: `core.usp_DispatcherRecordSlot` and `core.usp_RequestLoaderRun` each retry once on a duplicate key
+and must be called **outside** a transaction (never under SNAPSHOT isolation; both set `XACT_ABORT OFF` for their own
+scope). The dispatcher is single-instance (app lock), so its own read-then-record cannot race itself; a concurrent
+on-demand request is caught by `UX_LoaderRunRequest_OneQueued` and the slot is recorded as "covered". DbaAgent's
+executor must not wrap `usp_RequestLoaderRun` in a transaction either.
+
 ---
 
 ## Part B: requirements as received
