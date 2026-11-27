@@ -58,6 +58,13 @@ seconds: yes → Started "task accepted", no → Failed "not accepted".
 
 Acceptance test 10 is extended with the 01:30 fall-back case and the interval case.
 
+Verified with Cronos 0.8.4 (2026-11-27): an hour field with a **range or step** behaves like an interval line, so it
+fires in both copies of the repeated hour. Two seeded loaders are affected on the fall-back day: EvolutionMarkets
+(`0 0-2 * * *`) and IHSPointLogic (`0 1-23/2 * * *`) each run at 01:00 CDT **and** 01:00 CST, an hour apart. That
+is one extra run each, once a year. It is harmless, because the loader lock prevents overlap, and the two slots fold
+into one run if both are due in the same pass. Lines that list single hours (`0 5,17,19,20 * * 1-5`) or name one
+hour (`30 1 * * *`) run once. Pinned by `SlotPlannerTests.FallBack_*`.
+
 ### A.8 Alerting on a stopped dispatcher
 - DbaAgent checks the dispatcher heartbeat (`MAX(core.DispatcherPass.StartedAt)`) every 5-10 minutes from its own
   schedule (DbaAgent repo).
