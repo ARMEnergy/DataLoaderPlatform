@@ -122,6 +122,28 @@ public sealed class SqlDispatcherStore : IDispatcherStore
         return cmd;
     }
 
+    internal static SqlCommand BuildClaimRequest(SqlConnection? conn, long requestId)
+    {
+        var cmd = Proc(conn, "core.usp_DispatcherClaimRequest");
+        cmd.Parameters.Add("@RequestId", SqlDbType.BigInt).Value = requestId;
+        cmd.Parameters.Add(Output("@Claimed", SqlDbType.Bit));
+        return cmd;
+    }
+
+    internal static SqlCommand BuildRecordLaunch(
+        SqlConnection? conn, long requestId, bool succeeded, string? detail, int? processId,
+        DateTimeOffset? processStartedAt)
+    {
+        var cmd = Proc(conn, "core.usp_DispatcherRecordLaunch");
+        cmd.Parameters.Add("@RequestId", SqlDbType.BigInt).Value = requestId;
+        cmd.Parameters.Add("@Succeeded", SqlDbType.Bit).Value = succeeded;
+        cmd.Parameters.Add("@Detail", SqlDbType.NVarChar, 1000).Value = Text(detail, 1000);
+        cmd.Parameters.Add("@ProcessId", SqlDbType.Int).Value = (object?)processId ?? DBNull.Value;
+        cmd.Parameters.Add(new SqlParameter("@ProcessStartedAt", SqlDbType.DateTimeOffset)
+            { Scale = 7, Value = (object?)processStartedAt ?? DBNull.Value });
+        return cmd;
+    }
+
     internal static SqlCommand BuildGetLaunched(SqlConnection? conn, int lookbackHours)
     {
         var cmd = Proc(conn, "core.usp_DispatcherGetLaunched");
@@ -263,6 +285,21 @@ public sealed class SqlDispatcherStore : IDispatcherStore
             CancellationToken ct)
         {
             await using var cmd = On(BuildCompleteRequest(null, requestId, status, detail, processId, processStartedAt));
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        public async Task<bool> ClaimRequestAsync(long requestId, CancellationToken ct)
+        {
+            await using var cmd = On(BuildClaimRequest(null, requestId));
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            return cmd.Parameters["@Claimed"].Value is true;
+        }
+
+        public async Task RecordLaunchAsync(
+            long requestId, bool succeeded, string? detail, int? processId, DateTimeOffset? processStartedAt,
+            CancellationToken ct)
+        {
+            await using var cmd = On(BuildRecordLaunch(null, requestId, succeeded, detail, processId, processStartedAt));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 

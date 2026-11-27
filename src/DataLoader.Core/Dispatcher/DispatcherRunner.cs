@@ -173,85 +173,210 @@ public sealed class DispatcherRunner
 
     // ------------------------------------------------------------------ starts (spec B §4.2 step 3, A.6)
 
-    private sealed record StartResult(RunRequestStatus Status, string Detail, int? ProcessId = null, DateTimeOffset? ProcessStartedAt = null);
+    // Two kinds of write, never mixed:
+    //  * a DECISION made before any side effect (no schedule, already running, bad/missing/disabled/busy
+    //    task) -> CompleteRequestAsync, Queued -> Skipped | Failed;
+    //  * a START (run a task, launch a process) -> ClaimRequestAsync FIRST (Queued -> Started 'launching'),
+    //    then the side effect, then RecordLaunchAsync. A failure after the claim leaves the request Started,
+    //    never Queued, so no later pass can start the loader a second time.
+    // Every write that follows a decision or a side effect uses CancellationToken.None: a cancelled pass must
+    // still record what it already did.
 
     private async Task StartQueuedAsync(IDispatcherSession session, PassState pass, CancellationToken ct)
     {
         foreach (var q in await session.GetQueuedAsync(_settings.MaxStartsPerPass, ct).ConfigureAwait(false))
         {
-            StartResult result;
+            ct.ThrowIfCancellationRequested();
             try
             {
-                result = await StartOneAsync(session, q, ct).ConfigureAwait(false);
+                await StartOneAsync(session, q, pass, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                result = new StartResult(RunRequestStatus.Failed, $"{ex.GetType().Name}: {ex.Message}");
-            }
-
-            try
-            {
-                await session.CompleteRequestAsync(q.RequestId, result.Status, result.Detail, result.ProcessId,
-                    result.ProcessStartedAt, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                pass.Errors.Add($"{q.LoaderName}: could not record request {q.RequestId} as {result.Status}: {ex.Message}");
-                continue;
-            }
-
-            switch (result.Status)
-            {
-                case RunRequestStatus.Started: pass.Started++; break;
-                case RunRequestStatus.Skipped: pass.Skipped++; break;
-                case RunRequestStatus.Failed:
-                    pass.Failed++;
-                    _logger.LogWarning("Request {RequestId} for {Loader} failed: {Detail}", q.RequestId, q.LoaderName, result.Detail);
-                    break;
+                // Only a failure BEFORE a claim lands here (a claimed start records its own outcome).
+                _logger.LogError(ex, "Request {RequestId} for {Loader}: could not be handled", q.RequestId, q.LoaderName);
+                pass.Errors.Add($"{q.LoaderName}: request {q.RequestId}: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }
 
-    private async Task<StartResult> StartOneAsync(IDispatcherSession session, QueuedRequest q, CancellationToken ct)
+    private async Task StartOneAsync(IDispatcherSession session, QueuedRequest q, PassState pass, CancellationToken ct)
     {
         if (q.Source is null || q.IsEnabled != true)
-            return new StartResult(RunRequestStatus.Failed, "the loader has no enabled core.LoaderSchedule row");
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Failed, "the loader has no enabled core.LoaderSchedule row")
+                .ConfigureAwait(false);
+            return;
+        }
 
         if (await session.IsLoaderRunningAsync(q.LoaderName, ct).ConfigureAwait(false))
-            return new StartResult(RunRequestStatus.Skipped, AlreadyRunning);
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Skipped, AlreadyRunning).ConfigureAwait(false);
+            return;
+        }
 
         if (q.Source == ScheduleSource.TaskScheduler)
-            return await StartTaskAsync(q, ct).ConfigureAwait(false);
-
-        var launched = _launcher.Launch(q.LoaderName, q.DueAt);
-        var job = launched.BrokeAwayFromJob ? "outside the dispatcher's job" : "inside the dispatcher's job";
-        return new StartResult(RunRequestStatus.Started, $"pid {launched.ProcessId} ({job})", launched.ProcessId, launched.StartedAt);
+            await StartTaskAsync(session, q, pass, ct).ConfigureAwait(false);
+        else
+            await LaunchProcessAsync(session, q, pass, ct).ConfigureAwait(false);
     }
 
-    private async Task<StartResult> StartTaskAsync(QueuedRequest q, CancellationToken ct)
+    private async Task DecideAsync(IDispatcherSession session, QueuedRequest q, PassState pass, RunRequestStatus status, string detail)
+    {
+        try
+        {
+            await session.CompleteRequestAsync(q.RequestId, status, detail, null, null, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not record request {RequestId} for {Loader} as {Status}", q.RequestId, q.LoaderName, status);
+            pass.Errors.Add($"{q.LoaderName}: could not record request {q.RequestId} as {status}: {ex.Message}");
+            return;
+        }
+
+        Count(q, pass, status, detail);
+    }
+
+    /// <summary>Claims the request; false (and a log line) when someone else completed it first.</summary>
+    private async Task<bool> ClaimAsync(IDispatcherSession session, QueuedRequest q, CancellationToken ct)
+    {
+        if (await session.ClaimRequestAsync(q.RequestId, ct).ConfigureAwait(false)) return true;
+        _logger.LogInformation("Request {RequestId} for {Loader} is no longer Queued (completed elsewhere); not starting it",
+            q.RequestId, q.LoaderName);
+        return false;
+    }
+
+    /// <summary>Records a claimed start. Never throws: a failed record is a pass error, and the loader is not started again.</summary>
+    private async Task RecordLaunchAsync(
+        IDispatcherSession session, QueuedRequest q, PassState pass, bool succeeded, string detail,
+        int? processId = null, DateTimeOffset? processStartedAt = null)
+    {
+        try
+        {
+            await session.RecordLaunchAsync(q.RequestId, succeeded, detail, processId, processStartedAt, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Request {RequestId} for {Loader}: started (pid {Pid}, start time {StartedAt:o}) but the start could not be recorded; it stays Started 'launching' and is NOT started again",
+                q.RequestId, q.LoaderName, processId, processStartedAt);
+            pass.Errors.Add(
+                $"{q.LoaderName}: request {q.RequestId} {(succeeded ? "started" : "failed to start")}" +
+                (processId is { } pid ? $" (pid {pid}, start {processStartedAt:yyyy-MM-dd HH:mm:ss.fffffff zzz})" : "") +
+                $" but could not be recorded: {ex.Message}");
+            if (succeeded) pass.Started++; else pass.Failed++;
+            return;
+        }
+
+        Count(q, pass, succeeded ? RunRequestStatus.Started : RunRequestStatus.Failed, detail);
+    }
+
+    private void Count(QueuedRequest q, PassState pass, RunRequestStatus status, string detail)
+    {
+        switch (status)
+        {
+            case RunRequestStatus.Started: pass.Started++; break;
+            case RunRequestStatus.Skipped: pass.Skipped++; break;
+            case RunRequestStatus.Failed:
+                pass.Failed++;
+                _logger.LogWarning("Request {RequestId} for {Loader} failed: {Detail}", q.RequestId, q.LoaderName, detail);
+                break;
+        }
+    }
+
+    private async Task LaunchProcessAsync(IDispatcherSession session, QueuedRequest q, PassState pass, CancellationToken ct)
+    {
+        if (!await ClaimAsync(session, q, ct).ConfigureAwait(false)) return;
+
+        LaunchedProcess launched;
+        try
+        {
+            launched = _launcher.Launch(q.LoaderName, q.DueAt);
+        }
+        catch (Exception ex)
+        {
+            await RecordLaunchAsync(session, q, pass, false, $"{ex.GetType().Name}: {ex.Message}").ConfigureAwait(false);
+            return;
+        }
+
+        var job = launched.BrokeAwayFromJob ? "outside the dispatcher's job" : "inside the dispatcher's job";
+        await RecordLaunchAsync(session, q, pass, true, $"pid {launched.ProcessId} ({job})",
+            launched.ProcessId, launched.StartedAt).ConfigureAwait(false);
+    }
+
+    private async Task StartTaskAsync(IDispatcherSession session, QueuedRequest q, PassState pass, CancellationToken ct)
     {
         if (!TaskNameRule.IsValid(q.TaskName))
-            return new StartResult(RunRequestStatus.Failed, $"invalid TaskName '{q.TaskName}'");
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Failed, $"invalid TaskName '{q.TaskName}'").ConfigureAwait(false);
+            return;
+        }
 
         var name = q.TaskName!;
         var before = _tasks.GetState(name);
-        if (!before.Exists) return new StartResult(RunRequestStatus.Failed, $"task {name} does not exist");
-        if (!before.IsEnabled) return new StartResult(RunRequestStatus.Failed, $"task {name} is disabled");
-        if (before.IsRunning) return new StartResult(RunRequestStatus.Skipped, $"task {name} is busy");
+        if (!before.Exists)
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Failed, $"task {name} does not exist").ConfigureAwait(false);
+            return;
+        }
+        if (!before.IsEnabled)
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Failed, $"task {name} is disabled").ConfigureAwait(false);
+            return;
+        }
+        if (before.IsRunning)
+        {
+            await DecideAsync(session, q, pass, RunRequestStatus.Skipped, $"task {name} is busy").ConfigureAwait(false);
+            return;
+        }
 
-        _tasks.Run(name);
+        if (!await ClaimAsync(session, q, ct).ConfigureAwait(false)) return;
 
+        try
+        {
+            _tasks.Run(name);
+        }
+        catch (Exception ex)
+        {
+            await RecordLaunchAsync(session, q, pass, false, $"{ex.GetType().Name}: {ex.Message}").ConfigureAwait(false);
+            return;
+        }
+
+        bool accepted;
+        try
+        {
+            accepted = await ConfirmTaskStartedAsync(name, before, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await RecordLaunchAsync(session, q, pass, true, $"task run requested: {name} (confirmation cancelled)").ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RecordLaunchAsync(session, q, pass, true,
+                $"task run requested: {name} (confirmation failed: {ex.GetType().Name}: {ex.Message})").ConfigureAwait(false);
+            return;
+        }
+
+        if (accepted)
+            await RecordLaunchAsync(session, q, pass, true, $"task accepted: {name}").ConfigureAwait(false);
+        else
+            await RecordLaunchAsync(session, q, pass, false,
+                $"task {name} did not start within {_settings.TaskStartConfirmSeconds}s").ConfigureAwait(false);
+    }
+
+    private async Task<bool> ConfirmTaskStartedAsync(string name, TaskState before, CancellationToken ct)
+    {
         var attempts = Math.Max(1, _settings.TaskStartConfirmSeconds / 2);
         for (var i = 0; i < attempts; i++)
         {
             var after = _tasks.GetState(name);
-            if (after.IsRunning || after.LastRunTime > before.LastRunTime)
-                return new StartResult(RunRequestStatus.Started, $"task accepted: {name}");
+            if (after.IsRunning || after.LastRunTime > before.LastRunTime) return true;
             await Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
         }
-
-        return new StartResult(RunRequestStatus.Failed,
-            $"task {name} did not start within {_settings.TaskStartConfirmSeconds}s");
+        return false;
     }
 
     // ------------------------------------------------------------------ pass bookkeeping

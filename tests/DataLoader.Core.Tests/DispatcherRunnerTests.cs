@@ -91,6 +91,7 @@ public sealed class DispatcherRunnerTests
 
         public Task CompleteRequestAsync(long id, RunRequestStatus status, string? detail, int? pid, DateTimeOffset? ps, CancellationToken ct)
         {
+            Assert.False(ct.CanBeCanceled, "CompleteRequest records a decision and must not be cancellable");
             var r = Requests.Single(x => x.Id == id);
             Assert.Equal(RunRequestStatus.Queued, r.Status);
             r.Status = status;
@@ -100,8 +101,43 @@ public sealed class DispatcherRunnerTests
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<LaunchedRequest>> GetLaunchedAsync(int lookbackHours, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<LaunchedRequest>>(Launched);
+        /// <summary>Forces ClaimRequestAsync's answer (null: the real rule, Queued -> claimed).</summary>
+        public bool? ClaimResult;
+        public Exception? RecordLaunchThrows;
+        public int RecordLaunchCalls;
+
+        public Task<bool> ClaimRequestAsync(long id, CancellationToken ct)
+        {
+            var r = Requests.Single(x => x.Id == id);
+            if (ClaimResult is { } forced) return Task.FromResult(forced);
+            if (r.Status != RunRequestStatus.Queued) return Task.FromResult(false);
+            r.Status = RunRequestStatus.Started;
+            r.Detail = r.Detail is null ? "launching" : r.Detail + " | launching";
+            return Task.FromResult(true);
+        }
+
+        public Task RecordLaunchAsync(long id, bool succeeded, string? detail, int? pid, DateTimeOffset? ps, CancellationToken ct)
+        {
+            RecordLaunchCalls++;
+            Assert.False(ct.CanBeCanceled, "RecordLaunch follows a side effect and must not be cancellable");
+            if (RecordLaunchThrows is not null) throw RecordLaunchThrows;
+            var r = Requests.Single(x => x.Id == id);
+            if (r.Status != RunRequestStatus.Started || r.ProcessId is not null)
+                throw new InvalidOperationException($"request {id} is not a claimed request");
+            r.Status = succeeded ? RunRequestStatus.Started : RunRequestStatus.Failed;
+            r.Detail = detail;
+            r.ProcessId = succeeded ? pid : null;
+            r.ProcessStartedAt = succeeded ? ps : null;
+            return Task.CompletedTask;
+        }
+
+        public int? LookbackAsked;
+
+        public Task<IReadOnlyList<LaunchedRequest>> GetLaunchedAsync(int lookbackHours, CancellationToken ct)
+        {
+            LookbackAsked = lookbackHours;
+            return Task.FromResult<IReadOnlyList<LaunchedRequest>>(Launched);
+        }
 
         public Task<bool> MarkKilledAsync(long id, string detail, CancellationToken ct) { Killed.Add((id, detail)); return Task.FromResult(true); }
 
@@ -170,7 +206,10 @@ public sealed class DispatcherRunnerTests
         public DispatcherRunner Runner() => new(Store, Launcher, Tasks, Processes, Options.Create(Settings),
             Options.Create(Platform), Time, NullLogger<DispatcherRunner>.Instance) { Delay = (_, _) => Task.CompletedTask };
 
-        public Task<int> RunAsync() => Runner().RunAsync(CancellationToken.None);
+        /// <summary>A live (never cancelled) token, so a write that must use CancellationToken.None is told apart.</summary>
+        public readonly CancellationTokenSource Cts = new();
+
+        public Task<int> RunAsync() => Runner().RunAsync(Cts.Token);
 
         public void Dispatcher(int id, string name, params string[] cron)
         {
@@ -215,6 +254,7 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(RunRequestStatus.Started, r.Status);
         Assert.Equal(4242, r.ProcessId);
         Assert.Equal(FakeLauncher.Started, r.ProcessStartedAt);
+        Assert.StartsWith("pid 4242", r.Detail);
         Assert.Equal(("OilX", (DateTimeOffset?)C(27, 6, 0)), Assert.Single(rig.Launcher.Calls));
         Assert.Equal(new PassTotals(1, 1, 0, 0, 0), rig.Session.Totals);
         Assert.Null(rig.Session.ErrorText);
@@ -363,6 +403,57 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(RunRequestStatus.Failed, r.Status);
         Assert.Contains("launcher not found", r.Detail);
         Assert.Equal(1, rig.Session.Totals!.Failed);
+    }
+
+    // No double launch: the request is claimed before the launch, so a failed record cannot re-queue it.
+    [Fact]
+    public async Task RecordLaunchThrows_IsAPassError_AndTheLoaderIsNeverLaunchedTwice()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.RecordLaunchThrows = new InvalidOperationException("connection lost");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Single(rig.Launcher.Calls);
+        Assert.Equal(RunRequestStatus.Started, r.Status);   // claimed, never back to Queued
+        Assert.Contains("request " + r.Id, rig.Session.ErrorText);
+        Assert.Contains("pid 4242", rig.Session.ErrorText);
+
+        rig.Session.RecordLaunchThrows = null;
+        rig.Time.Now = C(27, 6, 7);
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Single(rig.Launcher.Calls);
+    }
+
+    [Fact]
+    public async Task ClaimLost_NothingIsLaunched()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.ClaimResult = false;
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Empty(rig.Launcher.Calls);
+        Assert.Equal(0, rig.Session.RecordLaunchCalls);
+        Assert.Equal(RunRequestStatus.Queued, r.Status);
+        Assert.Equal(0, rig.Session.Totals!.Started);
+        Assert.Equal(0, rig.Session.Totals.Failed);
+    }
+
+    [Fact]
+    public async Task ClaimLost_TaskIsNotRun()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Session.AddOnDemand(1, "ICE");
+        rig.Session.ClaimResult = false;
+
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Empty(rig.Tasks.Runs);
     }
 
     // B §8 test 19

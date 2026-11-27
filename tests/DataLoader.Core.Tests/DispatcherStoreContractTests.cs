@@ -50,6 +50,8 @@ public sealed class DispatcherStoreContractTests
     [Fact] public void GetQueued() => AssertMatchesProc(SqlDispatcherStore.BuildGetQueued(null, 10), Sql010);
     [Fact] public void IsLoaderRunning() => AssertMatchesProc(SqlDispatcherStore.BuildIsLoaderRunning(null, "OilX"), Sql010);
     [Fact] public void CompleteRequest() => AssertMatchesProc(SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Started, "d", 1, DateTimeOffset.Now), Sql010);
+    [Fact] public void ClaimRequest() => AssertMatchesProc(SqlDispatcherStore.BuildClaimRequest(null, 1), Sql010);
+    [Fact] public void RecordLaunch() => AssertMatchesProc(SqlDispatcherStore.BuildRecordLaunch(null, 1, true, "d", 1, DateTimeOffset.Now), Sql010);
     [Fact] public void GetLaunched() => AssertMatchesProc(SqlDispatcherStore.BuildGetLaunched(null, 3), Sql010);
     [Fact] public void MarkKilled() => AssertMatchesProc(SqlDispatcherStore.BuildMarkKilled(null, 1, "d"), Sql010);
     [Fact] public void CompletePass() => AssertMatchesProc(SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(1, 2, 3, 4, 5), null, 30), Sql010);
@@ -71,12 +73,27 @@ public sealed class DispatcherStoreContractTests
     }
 
     [Fact]
+    public void RecordLaunch_SendsStartTimeAtFullPrecision_AndNullsWhenAbsent()
+    {
+        var cmd = SqlDispatcherStore.BuildRecordLaunch(null, 1, true, null, 1, DateTimeOffset.Now);
+        var p = cmd.Parameters["@ProcessStartedAt"];
+        Assert.Equal(SqlDbType.DateTimeOffset, p.SqlDbType);
+        Assert.Equal(7, p.Scale);
+
+        var failed = SqlDispatcherStore.BuildRecordLaunch(null, 1, false, "boom", null, null);
+        Assert.Equal(false, failed.Parameters["@Succeeded"].Value);
+        Assert.Equal(DBNull.Value, failed.Parameters["@ProcessId"].Value);
+        Assert.Equal(DBNull.Value, failed.Parameters["@ProcessStartedAt"].Value);
+    }
+
+    [Fact]
     public void Detail_IsTruncatedToTheProcLimits()
     {
         var longText = new string('x', 5000);
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildRecordSlot(null, Slot with { Detail = longText }).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Failed, longText, null, null).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildMarkKilled(null, 1, longText).Parameters["@Detail"].Value).Length);
+        Assert.Equal(1000, ((string)SqlDispatcherStore.BuildRecordLaunch(null, 1, false, longText, null, null).Parameters["@Detail"].Value).Length);
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(0, 0, 0, 0, 0), longText, 30).Parameters["@ErrorText"].Value).Length);
     }
 

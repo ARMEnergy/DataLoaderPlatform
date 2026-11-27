@@ -9,7 +9,12 @@
 --   core.LoaderRunRequest      every start: Scheduled, CatchUp, OnDemand
 --   core.DispatcherPass        one row per dispatcher pass (heartbeat)
 --   core.usp_RequestLoaderRun  the ONLY way in for other systems (DbaAgent)
---   core.usp_Dispatcher*       what DataLoader.Host.exe --dispatch calls
+--   core.usp_Dispatcher*       what DataLoader.Host.exe --dispatch calls:
+--     BeginPass, GetSchedules, RecordSlot, GetQueued, CompleteRequest (a decision
+--     made before any side effect), ClaimRequest + RecordLaunch (a start: claim
+--     first, start, then record what was started), GetLaunched, MarkKilled,
+--     CompletePass
+--   core.usp_IsLoaderRunning   APPLOCK_TEST on a loader's lock, never acquires
 --
 -- ⚠ TIMES ARE US CENTRAL datetimeoffset (-06:00 CST / -05:00 CDT), (0) except
 -- ScheduleSourceChangedAt (3: whole seconds could land past a slot due in the same
@@ -18,7 +23,12 @@
 -- comparisons and indexes use the instant. Older core tables keep their own
 -- conventions (core.LoaderRun is UTC, core.LoaderRun_Summary is Central DATETIME).
 --
--- THROW numbers 51000-51099. No grants here: DbaAgent's action/90_permissions.sql
+-- THROW numbers 51000-51099, used so far:
+--   51001-51005 usp_RequestLoaderRun        51010 usp_DispatcherRecordSlot
+--   51011-51012 usp_DispatcherCompleteRequest
+--   51013       trg_LoaderSchedule_Audit (LoaderId changed)
+--   51014-51015 usp_DispatcherRecordLaunch
+-- No grants here: DbaAgent's action/90_permissions.sql
 -- grants EXECUTE on core.usp_RequestLoaderRun to DBExecutor; DBAgent reads through
 -- db_datareader.
 --
@@ -538,6 +548,8 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherCompleteRequest -- Queued -> Started | Skipped | Failed.
+-- For a decision made BEFORE any side effect (no schedule, already running, bad or
+-- busy task). A start goes through usp_DispatcherClaimRequest + RecordLaunch.
 --   51011 @RunRequestStatusId is not 2, 3 or 4
 --   51012 the request is not Queued (already completed, or no such id)
 -- ----------------------------------------------------------------------------
@@ -571,6 +583,83 @@ BEGIN
     BEGIN
         SET @Msg = CONCAT(N'core.usp_DispatcherCompleteRequest: request ', @RequestId, N' is not Queued.');
         THROW 51012, @Msg, 1;
+    END
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- core.usp_DispatcherClaimRequest -- Queued -> Started, BEFORE the dispatcher
+-- runs a task or launches a process. Detail gets 'launching' (appended to what
+-- RecordSlot wrote) until usp_DispatcherRecordLaunch replaces it.
+-- @Claimed = 0: the request is no longer Queued (completed elsewhere): start nothing.
+-- Claiming first means a crash, or a failed write, between the start and the
+-- record leaves the request Started 'launching' -- never Queued, so it is never
+-- launched twice.
+-- ----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE core.usp_DispatcherClaimRequest
+    @RequestId BIGINT,
+    @Claimed   BIT OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE core.LoaderRunRequest
+       SET RunRequestStatusId = 2,
+           StartedAt          = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
+           Detail             = CASE WHEN Detail IS NULL THEN N'launching'
+                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - 9), N' | launching') END
+     WHERE RequestId = @RequestId
+       AND RunRequestStatusId = 1;
+
+    SET @Claimed = CASE WHEN @@ROWCOUNT = 1 THEN 1 ELSE 0 END;
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- core.usp_DispatcherRecordLaunch -- what happened after usp_DispatcherClaimRequest.
+-- Only a claimed row is touched: Started, ProcessId IS NULL, KilledAt IS NULL.
+--   @Succeeded = 1: ProcessId/ProcessStartedAt are set (NULL for a task start) and
+--                   the trailing 'launching' in Detail is replaced by @Detail
+--   @Succeeded = 0: -> Failed (4), 'launching' replaced by @Detail
+--   51014 no claimed row matched (not claimed, already recorded, or killed)
+--   51015 @Succeeded is NULL
+-- ----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE core.usp_DispatcherRecordLaunch
+    @RequestId        BIGINT,
+    @Succeeded        BIT,
+    @Detail           NVARCHAR(1000)    = NULL,
+    @ProcessId        INT               = NULL,
+    @ProcessStartedAt DATETIMEOFFSET(7) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Msg NVARCHAR(2048);
+
+    IF @Succeeded IS NULL
+        THROW 51015, N'core.usp_DispatcherRecordLaunch: @Succeeded must be 0 or 1.', 1;
+
+    UPDATE r
+       SET RunRequestStatusId = CASE WHEN @Succeeded = 1 THEN 2 ELSE 4 END,
+           ProcessId          = CASE WHEN @Succeeded = 1 THEN @ProcessId END,
+           ProcessStartedAt   = CASE WHEN @Succeeded = 1 THEN @ProcessStartedAt END,
+           Detail             = CASE WHEN @Detail IS NULL THEN b.Base
+                                     WHEN b.Base IS NULL THEN LEFT(@Detail, 2000)
+                                     ELSE CONCAT(LEFT(b.Base, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END
+      FROM core.LoaderRunRequest AS r
+     CROSS APPLY (SELECT Base = CASE WHEN r.Detail = N'launching' THEN NULL
+                                     WHEN RIGHT(r.Detail, 12) = N' | launching'
+                                          THEN LEFT(r.Detail, DATALENGTH(r.Detail) / 2 - 12)
+                                     ELSE r.Detail END) AS b
+     WHERE r.RequestId = @RequestId
+       AND r.RunRequestStatusId = 2
+       AND r.ProcessId IS NULL
+       AND r.KilledAt IS NULL;
+
+    IF @@ROWCOUNT = 0
+    BEGIN
+        SET @Msg = CONCAT(N'core.usp_DispatcherRecordLaunch: request ', @RequestId,
+                          N' is not a claimed request (Started, no process id, not killed).');
+        THROW 51014, @Msg, 1;
     END
 END
 GO

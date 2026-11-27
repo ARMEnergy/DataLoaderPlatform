@@ -244,12 +244,62 @@ BEGIN TRY
     IF @Running2 <> 0 THROW 51917, '17c: a free loader name reported as running', 1;
     PRINT 'PASS 17';
 
-    -- 18. Trigger: LoaderId cannot be changed (51013). Last: an error inside a trigger ALWAYS
+    -- 18. ClaimRequest: Queued -> Started, StartedAt set, 'launching' appended to RecordSlot's Detail.
+    DECLARE @Claimed BIT, @Id2 BIGINT;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-03T06:00:00-06:00', @RunRequestTypeId = 1,
+         @Detail = N'folded', @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Queued' THROW 51918, '18a: setup slot not Queued', 1;
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id
+                     AND RunRequestStatusId = 2 AND StartedAt IS NOT NULL AND ProcessId IS NULL
+                     AND Detail = N'folded | launching')
+        THROW 51918, '18b: claim did not set Started with Detail ''folded | launching''', 1;
+    PRINT 'PASS 18';
+
+    -- 19. A second claim of the same request: @Claimed = 0, row unchanged.
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    IF @Claimed <> 0 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id
+                     AND RunRequestStatusId = 2 AND Detail = N'folded | launching')
+        THROW 51919, '19: second claim reported claimed, or changed the row', 1;
+    PRINT 'PASS 19';
+
+    -- 20. RecordLaunch success: pid and start time set, 'launching' replaced by @Detail.
+    EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 1, @Detail = N'pid 5151 (no job)',
+         @ProcessId = 5151, @ProcessStartedAt = '2026-11-03T06:00:04.1234567-06:00';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
+                     AND ProcessId = 5151 AND ProcessStartedAt = '2026-11-03T06:00:04.1234567-06:00'
+                     AND Detail = N'folded | pid 5151 (no job)')
+        THROW 51920, '20: RecordLaunch success did not record pid, start time and Detail', 1;
+    PRINT 'PASS 20';
+
+    -- 21. RecordLaunch on a row that is not claimed: a Queued one, and the one already recorded -> 51014.
+    EXEC core.usp_RequestLoaderRun @LoaderId = @B;
+    SELECT @Id2 = RequestId FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id2, @Succeeded = 1, @ProcessId = 1; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51014 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND RunRequestStatusId = 1 AND ProcessId IS NULL)
+        THROW 51921, '21a: RecordLaunch on a Queued request not refused with 51014', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 0, @Detail = N'x'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51014 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2 AND ProcessId = 5151)
+        THROW 51921, '21b: second RecordLaunch on a recorded request not refused with 51014', 1;
+    PRINT 'PASS 21';
+
+    -- 22. Claim, then RecordLaunch failure -> Failed with the message, no pid.
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id2, @Claimed = @Claimed OUTPUT;
+    IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND Detail = N'launching')
+        THROW 51922, '22a: claim of an OnDemand request did not set Detail ''launching''', 1;
+    EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id2, @Succeeded = 0, @Detail = N'Win32Exception: boom',
+         @ProcessId = 99, @ProcessStartedAt = '2026-11-03T06:00:00-06:00';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND RunRequestStatusId = 4
+                     AND ProcessId IS NULL AND ProcessStartedAt IS NULL AND Detail = N'Win32Exception: boom')
+        THROW 51922, '22b: RecordLaunch failure did not mark the request Failed with its Detail', 1;
+    PRINT 'PASS 22';
+
+    -- 23. Trigger: LoaderId cannot be changed (51013). Last: an error inside a trigger ALWAYS
     -- dooms the transaction (triggers run with XACT_ABORT ON), so this scenario must stay
     -- last; the CATCH still reads ERROR_NUMBER and only PRINT/ROLLBACK follow.
     SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET LoaderId = @C WHERE LoaderId = @D; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
-    IF @Err <> 51013 THROW 51918, '18: UPDATE of LoaderId not refused with 51013', 1;
-    PRINT 'PASS 18';
+    IF @Err <> 51013 THROW 51923, '23: UPDATE of LoaderId not refused with 51013', 1;
+    PRINT 'PASS 23';
 
     ROLLBACK TRANSACTION;
     PRINT 'ALL DISPATCHER SQL TESTS PASSED';
