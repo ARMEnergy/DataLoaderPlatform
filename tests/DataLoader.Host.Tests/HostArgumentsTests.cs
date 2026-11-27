@@ -70,6 +70,36 @@ public class HostArgumentsTests
         Assert.Contains("watchdog", parsed.Error, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("--dispatch")]
+    [InlineData("/dispatch")]
+    [InlineData("--DISPATCH")]
+    public void DispatchFlag_SelectsDispatchMode(string flag)
+    {
+        var parsed = HostArguments.Parse(new[] { flag }, Known);
+
+        Assert.True(parsed.IsValid);
+        Assert.True(parsed.DispatchMode);
+        Assert.False(parsed.WatchdogMode);
+        Assert.Empty(parsed.Loaders);
+    }
+
+    [Fact]
+    public void DispatchFlag_WithALoader_IsRejected()
+    {
+        var parsed = HostArguments.Parse(new[] { "--dispatch", "Platts" }, Known);
+        Assert.False(parsed.IsValid);
+        Assert.Contains("--dispatch", parsed.Error);
+    }
+
+    [Fact]
+    public void DispatchAndWatchdogTogether_AreRejected()
+    {
+        var parsed = HostArguments.Parse(new[] { "--dispatch", "--watchdog" }, Known);
+        Assert.False(parsed.IsValid);
+        Assert.Contains("cannot be combined", parsed.Error);
+    }
+
     [Fact]
     public void SeveralLoadersAreAllResolved()
     {

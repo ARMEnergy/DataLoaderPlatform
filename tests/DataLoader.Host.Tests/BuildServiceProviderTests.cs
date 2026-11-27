@@ -131,6 +131,22 @@ public class BuildServiceProviderTests
         Assert.NotNull(services.GetRequiredService<PlatformHost>());
     }
 
+    [Fact]
+    public void Container_ResolvesTheDispatcherRunner()
+    {
+        var configuration = Config(
+            ("Platform:LoadLogConnectionString", "Server=.;Database=x;Integrated Security=true"),
+            ("Platform:Notifications:Enabled", "false"));
+
+        using var services = Program.BuildServiceProvider(
+            configuration,
+            Array.Empty<ILoaderModule>(),
+            Array.Empty<string>(),
+            NullLogger.Instance);
+
+        Assert.NotNull(services.GetRequiredService<DataLoader.Core.Dispatcher.DispatcherRunner>());
+    }
+
     /// <summary>
     /// A fully valid, enabled config must resolve the real transport — the
     /// degrade path must not fire on a config that is actually fine.

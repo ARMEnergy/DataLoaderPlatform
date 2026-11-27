@@ -1,5 +1,6 @@
 using DataLoader.Core.Abstractions;
 using DataLoader.Core.Configuration;
+using DataLoader.Core.Dispatcher;
 using DataLoader.Core.Hosting;
 using DataLoader.Core.Notifications;
 using DataLoader.Core.Persistence;
@@ -7,6 +8,7 @@ using DataLoader.Core.Resilience;
 using DataLoader.Core.Watchdog;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -24,6 +26,8 @@ namespace DataLoader.Host;
 ///                                              argument overrides config)
 ///   DataLoader.Host.exe LoaderA LoaderB ...  → run several specific loaders
 ///   DataLoader.Host.exe --watchdog           → run the absence watchdog
+///                                              instead of any loader
+///   DataLoader.Host.exe --dispatch           → run one loader-dispatcher pass
 ///                                              instead of any loader
 ///
 /// The argument form is the one a scheduler should use: one scheduled task
@@ -95,6 +99,13 @@ internal static class Program
                     var watchdog = services.GetRequiredService<WatchdogRunner>();
                     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
                     return await watchdog.RunAsync(cts.Token);
+                }
+
+                if (parsed.DispatchMode)
+                {
+                    var dispatcher = services.GetRequiredService<DispatcherRunner>();
+                    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+                    return await dispatcher.RunAsync(cts.Token);
                 }
 
                 var host = services.GetRequiredService<PlatformHost>();
@@ -385,6 +396,16 @@ internal static class Program
         services.AddSingleton<IWatchdogFindingStore, SqlWatchdogFindingStore>();
         services.AddSingleton<IWatchdogFindingSink, WatchdogFindingSink>();
         services.AddSingleton<WatchdogRunner>();
+
+        // Loader dispatcher (--dispatch). Resolving these touches nothing: the platform root is
+        // resolved, and the database opened, only when a pass runs.
+        services.Configure<DispatcherSettings>(configuration.GetSection(DispatcherSettings.SectionName));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<IDispatcherStore, SqlDispatcherStore>();
+        services.AddSingleton<ILoaderProcessLauncher, LoaderProcessLauncher>();
+        services.AddSingleton<ITaskSchedulerClient, TaskSchedulerClient>();
+        services.AddSingleton<IProcessInspector, ProcessInspector>();
+        services.AddSingleton<DispatcherRunner>();
 
         // Every discovered module gets to register its services. The host
         // only resolves the modules selected to run; the rest sit unused.
