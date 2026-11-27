@@ -1,0 +1,462 @@
+using DataLoader.Core.Configuration;
+using DataLoader.Core.Dispatcher;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace DataLoader.Core.Tests;
+
+public sealed class DispatcherRunnerTests
+{
+    private static DateTimeOffset C(int d, int h, int mi) => new(2026, 11, d, h, mi, 0, TimeSpan.FromHours(-6));
+
+    // ------------------------------------------------------------------ fakes
+
+    private sealed class FakeTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    private sealed class Req
+    {
+        public long Id;
+        public int LoaderId;
+        public string LoaderName = "";
+        public RunRequestType Type;
+        public RunRequestStatus Status = RunRequestStatus.Queued;
+        public DateTimeOffset? DueAt;
+        public string? Detail;
+        public int? ProcessId;
+        public DateTimeOffset? ProcessStartedAt;
+    }
+
+    private sealed class FakeSession : IDispatcherSession
+    {
+        public readonly List<LoaderScheduleRow> Schedules = new();
+        public readonly List<CronLine> Cron = new();
+        public readonly List<Req> Requests = new();
+        public readonly HashSet<string> Running = new();
+        public readonly List<LaunchedRequest> Launched = new();
+        public readonly List<(long Id, string Detail)> Killed = new();
+        public SlotOutcome? ForceOutcome;
+        public int Began;
+        public int? MaxRowsAsked;
+        public PassTotals? Totals;
+        public string? ErrorText;
+        public bool Disposed;
+        private long _next = 100;
+
+        public Req AddOnDemand(int loaderId, string name)
+        {
+            var r = new Req { Id = _next++, LoaderId = loaderId, LoaderName = name, Type = RunRequestType.OnDemand };
+            Requests.Add(r);
+            return r;
+        }
+
+        public Task<long> BeginPassAsync(string h, string? v, CancellationToken ct) { Began++; return Task.FromResult(1L); }
+
+        public Task<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)> GetSchedulesAsync(CancellationToken ct) =>
+            Task.FromResult<(IReadOnlyList<LoaderScheduleRow>, IReadOnlyList<CronLine>)>((Schedules, Cron));
+
+        public Task<SlotOutcome> RecordSlotAsync(SlotDecision d, CancellationToken ct)
+        {
+            if (ForceOutcome is { } forced) return Task.FromResult(forced);
+            if (Requests.Any(r => r.LoaderId == d.LoaderId && r.DueAt >= d.DueAt)) return Task.FromResult(SlotOutcome.AlreadyHandled);
+            var queued = Requests.FirstOrDefault(r => r.LoaderId == d.LoaderId && r.Status == RunRequestStatus.Queued);
+            var skip = d.Skip || queued is not null;
+            Requests.Add(new Req
+            {
+                Id = _next++, LoaderId = d.LoaderId, LoaderName = d.LoaderName, Type = d.Type, DueAt = d.DueAt,
+                Status = skip ? RunRequestStatus.Skipped : RunRequestStatus.Queued,
+                Detail = queued is not null ? $"covered by request {queued.Id}" : d.Detail
+            });
+            return Task.FromResult(skip ? SlotOutcome.Skipped : SlotOutcome.Queued);
+        }
+
+        public Task<IReadOnlyList<QueuedRequest>> GetQueuedAsync(int maxRows, CancellationToken ct)
+        {
+            MaxRowsAsked = maxRows;
+            IReadOnlyList<QueuedRequest> list = Requests.Where(r => r.Status == RunRequestStatus.Queued).OrderBy(r => r.Id).Take(maxRows)
+                .Select(r =>
+                {
+                    var s = Schedules.FirstOrDefault(x => x.LoaderId == r.LoaderId);
+                    return new QueuedRequest(r.Id, r.LoaderId, r.LoaderName, r.Type, r.DueAt, C(27, 0, 0),
+                        s?.Source, s?.TaskName, s is null ? null : true);
+                }).ToList();
+            return Task.FromResult(list);
+        }
+
+        public Task<bool> IsLoaderRunningAsync(string name, CancellationToken ct) => Task.FromResult(Running.Contains(name));
+
+        public Task CompleteRequestAsync(long id, RunRequestStatus status, string? detail, int? pid, DateTimeOffset? ps, CancellationToken ct)
+        {
+            var r = Requests.Single(x => x.Id == id);
+            Assert.Equal(RunRequestStatus.Queued, r.Status);
+            r.Status = status;
+            r.Detail = detail;
+            r.ProcessId = pid;
+            r.ProcessStartedAt = ps;
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<LaunchedRequest>> GetLaunchedAsync(int lookbackHours, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<LaunchedRequest>>(Launched);
+
+        public Task<bool> MarkKilledAsync(long id, string detail, CancellationToken ct) { Killed.Add((id, detail)); return Task.FromResult(true); }
+
+        public Task CompletePassAsync(long passId, PassTotals totals, string? errorText, int retention, CancellationToken ct)
+        {
+            Totals = totals;
+            ErrorText = errorText;
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
+    }
+
+    private sealed class FakeStore : IDispatcherStore
+    {
+        public FakeSession? Session = new();
+        public int Opened;
+        public Task<IDispatcherSession?> TryOpenSessionAsync(CancellationToken ct) { Opened++; return Task.FromResult<IDispatcherSession?>(Session); }
+    }
+
+    private sealed class FakeLauncher : ILoaderProcessLauncher
+    {
+        public readonly List<(string Name, DateTimeOffset? At)> Calls = new();
+        public Exception? Throw;
+        public static readonly DateTimeOffset Started = new(2026, 11, 27, 6, 5, 0, TimeSpan.FromHours(-6));
+        public LaunchedProcess Launch(string name, DateTimeOffset? at)
+        {
+            Calls.Add((name, at));
+            if (Throw is not null) throw Throw;
+            return new LaunchedProcess(4242, Started, true);
+        }
+    }
+
+    private sealed class FakeTasks : ITaskSchedulerClient
+    {
+        public TaskState State = new(true, true, false, new DateTime(2026, 11, 26, 6, 0, 0));
+        public bool AcceptRun = true;
+        public readonly List<string> Runs = new();
+        public TaskState GetState(string path) => State;
+        public void Run(string path)
+        {
+            Runs.Add(path);
+            if (AcceptRun) State = State with { LastRunTime = State.LastRunTime.AddDays(1) };
+        }
+    }
+
+    private sealed class FakeProcesses : IProcessInspector
+    {
+        public readonly Dictionary<int, DateTimeOffset> Alive = new();
+        public readonly List<int> Killed = new();
+        public DateTimeOffset? TryGetStartTime(int pid) => Alive.TryGetValue(pid, out var t) ? t : null;
+        public void KillTree(int pid) { Killed.Add(pid); Alive.Remove(pid); }
+    }
+
+    private sealed class Rig
+    {
+        public readonly FakeStore Store = new();
+        public readonly FakeLauncher Launcher = new();
+        public readonly FakeTasks Tasks = new();
+        public readonly FakeProcesses Processes = new();
+        public readonly FakeTime Time = new() { Now = C(27, 6, 2) };
+        public readonly DispatcherSettings Settings = new();
+        public readonly PlatformSettings Platform = new();
+        public FakeSession Session => Store.Session!;
+
+        public DispatcherRunner Runner() => new(Store, Launcher, Tasks, Processes, Options.Create(Settings),
+            Options.Create(Platform), Time, NullLogger<DispatcherRunner>.Instance) { Delay = (_, _) => Task.CompletedTask };
+
+        public Task<int> RunAsync() => Runner().RunAsync(CancellationToken.None);
+
+        public void Dispatcher(int id, string name, params string[] cron)
+        {
+            Session.Schedules.Add(new LoaderScheduleRow(id, name, ScheduleSource.Dispatcher, null, 120, C(26, 0, 0), null, null));
+            foreach (var c in cron) Session.Cron.Add(new CronLine(Session.Cron.Count + 1, id, c));
+        }
+
+        public void TaskSource(int id, string name, string? taskName) =>
+            Session.Schedules.Add(new LoaderScheduleRow(id, name, ScheduleSource.TaskScheduler, taskName, 120, C(26, 0, 0), null, null));
+    }
+
+    // ------------------------------------------------------------------ tests
+
+    [Fact]
+    public async Task Disabled_DoesNothing()
+    {
+        var rig = new Rig();
+        rig.Settings.Enabled = false;
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Equal(0, rig.Store.Opened);
+    }
+
+    // B §8 test 13
+    [Fact]
+    public async Task LockHeld_ExitsZero_WithoutAPass()
+    {
+        var rig = new Rig();
+        rig.Store.Session = null;
+        Assert.Equal(0, await rig.RunAsync());
+    }
+
+    // B §8 test 7 + launch: a due slot is queued, then started as a process with the slot as DLP_SCHEDULED_AT
+    [Fact]
+    public async Task DueSlot_IsQueuedThenStarted()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        var r = Assert.Single(rig.Session.Requests);
+        Assert.Equal(RunRequestStatus.Started, r.Status);
+        Assert.Equal(4242, r.ProcessId);
+        Assert.Equal(FakeLauncher.Started, r.ProcessStartedAt);
+        Assert.Equal(("OilX", (DateTimeOffset?)C(27, 6, 0)), Assert.Single(rig.Launcher.Calls));
+        Assert.Equal(new PassTotals(1, 1, 0, 0, 0), rig.Session.Totals);
+        Assert.Null(rig.Session.ErrorText);
+        Assert.True(rig.Session.Disposed);
+    }
+
+    [Fact]
+    public async Task OnDemandForADispatcherLoader_StartsWithoutScheduledAt()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        rig.Session.AddOnDemand(1, "OilX");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(("OilX", (DateTimeOffset?)null), Assert.Single(rig.Launcher.Calls));
+    }
+
+    // B §8 test 3
+    [Fact]
+    public async Task RunningLoader_IsSkipped_AndNothingStarts()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Session.Running.Add("OilX");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Skipped, r.Status);
+        Assert.Equal("already running", r.Detail);
+        Assert.Empty(rig.Launcher.Calls);
+    }
+
+    // B §8 test 12
+    [Fact]
+    public async Task SlotWhileAnOnDemandIsQueued_IsSkippedAsCovered_AndOneStart()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        var onDemand = rig.Session.AddOnDemand(1, "OilX");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        var slot = rig.Session.Requests.Single(x => x.DueAt is not null);
+        Assert.Equal(RunRequestStatus.Skipped, slot.Status);
+        Assert.Equal($"covered by request {onDemand.Id}", slot.Detail);
+        Assert.Single(rig.Launcher.Calls);
+    }
+
+    // B §8 test 2
+    [Fact]
+    public async Task TaskSchedulerLoader_RunsItsTask_AndIsStarted()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "IHSPointLogic", @"\DLP\IHS PointLogic");
+        var r = rig.Session.AddOnDemand(1, "IHSPointLogic");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(@"\DLP\IHS PointLogic", Assert.Single(rig.Tasks.Runs));
+        Assert.Equal(RunRequestStatus.Started, r.Status);
+        Assert.Contains(@"\DLP\IHS PointLogic", r.Detail);
+        Assert.Empty(rig.Launcher.Calls);
+    }
+
+    // B §8 test 2 (second half)
+    [Fact]
+    public async Task InvalidTaskName_Fails_AndRunsNothing()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE;del");
+        var r = rig.Session.AddOnDemand(1, "ICE");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Empty(rig.Tasks.Runs);
+    }
+
+    // spec A.6
+    [Fact]
+    public async Task BusyTask_IsSkipped()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Tasks.State = rig.Tasks.State with { IsRunning = true };
+        var r = rig.Session.AddOnDemand(1, "ICE");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Skipped, r.Status);
+        Assert.Contains("busy", r.Detail);
+        Assert.Empty(rig.Tasks.Runs);
+    }
+
+    [Fact]
+    public async Task TaskThatDoesNotStart_IsFailed()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Tasks.AcceptRun = false;
+        var r = rig.Session.AddOnDemand(1, "ICE");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Contains("did not start", r.Detail);
+    }
+
+    [Fact]
+    public async Task DisabledOrMissingTask_IsFailed()
+    {
+        var rig = new Rig();
+        rig.TaskSource(1, "ICE", @"\DLP\ICE");
+        rig.Tasks.State = rig.Tasks.State with { IsEnabled = false };
+        var r = rig.Session.AddOnDemand(1, "ICE");
+
+        Assert.Equal(1, await rig.RunAsync());
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Contains("disabled", r.Detail);
+    }
+
+    [Fact]
+    public async Task QueuedRequestWithoutASchedule_IsFailed()
+    {
+        var rig = new Rig();
+        var r = rig.Session.AddOnDemand(9, "MISO");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Contains("no enabled core.LoaderSchedule row", r.Detail);
+    }
+
+    [Fact]
+    public async Task LaunchFailure_IsFailed_WithTheMessage()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 23 * * *");
+        var r = rig.Session.AddOnDemand(1, "OilX");
+        rig.Launcher.Throw = new FileNotFoundException("launcher not found: X");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Equal(RunRequestStatus.Failed, r.Status);
+        Assert.Contains("launcher not found", r.Detail);
+        Assert.Equal(1, rig.Session.Totals!.Failed);
+    }
+
+    // B §8 test 19
+    [Fact]
+    public async Task ManyDue_StartsAtMostMaxStartsPerPass()
+    {
+        var rig = new Rig();
+        rig.Settings.MaxStartsPerPass = 4;
+        for (var i = 1; i <= 6; i++) rig.Dispatcher(i, "L" + i, "0 6 * * *");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(4, rig.Session.MaxRowsAsked);
+        Assert.Equal(4, rig.Launcher.Calls.Count);
+        Assert.Equal(2, rig.Session.Requests.Count(x => x.Status == RunRequestStatus.Queued));
+
+        rig.Time.Now = C(27, 6, 7);
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Equal(6, rig.Launcher.Calls.Count);
+    }
+
+    // B §8 test 14
+    [Fact]
+    public async Task InvalidCron_PassCompletes_OthersHandled_ExitOne()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "Bad", "nope");
+        rig.Dispatcher(2, "OilX", "0 6 * * *");
+
+        Assert.Equal(1, await rig.RunAsync());
+
+        Assert.Single(rig.Launcher.Calls);
+        Assert.Contains("nope", rig.Session.ErrorText);
+        Assert.NotNull(rig.Session.Totals);
+    }
+
+    [Fact]
+    public async Task RetryOutcome_IsAPassError()
+    {
+        var rig = new Rig();
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        rig.Session.ForceOutcome = SlotOutcome.Retry;
+
+        Assert.Equal(1, await rig.RunAsync());
+        Assert.Contains("OilX", rig.Session.ErrorText);
+    }
+
+    // spec A.4
+    [Fact]
+    public async Task OverrunningLoaderItStarted_IsKilled()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        rig.Processes.Alive[777] = started.AddSeconds(1);
+        rig.Time.Now = C(27, 5, 16);   // 76 min > 60 + 15
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(777, Assert.Single(rig.Processes.Killed));
+        Assert.Equal(55, Assert.Single(rig.Session.Killed).Id);
+        Assert.Equal(1, rig.Session.Totals!.Killed);
+    }
+
+    [Theory]
+    [InlineData(74, true, true)]    // within deadline + grace
+    [InlineData(80, false, true)]   // process id reused (start time differs)
+    [InlineData(80, true, false)]   // process already gone
+    public async Task NoKill_WhenWithinDeadline_OrPidReused_OrGone(int minutesElapsed, bool sameStart, bool alive)
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        if (alive) rig.Processes.Alive[777] = sameStart ? started.AddSeconds(1) : started.AddSeconds(2);
+        rig.Time.Now = started.AddMinutes(minutesElapsed);
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Empty(rig.Processes.Killed);
+        Assert.Empty(rig.Session.Killed);
+    }
+
+    [Fact]
+    public async Task LoaderWithoutADeadline_IsNeverKilled()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["ICE"] = 60;
+        var started = C(25, 4, 0);
+        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started, started));
+        rig.Processes.Alive[777] = started;
+
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Empty(rig.Processes.Killed);
+    }
+}
