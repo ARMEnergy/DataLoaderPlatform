@@ -40,9 +40,11 @@ BEGIN TRY
             @T   DATETIMEOFFSET(0) = '2026-11-02T06:00:00-06:00',
             @Old3 DATETIMEOFFSET(3) = '2000-01-01T00:00:00.000-06:00',
             @Before DATETIMEOFFSET(0), @Updated INT, @Rc INT, @Running BIT, @Running2 BIT,
-            @Claimed BIT, @Id2 BIGINT;
+            @Claimed BIT, @Id2 BIGINT, @OldPassId BIGINT,
+            @LongX NVARCHAR(2000) = REPLICATE(N'x', 1995), @LongY NVARCHAR(1000) = REPLICATE(N'y', 1000);
     DECLARE @Launched TABLE (RequestId BIGINT, LoaderName NVARCHAR(200), ProcessId INT,
-                             ProcessStartedAt DATETIMEOFFSET(7), StartedAt DATETIMEOFFSET(0));
+                             ProcessStartedAt DATETIMEOFFSET(7), StartedAt DATETIMEOFFSET(0),
+                             KillAfterAt DATETIMEOFFSET(0));
     DECLARE @Q TABLE (RequestId BIGINT, LoaderId INT, LoaderName NVARCHAR(200), RunRequestTypeId TINYINT,
                       DueAt DATETIMEOFFSET(0), RequestedAt DATETIMEOFFSET(0), ScheduleSourceId TINYINT,
                       TaskName NVARCHAR(260), IsEnabled BIT, CatchUpMinutes INT);
@@ -202,14 +204,19 @@ BEGIN TRY
     SET @Id = @Id2;   -- scenario 10 starts the Queued slot
     PRINT 'PASS 9';
 
-    -- 10. Claim + RecordLaunch: Queued -> Started with its pid; CompleteRequest on it -> 51012.
+    -- 10. Claim + RecordLaunch: Queued -> Started with its pid, kill time and LaunchRecordedAt;
+    -- CompleteRequest on it -> 51012.
     EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND LaunchRecordedAt IS NULL)
+        THROW 51910, '10c: a claim set LaunchRecordedAt', 1;
     EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 1, @Detail = N'pid 4242',
-         @ProcessId = 4242, @ProcessStartedAt = '2026-11-02T06:00:05.123-06:00';
+         @ProcessId = 4242, @ProcessStartedAt = '2026-11-02T06:00:05.123-06:00',
+         @KillAfterAt = '2026-11-02T07:15:05-06:00';
     IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
-                     AND ProcessId = 4242 AND StartedAt IS NOT NULL
+                     AND ProcessId = 4242 AND StartedAt IS NOT NULL AND LaunchRecordedAt IS NOT NULL
+                     AND KillAfterAt = '2026-11-02T07:15:05-06:00'
                      AND Detail = N'2 earlier slots folded into this one | pid 4242')
-        THROW 51910, '10a: request not Started, or Detail not appended', 1;
+        THROW 51910, '10a: request not Started with pid, kill time and LaunchRecordedAt, or Detail not appended', 1;
     SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 4; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     IF @Err <> 51012 THROW 51910, '10b: completing a non-Queued request not refused with 51012', 1;
     PRINT 'PASS 10';
@@ -219,8 +226,9 @@ BEGIN TRY
         THROW 51911, '11a: setup', 1;
     INSERT @Launched EXEC core.usp_DispatcherGetLaunched;
     IF NOT EXISTS (SELECT 1 FROM @Launched WHERE RequestId = @Id AND ProcessId = 4242
-                     AND ProcessStartedAt = '2026-11-02T06:00:05.123-06:00')
-        THROW 51911, '11c: GetLaunched did not list the started process', 1;
+                     AND ProcessStartedAt = '2026-11-02T06:00:05.123-06:00'
+                     AND KillAfterAt = '2026-11-02T07:15:05-06:00')
+        THROW 51911, '11c: GetLaunched did not list the started process with its kill time', 1;
     EXEC core.usp_DispatcherMarkKilled @RequestId = @Id, @Detail = N'killed after 75 min', @Updated = @Updated OUTPUT;
     IF @Updated <> 1 THROW 51911, '11d: MarkKilled did not report one updated row', 1;
     IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND KilledAt IS NOT NULL
@@ -330,18 +338,72 @@ BEGIN TRY
     IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND Detail = N'launching')
         THROW 51922, '22a: claim of an OnDemand request did not set Detail ''launching''', 1;
     EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id2, @Succeeded = 0, @Detail = N'Win32Exception: boom',
-         @ProcessId = 99, @ProcessStartedAt = '2026-11-03T06:00:00-06:00';
+         @ProcessId = 99, @ProcessStartedAt = '2026-11-03T06:00:00-06:00', @KillAfterAt = '2026-11-03T07:00:00-06:00';
     IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id2 AND RunRequestStatusId = 4
-                     AND ProcessId IS NULL AND ProcessStartedAt IS NULL AND Detail = N'Win32Exception: boom')
-        THROW 51922, '22b: RecordLaunch failure did not mark the request Failed with its Detail', 1;
+                     AND ProcessId IS NULL AND ProcessStartedAt IS NULL AND KillAfterAt IS NULL
+                     AND LaunchRecordedAt IS NOT NULL AND Detail = N'Win32Exception: boom')
+        THROW 51922, '22b: RecordLaunch failure did not mark the request Failed (no pid, no kill time, launch recorded)', 1;
     PRINT 'PASS 22';
 
-    -- 23. Trigger: LoaderId cannot be changed (51013). Last: an error inside a trigger ALWAYS
+    -- 23. A TASK start (no process id) is recorded exactly once: a second RecordLaunch -> 51014,
+    -- row unchanged; GetLaunched does not list it (nothing to kill).
+    EXEC core.usp_RequestLoaderRun @LoaderId = @B;
+    SELECT @Id = RequestId FROM core.LoaderRunRequest WHERE LoaderId = @B AND RunRequestStatusId = 1;
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 1, @Detail = N'task accepted: \DLP\zzDispB';
+    IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
+                     AND ProcessId IS NULL AND KillAfterAt IS NULL AND LaunchRecordedAt IS NOT NULL
+                     AND Detail = N'task accepted: \DLP\zzDispB')
+        THROW 51923, '23a: task start not recorded as Started with LaunchRecordedAt and no pid', 1;
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 0, @Detail = N'x'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51014 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
+                     AND Detail = N'task accepted: \DLP\zzDispB')
+        THROW 51923, '23b: second RecordLaunch on a task start not refused with 51014, or the row changed', 1;
+    DELETE @Launched;
+    INSERT @Launched EXEC core.usp_DispatcherGetLaunched;
+    IF EXISTS (SELECT 1 FROM @Launched WHERE RequestId = @Id)
+        THROW 51923, '23c: GetLaunched lists a task start', 1;
+    PRINT 'PASS 23';
+
+    -- 24. RecordLaunch with @Succeeded NULL -> 51015.
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = NULL; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51015 THROW 51924, '24: RecordLaunch with @Succeeded NULL not refused with 51015', 1;
+    PRINT 'PASS 24';
+
+    -- 25. Detail near 2000 chars stays within 2000 through Claim and RecordLaunch, keeping the newest text.
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = '2026-11-04T06:00:00-06:00', @RunRequestTypeId = 1,
+         @Detail = @LongX, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    IF @Out <> 'Queued' THROW 51925, '25a: setup slot not Queued', 1;
+    EXEC core.usp_DispatcherClaimRequest @RequestId = @Id, @Claimed = @Claimed OUTPUT;
+    IF @Claimed <> 1 OR NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id
+                     AND DATALENGTH(Detail) / 2 <= 2000 AND RIGHT(Detail, 12) = N' | launching')
+        THROW 51925, '25b: claim let Detail pass 2000 chars, or lost ''launching''', 1;
+    EXEC core.usp_DispatcherRecordLaunch @RequestId = @Id, @Succeeded = 1, @Detail = @LongY,
+         @ProcessId = 6161, @ProcessStartedAt = '2026-11-04T06:00:03.5-06:00', @KillAfterAt = '2026-11-04T07:15:03-06:00';
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id
+                     AND DATALENGTH(Detail) / 2 <= 2000 AND LEFT(Detail, 1) = N'x'
+                     AND RIGHT(Detail, 1003) = N' | ' + @LongY AND Detail NOT LIKE N'%launching%')
+        THROW 51925, '25c: RecordLaunch let Detail pass 2000 chars, or did not keep the new text whole', 1;
+    PRINT 'PASS 25';
+
+    -- 26. CompletePass clamps @RetentionDays to 3650: a huge value purges a 2000-01-01 pass instead of
+    -- overflowing DATEADD and failing the close.
+    INSERT core.DispatcherPass (StartedAt, HostName) VALUES ('2000-01-01T00:00:00-06:00', N'zzOldHost');
+    SET @OldPassId = SCOPE_IDENTITY();
+    EXEC core.usp_DispatcherCompletePass @PassId = @PassId, @RequestsCreated = 0, @Started = 0, @Skipped = 0,
+         @Failed = 0, @Killed = 0, @RetentionDays = 2147483647;
+    IF EXISTS (SELECT 1 FROM core.DispatcherPass WHERE PassId = @OldPassId)
+        THROW 51926, '26a: a pass older than 3650 days survived @RetentionDays = 2147483647', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.DispatcherPass WHERE PassId = @PassId AND CompletedAt IS NOT NULL)
+        THROW 51926, '26b: the current pass was purged or not completed', 1;
+    PRINT 'PASS 26';
+
+    -- 27. Trigger: LoaderId cannot be changed (51013). Last: an error inside a trigger ALWAYS
     -- dooms the transaction (triggers run with XACT_ABORT ON), so this scenario must stay
     -- last; the CATCH still reads ERROR_NUMBER and only PRINT/ROLLBACK follow.
     SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET LoaderId = @C WHERE LoaderId = @D; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
-    IF @Err <> 51013 THROW 51923, '23: UPDATE of LoaderId not refused with 51013', 1;
-    PRINT 'PASS 23';
+    IF @Err <> 51013 THROW 51927, '27: UPDATE of LoaderId not refused with 51013', 1;
+    PRINT 'PASS 27';
 
     ROLLBACK TRANSACTION;
     PRINT 'ALL DISPATCHER SQL TESTS PASSED';

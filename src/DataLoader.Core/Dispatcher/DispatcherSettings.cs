@@ -20,7 +20,8 @@ public sealed class DispatcherSettings
     /// <summary>
     /// A loader the dispatcher started is killed once it has run longer than its
     /// <c>Platform:RunDeadlineMinutes</c> plus this grace (spec A.4). The deadline lets the loader
-    /// close its own run first; the kill is the backstop for one that cannot.
+    /// close its own run first; the kill is the backstop for one that cannot. The kill time is fixed at
+    /// launch (<c>core.LoaderRunRequest.KillAfterAt</c>), so changing either setting affects later runs only.
     /// </summary>
     public int KillGraceMinutes { get; set; } = 15;
 

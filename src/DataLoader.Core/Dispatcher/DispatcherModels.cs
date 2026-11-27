@@ -44,11 +44,14 @@ public sealed record QueuedRequest(
     int? CatchUpMinutes);
 
 /// <summary>A process the dispatcher started and has not killed (<c>usp_DispatcherGetLaunched</c>).</summary>
+/// <param name="KillAfterAt">Fixed at launch: start + run deadline + KillGraceMinutes as configured THEN. Null:
+/// launched without a deadline, never killed (a later config change does not apply to a run in flight).</param>
 public sealed record LaunchedRequest(
     long RequestId,
     string LoaderName,
     int ProcessId,
     DateTimeOffset? ProcessStartedAt,
-    DateTimeOffset StartedAt);
+    DateTimeOffset StartedAt,
+    DateTimeOffset? KillAfterAt);
 
 public sealed record PassTotals(int RequestsCreated, int Started, int Skipped, int Failed, int Killed);

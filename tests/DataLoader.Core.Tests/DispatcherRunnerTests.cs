@@ -30,6 +30,21 @@ public sealed class DispatcherRunnerTests
         public string? Detail;
         public int? ProcessId;
         public DateTimeOffset? ProcessStartedAt;
+        public DateTimeOffset? KillAfterAt;
+        public bool LaunchRecorded;
+    }
+
+    /// <summary>Keeps warning messages so a test can check what was logged.</summary>
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<DispatcherRunner>
+    {
+        public readonly List<string> Warnings = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
     }
 
     private sealed class FakeSession : IDispatcherSession
@@ -165,18 +180,22 @@ public sealed class DispatcherRunnerTests
             return Task.FromResult(true);
         }
 
-        public Task RecordLaunchAsync(long id, bool succeeded, string? detail, int? pid, DateTimeOffset? ps, CancellationToken ct)
+        public Task RecordLaunchAsync(long id, bool succeeded, string? detail, int? pid, DateTimeOffset? ps,
+            DateTimeOffset? killAfterAt, CancellationToken ct)
         {
             RecordLaunchCalls++;
             Assert.False(ct.CanBeCanceled, "RecordLaunch follows a side effect and must not be cancellable");
             if (RecordLaunchThrows is not null) throw RecordLaunchThrows;
             var r = Requests.Single(x => x.Id == id);
-            if (r.Status != RunRequestStatus.Started || r.ProcessId is not null)
+            // Like usp_DispatcherRecordLaunch: Started, LaunchRecordedAt IS NULL, KilledAt IS NULL (else 51014).
+            if (r.Status != RunRequestStatus.Started || r.LaunchRecorded)
                 throw new InvalidOperationException($"request {id} is not a claimed request");
+            r.LaunchRecorded = true;
             r.Status = succeeded ? RunRequestStatus.Started : RunRequestStatus.Failed;
             r.Detail = detail;
             r.ProcessId = succeeded ? pid : null;
             r.ProcessStartedAt = succeeded ? ps : null;
+            r.KillAfterAt = succeeded ? killAfterAt : null;
             return Task.CompletedTask;
         }
 
@@ -285,10 +304,11 @@ public sealed class DispatcherRunnerTests
         public readonly FakeTime Time = new() { Now = C(27, 6, 2) };
         public readonly DispatcherSettings Settings = new();
         public readonly PlatformSettings Platform = new();
+        public readonly CapturingLogger Log = new();
         public FakeSession Session => Store.Session!;
 
         public DispatcherRunner Runner() => new(Store, Launcher, Tasks, Processes, Options.Create(Settings),
-            Options.Create(Platform), Time, NullLogger<DispatcherRunner>.Instance) { Delay = (_, _) => Task.CompletedTask };
+            Options.Create(Platform), Time, Log) { Delay = (_, _) => Task.CompletedTask };
 
         /// <summary>A live (never cancelled) token, so a write that must use CancellationToken.None is told apart.</summary>
         public readonly CancellationTokenSource Cts = new();
@@ -888,22 +908,59 @@ public sealed class DispatcherRunnerTests
         Assert.Contains("OilX", rig.Session.ErrorText);
     }
 
-    // spec A.4
+    /// <summary>A launched row whose kill time (fixed at launch, fix F) is 60 + 15 min after it started.</summary>
+    private static LaunchedRequest Launched(DateTimeOffset started, DateTimeOffset? processStartedAt, DateTimeOffset? killAfterAt) =>
+        new(55, "OilX", 777, processStartedAt, started, killAfterAt);
+
+    // spec A.4, fix F: the kill time recorded at launch decides; the current config is not consulted.
     [Fact]
     public async Task OverrunningLoaderItStarted_IsKilled()
     {
         var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
         var started = C(27, 4, 0);
-        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), started.AddMinutes(75)));
         rig.Processes.Alive[777] = started.AddSeconds(1);
         rig.Time.Now = C(27, 5, 16);   // 76 min > 60 + 15
 
         Assert.Equal(0, await rig.RunAsync());
 
         Assert.Equal(777, Assert.Single(rig.Processes.Killed));
-        Assert.Equal(55, Assert.Single(rig.Session.Killed).Id);
+        var killed = Assert.Single(rig.Session.Killed);
+        Assert.Equal(55, killed.Id);
+        Assert.Equal("killed after 76 min: past its kill time 2026-11-27 05:15 -06:00 (run deadline + grace, fixed at launch)",
+            killed.Detail);
         Assert.Equal(1, rig.Session.Totals!.Killed);
+    }
+
+    // Fix F: a config change after the launch (deadline raised, or removed) does not save an overrunning run...
+    [Theory]
+    [InlineData(600.0)]
+    [InlineData(null)]
+    public async Task KillTimeFixedAtLaunch_Wins_OverTheCurrentConfig(double? currentDeadline)
+    {
+        var rig = new Rig();
+        if (currentDeadline is { } d) rig.Platform.RunDeadlineMinutes["OilX"] = d;
+        var started = C(27, 4, 0);
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), started.AddMinutes(75)));
+        rig.Processes.Alive[777] = started.AddSeconds(1);
+        rig.Time.Now = C(27, 5, 16);
+
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Equal(777, Assert.Single(rig.Processes.Killed));
+    }
+
+    // ... and a run launched without a deadline (KillAfterAt NULL) is never killed, even if one is configured now.
+    [Fact]
+    public async Task RowWithoutAKillTime_IsNeverKilled()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        var started = C(25, 4, 0);
+        rig.Session.Launched.Add(Launched(started, started, null));
+        rig.Processes.Alive[777] = started;
+
+        Assert.Equal(0, await rig.RunAsync());
+        Assert.Empty(rig.Processes.Calls);
     }
 
     [Theory]
@@ -913,9 +970,8 @@ public sealed class DispatcherRunnerTests
     public async Task NoKill_WhenWithinDeadline_OrPidReused_OrGone(int minutesElapsed, bool sameStart, bool alive)
     {
         var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
         var started = C(27, 4, 0);
-        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), started.AddMinutes(75)));
         if (alive) rig.Processes.Alive[777] = sameStart ? started.AddSeconds(1) : started.AddSeconds(2);
         rig.Time.Now = started.AddMinutes(minutesElapsed);
 
@@ -929,9 +985,8 @@ public sealed class DispatcherRunnerTests
     public async Task KillFailure_IsAPassError_AndNotMarkedKilled()
     {
         var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
         var started = C(27, 4, 0);
-        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started.AddSeconds(1), started));
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), started.AddMinutes(75)));
         rig.Processes.Throw = new System.ComponentModel.Win32Exception(5, "access denied");
         rig.Time.Now = C(27, 5, 16);
 
@@ -945,9 +1000,8 @@ public sealed class DispatcherRunnerTests
     public async Task LaunchedWithoutAStartTime_IsNeverKilled()
     {
         var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
         var started = C(27, 4, 0);
-        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, null, started));
+        rig.Session.Launched.Add(Launched(started, null, started.AddMinutes(75)));
         rig.Processes.Alive[777] = started;
         rig.Time.Now = C(27, 5, 16);
 
@@ -958,16 +1012,87 @@ public sealed class DispatcherRunnerTests
     }
 
     // spec A.4 vs usp_DispatcherGetLaunched: a process older than the lookback is never returned, so never killed.
-    [Fact]
-    public async Task KillLookback_CoversTheLargestDeadlinePlusGrace()
+    // At least 48 h (a deadline removed or lowered since a launch is still covered), more for a longer deadline.
+    [Theory]
+    [InlineData(null, 48)]
+    [InlineData(60.0, 48)]
+    [InlineData(4000.0, 68)]     // ceil((4000 + 15) / 60) + 1
+    [InlineData(10080.0, 170)]   // the 7-day maximum: ceil(10095 / 60) + 1
+    public async Task KillLookback_IsAtLeast48h_AndCoversTheLargestDeadlinePlusGrace(double? deadline, int expected)
     {
         var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        if (deadline is { } d) rig.Platform.RunDeadlineMinutes["OilX"] = d;
         rig.Settings.KillGraceMinutes = 15;
 
         await rig.RunAsync();
 
-        Assert.True(rig.Session.LookbackAsked >= 2, $"lookback {rig.Session.LookbackAsked}h < ceil(75/60)");
+        Assert.Equal(expected, rig.Session.LookbackAsked);
+    }
+
+    // Fix C: a bad deadline never overflows the lookback or crashes a launch; it is ignored with a warning naming the key.
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NaN)]
+    [InlineData(1e300)]
+    [InlineData(10081.0)]
+    [InlineData(-5.0)]
+    [InlineData(0.0)]
+    public async Task InvalidDeadline_IsIgnored_WithAWarningNamingTheKey(double bad)
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = bad;
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        Assert.Equal(0, await rig.RunAsync());
+
+        Assert.Equal(48, rig.Session.LookbackAsked);
+        var r = Assert.Single(rig.Session.Requests);
+        Assert.Equal(RunRequestStatus.Started, r.Status);
+        Assert.Null(r.KillAfterAt);
+        Assert.Contains(rig.Log.Warnings, w => w.Contains("Platform:RunDeadlineMinutes:OilX"));
+    }
+
+    // Fix F: the kill time is fixed at launch from the deadline and grace in force then.
+    [Fact]
+    public async Task Launch_RecordsItsKillTime_FromTheDeadlineAndGrace()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["oilx"] = 60;   // matched case-insensitively
+        rig.Settings.KillGraceMinutes = 15;
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        await rig.RunAsync();
+
+        var r = Assert.Single(rig.Session.Requests);
+        Assert.Equal(FakeLauncher.Started.AddMinutes(75), r.KillAfterAt);
+    }
+
+    [Fact]
+    public async Task Launch_WithoutAStartTime_CountsTheKillTimeFromNow()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        rig.Launcher.Result = new LaunchedProcess(4242, null, true, true);
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        await rig.RunAsync();
+
+        Assert.Equal(rig.Time.Now.AddMinutes(75), Assert.Single(rig.Session.Requests).KillAfterAt);
+    }
+
+    [Fact]
+    public async Task Launch_WithoutADeadline_HasNoKillTime_NorDoesATaskStart()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["ICE"] = 60;   // a task start has no process to kill
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+        rig.TaskSource(2, "ICE", @"\DLP\ICE");
+        rig.Session.AddOnDemand(2, "ICE");
+
+        await rig.RunAsync();
+
+        Assert.All(rig.Session.Requests, r => Assert.Equal(RunRequestStatus.Started, r.Status));
+        Assert.All(rig.Session.Requests, r => Assert.Null(r.KillAfterAt));
     }
 
     // Fix 3: where the launched loader ended up relative to the dispatcher's job.
@@ -1074,18 +1199,5 @@ public sealed class DispatcherRunnerTests
 
         Assert.Null(DispatcherRunner.FormatErrors(Array.Empty<string>()));
         Assert.Equal("a | b", DispatcherRunner.FormatErrors(new[] { "a", "b" }));
-    }
-
-    [Fact]
-    public async Task LoaderWithoutADeadline_IsNeverKilled()
-    {
-        var rig = new Rig();
-        rig.Platform.RunDeadlineMinutes["ICE"] = 60;
-        var started = C(25, 4, 0);
-        rig.Session.Launched.Add(new LaunchedRequest(55, "OilX", 777, started, started));
-        rig.Processes.Alive[777] = started;
-
-        Assert.Equal(0, await rig.RunAsync());
-        Assert.Empty(rig.Processes.Killed);
     }
 }

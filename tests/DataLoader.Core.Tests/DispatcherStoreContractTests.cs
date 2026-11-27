@@ -65,7 +65,7 @@ public sealed class DispatcherStoreContractTests
         Assert.Contains("@RunRequestStatusId NOT IN (3, 4)", body);
     }
     [Fact] public void ClaimRequest() => AssertMatchesProc(SqlDispatcherStore.BuildClaimRequest(null, 1), Sql010);
-    [Fact] public void RecordLaunch() => AssertMatchesProc(SqlDispatcherStore.BuildRecordLaunch(null, 1, true, "d", 1, DateTimeOffset.Now), Sql010);
+    [Fact] public void RecordLaunch() => AssertMatchesProc(SqlDispatcherStore.BuildRecordLaunch(null, 1, true, "d", 1, DateTimeOffset.Now, DateTimeOffset.Now), Sql010);
     [Fact] public void GetLaunched() => AssertMatchesProc(SqlDispatcherStore.BuildGetLaunched(null, 3), Sql010);
     [Fact] public void MarkKilled() => AssertMatchesProc(SqlDispatcherStore.BuildMarkKilled(null, 1, "d"), Sql010);
     [Fact] public void CompletePass() => AssertMatchesProc(SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(1, 2, 3, 4, 5), null, 30), Sql010);
@@ -93,15 +93,47 @@ public sealed class DispatcherStoreContractTests
     [Fact]
     public void RecordLaunch_SendsStartTimeAtFullPrecision_AndNullsWhenAbsent()
     {
-        var cmd = SqlDispatcherStore.BuildRecordLaunch(null, 1, true, null, 1, DateTimeOffset.Now);
+        var killAfter = new DateTimeOffset(2026, 11, 27, 7, 15, 0, TimeSpan.FromHours(-6));
+        var cmd = SqlDispatcherStore.BuildRecordLaunch(null, 1, true, null, 1, DateTimeOffset.Now, killAfter);
         var p = cmd.Parameters["@ProcessStartedAt"];
         Assert.Equal(SqlDbType.DateTimeOffset, p.SqlDbType);
         Assert.Equal(7, p.Scale);
+        var k = cmd.Parameters["@KillAfterAt"];
+        Assert.Equal(SqlDbType.DateTimeOffset, k.SqlDbType);
+        Assert.Equal(0, k.Scale);
+        Assert.Equal(killAfter, k.Value);
 
-        var failed = SqlDispatcherStore.BuildRecordLaunch(null, 1, false, "boom", null, null);
+        var failed = SqlDispatcherStore.BuildRecordLaunch(null, 1, false, "boom", null, null, null);
         Assert.Equal(false, failed.Parameters["@Succeeded"].Value);
         Assert.Equal(DBNull.Value, failed.Parameters["@ProcessId"].Value);
         Assert.Equal(DBNull.Value, failed.Parameters["@ProcessStartedAt"].Value);
+        Assert.Equal(DBNull.Value, failed.Parameters["@KillAfterAt"].Value);
+    }
+
+    // Fix D: a launch is recorded exactly once, task starts included (they have no pid), by LaunchRecordedAt.
+    [Fact]
+    public void RecordLaunch_GuardsOnLaunchRecordedAt_NotOnProcessId()
+    {
+        var (_, body) = Proc(Sql010, "core.usp_DispatcherRecordLaunch");
+        Assert.Contains("r.LaunchRecordedAt IS NULL", body);
+        Assert.Contains("LaunchRecordedAt   = @Now", body);
+        Assert.DoesNotContain("r.ProcessId IS NULL", body);
+
+        var (_, launched) = Proc(Sql010, "core.usp_DispatcherGetLaunched");
+        Assert.Contains("r.LaunchRecordedAt IS NOT NULL", launched);
+
+        // Added after the table's first version: each column also has a guarded ALTER for an existing table.
+        foreach (var column in new[] { "LaunchRecordedAt", "KillAfterAt" })
+            Assert.Contains($"IF COL_LENGTH('core.LoaderRunRequest', '{column}') IS NULL\n    ALTER TABLE core.LoaderRunRequest ADD {column} DATETIMEOFFSET(0) NULL;", Sql010);
+    }
+
+    // Fix C: the SQL backstop for PassRetentionDays.
+    [Fact]
+    public void CompletePass_ClampsRetentionDays()
+    {
+        var (_, body) = Proc(Sql010, "core.usp_DispatcherCompletePass");
+        Assert.Contains("@RetentionDays < 1 SET @RetentionDays = 1", body);
+        Assert.Contains("@RetentionDays > 3650 SET @RetentionDays = 3650", body);
     }
 
     [Fact]
@@ -111,14 +143,14 @@ public sealed class DispatcherStoreContractTests
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildRecordSlot(null, Slot with { Detail = longText }).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildCompleteRequest(null, 1, RunRequestStatus.Failed, longText).Parameters["@Detail"].Value).Length);
         Assert.Equal(1000, ((string)SqlDispatcherStore.BuildMarkKilled(null, 1, longText).Parameters["@Detail"].Value).Length);
-        Assert.Equal(1000, ((string)SqlDispatcherStore.BuildRecordLaunch(null, 1, false, longText, null, null).Parameters["@Detail"].Value).Length);
+        Assert.Equal(1000, ((string)SqlDispatcherStore.BuildRecordLaunch(null, 1, false, longText, null, null, null).Parameters["@Detail"].Value).Length);
         Assert.Equal(2000, ((string)SqlDispatcherStore.BuildCompletePass(null, 1, new PassTotals(0, 0, 0, 0, 0), longText, 30).Parameters["@ErrorText"].Value).Length);
     }
 
     [Theory]
     [InlineData("core.usp_DispatcherGetSchedules", "LoaderId,LoaderName,ScheduleSourceId,TaskName,CatchUpMinutes,ScheduleSourceChangedAt,LastDueAt,QueuedRequestId,LoaderScheduleCronId,CronExpression")]
     [InlineData("core.usp_DispatcherGetQueued", "RequestId,LoaderId,LoaderName,RunRequestTypeId,DueAt,RequestedAt,ScheduleSourceId,TaskName,IsEnabled,CatchUpMinutes")]
-    [InlineData("core.usp_DispatcherGetLaunched", "RequestId,LoaderName,ProcessId,ProcessStartedAt,StartedAt")]
+    [InlineData("core.usp_DispatcherGetLaunched", "RequestId,LoaderName,ProcessId,ProcessStartedAt,StartedAt,KillAfterAt")]
     public void ColumnsTheStoreReads_AreReturnedByTheProc(string proc, string columns)
     {
         var (_, body) = Proc(Sql010, proc);

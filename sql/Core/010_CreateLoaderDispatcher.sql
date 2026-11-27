@@ -233,10 +233,24 @@ IF OBJECT_ID('core.LoaderRunRequest', 'U') IS NULL
         -- compares it EXACTLY to detect process-id reuse.
         ProcessStartedAt   DATETIMEOFFSET(7) NULL,
         KilledAt           DATETIMEOFFSET(0) NULL,   -- set when the dispatcher killed it at its run deadline
+        -- Set once by usp_DispatcherRecordLaunch, on success AND failure: what was started is
+        -- recorded. (ProcessId cannot say so: a task start has none.) NULL on a Started row =
+        -- claimed, then the dispatcher lost track before recording; it is never launched again.
+        LaunchRecordedAt   DATETIMEOFFSET(0) NULL,
+        -- Fixed at launch: start + run deadline + KillGraceMinutes as configured THEN. The
+        -- run-deadline kill uses it; NULL = launched without a deadline, never killed.
+        KillAfterAt        DATETIMEOFFSET(0) NULL,
         CONSTRAINT CK_LoaderRunRequest_DueAt CHECK (
                (RunRequestTypeId = 3 AND DueAt IS NULL)
             OR (RunRequestTypeId IN (1, 2) AND DueAt IS NOT NULL))
     );
+GO
+-- Columns added after the table's first version (a DEV copy may hold that version).
+IF COL_LENGTH('core.LoaderRunRequest', 'LaunchRecordedAt') IS NULL
+    ALTER TABLE core.LoaderRunRequest ADD LaunchRecordedAt DATETIMEOFFSET(0) NULL;
+GO
+IF COL_LENGTH('core.LoaderRunRequest', 'KillAfterAt') IS NULL
+    ALTER TABLE core.LoaderRunRequest ADD KillAfterAt DATETIMEOFFSET(0) NULL;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('core.LoaderRunRequest') AND name = 'UX_LoaderRunRequest_Slot')
@@ -257,11 +271,22 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('core.Loade
     CREATE INDEX IX_LoaderRunRequest_History
         ON core.LoaderRunRequest (LoaderId, RequestedAt DESC);
 GO
+-- An earlier version of this index (filtered without LaunchRecordedAt, no KillAfterAt) is
+-- replaced; the current one is left alone.
+IF EXISTS (SELECT 1 FROM sys.indexes AS i
+            WHERE i.object_id = OBJECT_ID('core.LoaderRunRequest') AND i.name = 'IX_LoaderRunRequest_Launched'
+              AND (   i.filter_definition NOT LIKE N'%LaunchRecordedAt%'
+                   OR NOT EXISTS (SELECT 1 FROM sys.index_columns AS ic
+                                    JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                                   WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+                                     AND c.name = 'KillAfterAt')))
+    DROP INDEX IX_LoaderRunRequest_Launched ON core.LoaderRunRequest;
+GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('core.LoaderRunRequest') AND name = 'IX_LoaderRunRequest_Launched')
-    -- Serves usp_DispatcherGetLaunched: started, not killed, with a process id.
+    -- Serves usp_DispatcherGetLaunched: started, launch recorded, not killed, with a process id.
     CREATE INDEX IX_LoaderRunRequest_Launched
-        ON core.LoaderRunRequest (StartedAt) INCLUDE (ProcessId, ProcessStartedAt, LoaderId)
-        WHERE RunRequestStatusId = 2 AND KilledAt IS NULL AND ProcessId IS NOT NULL;
+        ON core.LoaderRunRequest (StartedAt) INCLUDE (ProcessId, ProcessStartedAt, LoaderId, KillAfterAt)
+        WHERE RunRequestStatusId = 2 AND KilledAt IS NULL AND ProcessId IS NOT NULL AND LaunchRecordedAt IS NOT NULL;
 GO
 
 -- ----------------------------------------------------------------------------
@@ -642,11 +667,16 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherRecordLaunch -- what happened after usp_DispatcherClaimRequest.
--- Only a claimed row is touched: Started, ProcessId IS NULL, KilledAt IS NULL.
---   @Succeeded = 1: ProcessId/ProcessStartedAt are set (NULL for a task start) and
---                   the trailing 'launching' in Detail is replaced by @Detail
---   @Succeeded = 0: -> Failed (4), 'launching' replaced by @Detail
---   51014 no claimed row matched (not claimed, already recorded, or killed)
+-- Only a claimed, unrecorded row is touched: Started, LaunchRecordedAt IS NULL,
+-- KilledAt IS NULL. It stamps LaunchRecordedAt on success AND failure, so a launch is
+-- recorded exactly once -- a task start (no process id) included.
+--   @Succeeded = 1: ProcessId/ProcessStartedAt are set (NULL for a task start),
+--                   KillAfterAt = @KillAfterAt (NULL: never killed), and the
+--                   trailing 'launching' in Detail is replaced by @Detail
+--   @Succeeded = 0: -> Failed (4), 'launching' replaced by @Detail; no process, no kill time
+--   @Detail: the caller sends at most 1000 chars; Detail stays within 2000 (the old text
+--            is trimmed so the new survives)
+--   51014 no claimed, unrecorded row matched (not claimed, already recorded, or killed)
 --   51015 @Succeeded is NULL
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherRecordLaunch
@@ -654,11 +684,13 @@ CREATE OR ALTER PROCEDURE core.usp_DispatcherRecordLaunch
     @Succeeded        BIT,
     @Detail           NVARCHAR(1000)    = NULL,
     @ProcessId        INT               = NULL,
-    @ProcessStartedAt DATETIMEOFFSET(7) = NULL
+    @ProcessStartedAt DATETIMEOFFSET(7) = NULL,
+    @KillAfterAt      DATETIMEOFFSET(0) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @Msg NVARCHAR(2048);
+    DECLARE @Msg NVARCHAR(2048),
+            @Now DATETIMEOFFSET(0) = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time';
 
     IF @Succeeded IS NULL
         THROW 51015, N'core.usp_DispatcherRecordLaunch: @Succeeded must be 0 or 1.', 1;
@@ -667,6 +699,8 @@ BEGIN
        SET RunRequestStatusId = CASE WHEN @Succeeded = 1 THEN 2 ELSE 4 END,
            ProcessId          = CASE WHEN @Succeeded = 1 THEN @ProcessId END,
            ProcessStartedAt   = CASE WHEN @Succeeded = 1 THEN @ProcessStartedAt END,
+           KillAfterAt        = CASE WHEN @Succeeded = 1 THEN @KillAfterAt END,
+           LaunchRecordedAt   = @Now,
            Detail             = CASE WHEN @Detail IS NULL THEN b.Base
                                      WHEN b.Base IS NULL THEN LEFT(@Detail, 2000)
                                      ELSE CONCAT(LEFT(b.Base, 2000 - 3 - DATALENGTH(@Detail) / 2), N' | ', @Detail) END
@@ -677,34 +711,37 @@ BEGIN
                                      ELSE r.Detail END) AS b
      WHERE r.RequestId = @RequestId
        AND r.RunRequestStatusId = 2
-       AND r.ProcessId IS NULL
+       AND r.LaunchRecordedAt IS NULL
        AND r.KilledAt IS NULL;
 
     IF @@ROWCOUNT = 0
     BEGIN
         SET @Msg = CONCAT(N'core.usp_DispatcherRecordLaunch: request ', @RequestId,
-                          N' is not a claimed request (Started, no process id, not killed).');
+                          N' is not a claimed request (Started, launch not yet recorded, not killed).');
         THROW 51014, @Msg, 1;
     END
 END
 GO
 
 -- ----------------------------------------------------------------------------
--- core.usp_DispatcherGetLaunched -- processes the dispatcher started that it has
--- not killed, started within @LookbackHours. Input to the run-deadline kill.
--- The caller must pass @LookbackHours >= the largest run deadline + kill grace (in
--- hours, rounded up): a process started earlier than the lookback is never
--- returned, so it is never killed.
+-- core.usp_DispatcherGetLaunched -- processes the dispatcher started (launch
+-- recorded, with a process id) that it has not killed, started within
+-- @LookbackHours. Input to the run-deadline kill, which acts on each row's
+-- KillAfterAt (fixed at launch; NULL = never killed).
+-- The caller passes @LookbackHours >= the largest run deadline + kill grace (in
+-- hours, rounded up), and at least 48: a process started earlier than the lookback
+-- is never returned, so it is never killed.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherGetLaunched
     @LookbackHours INT = 48
 AS
 BEGIN
     SET NOCOUNT ON;
-    SELECT r.RequestId, li.Name AS LoaderName, r.ProcessId, r.ProcessStartedAt, r.StartedAt
+    SELECT r.RequestId, li.Name AS LoaderName, r.ProcessId, r.ProcessStartedAt, r.StartedAt, r.KillAfterAt
       FROM core.LoaderRunRequest AS r
       JOIN core.LoaderInfo       AS li ON li.Id = r.LoaderId
      WHERE r.RunRequestStatusId = 2
+       AND r.LaunchRecordedAt IS NOT NULL
        AND r.ProcessId IS NOT NULL
        AND r.KilledAt IS NULL
        AND r.StartedAt >= DATEADD(HOUR, -@LookbackHours, SYSDATETIMEOFFSET());
@@ -734,6 +771,8 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherCompletePass -- totals, then purge old passes (bounded).
+-- @RetentionDays is clamped to 1-3650 (NULL -> 1), a backstop for the C# range
+-- check: a huge value would otherwise overflow DATEADD and fail the close.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherCompletePass
     @PassId          BIGINT,
@@ -748,6 +787,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     IF @RetentionDays IS NULL OR @RetentionDays < 1 SET @RetentionDays = 1;
+    IF @RetentionDays > 3650 SET @RetentionDays = 3650;
 
     UPDATE core.DispatcherPass
        SET CompletedAt     = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',

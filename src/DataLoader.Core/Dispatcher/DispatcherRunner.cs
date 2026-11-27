@@ -181,21 +181,63 @@ public sealed class DispatcherRunner
 
     // ------------------------------------------------------------------ kill (spec A.4)
 
+    /// <summary>The longest run deadline accepted: 7 days.</summary>
+    internal const double MaxRunDeadlineMinutes = 10080;
+
+    /// <summary>The smallest <c>usp_DispatcherGetLaunched</c> lookback, whatever the configured deadlines.</summary>
+    internal const int MinKillLookbackHours = 48;
+
+    /// <summary>A usable run deadline: finite, above 0 and at most <see cref="MaxRunDeadlineMinutes"/>.</summary>
+    private static bool IsUsableDeadline(double minutes) =>
+        double.IsFinite(minutes) && minutes > 0 && minutes <= MaxRunDeadlineMinutes;
+
+    /// <summary>
+    /// The usable <c>Platform:RunDeadlineMinutes</c> values; each unusable one (non-finite, ≤ 0, above 7 days)
+    /// is ignored with a warning naming its key. Read once per pass.
+    /// </summary>
+    private List<double> UsableDeadlines()
+    {
+        var usable = new List<double>();
+        foreach (var (key, minutes) in _platform.RunDeadlineMinutes)
+        {
+            if (IsUsableDeadline(minutes)) usable.Add(minutes);
+            else
+                _logger.LogWarning(
+                    "Platform:RunDeadlineMinutes:{Loader} = {Minutes} ignored by the dispatcher: must be above 0 and at most {Max} (7 days)",
+                    key, minutes, MaxRunDeadlineMinutes);
+        }
+        return usable;
+    }
+
+    /// <summary>The loader's deadline when it is usable (case-insensitive key), else null.</summary>
+    private TimeSpan? UsableDeadlineFor(string loaderName)
+    {
+        foreach (var (key, minutes) in _platform.RunDeadlineMinutes)
+        {
+            if (string.Equals(key, loaderName, StringComparison.OrdinalIgnoreCase))
+                return IsUsableDeadline(minutes) ? TimeSpan.FromMinutes(minutes) : null;
+        }
+        return null;
+    }
+
     private async Task KillOverrunsAsync(IDispatcherSession session, PassState pass, CancellationToken ct)
     {
-        var deadlines = _platform.RunDeadlineMinutes.Values.Where(v => v > 0).ToList();
-        if (deadlines.Count == 0) return;
-
-        var lookbackHours = (int)Math.Ceiling((deadlines.Max() + _settings.KillGraceMinutes) / 60.0) + 1;
+        // Each row carries the kill time fixed at its launch (KillAfterAt), so the config read here only sizes
+        // the lookback: the largest usable deadline + grace, rounded up to hours, +1, and never under 48 h, so a
+        // run launched before a deadline was lowered or removed is still returned. A process started before the
+        // lookback is never returned and so never killed. Computed in double: usable deadlines are at most 7 days,
+        // so the result fits an int.
+        var deadlines = UsableDeadlines();
+        var longest = deadlines.Count == 0 ? 0.0 : deadlines.Max();
+        var lookbackHours = (int)Math.Max(MinKillLookbackHours,
+            Math.Ceiling((longest + _settings.KillGraceMinutes) / 60.0) + 1);
         var now = _time.GetUtcNow();
-        var grace = TimeSpan.FromMinutes(_settings.KillGraceMinutes);
 
         foreach (var r in await session.GetLaunchedAsync(lookbackHours, ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
-            var deadline = _platform.RunDeadlineFor(r.LoaderName);
-            if (deadline is null) continue;
-            if (now - r.StartedAt < deadline.Value + grace) continue;
+            // No kill time: launched without a deadline, never killed (whatever the config says now).
+            if (r.KillAfterAt is not { } killAfter || now < killAfter) continue;
             // No recorded creation time: a reused pid could not be told apart, so it is never killed.
             if (r.ProcessStartedAt is not { } expectedStart) continue;
 
@@ -214,7 +256,7 @@ public sealed class DispatcherRunner
             if (outcome != KillOutcome.Killed) continue;   // Gone: it finished. Mismatch: the pid is someone else's.
 
             var minutes = (int)(now - r.StartedAt).TotalMinutes;
-            var detail = $"killed after {minutes} min: run deadline {deadline.Value.TotalMinutes:0} + grace {_settings.KillGraceMinutes} min";
+            var detail = $"killed after {minutes} min: past its kill time {CentralTime.ToCentral(killAfter):yyyy-MM-dd HH:mm zzz} (run deadline + grace, fixed at launch)";
             _logger.LogWarning("Killed {Loader} (pid {Pid}, request {RequestId}): {Detail}", r.LoaderName, r.ProcessId, r.RequestId, detail);
             try
             {
@@ -372,12 +414,12 @@ public sealed class DispatcherRunner
     /// <summary>Records a claimed start. Never throws: a failed record is a pass error, and the loader is not started again.</summary>
     private async Task RecordLaunchAsync(
         IDispatcherSession session, QueuedRequest q, PassState pass, bool succeeded, string detail,
-        int? processId = null, DateTimeOffset? processStartedAt = null)
+        int? processId = null, DateTimeOffset? processStartedAt = null, DateTimeOffset? killAfterAt = null)
     {
         try
         {
-            await session.RecordLaunchAsync(q.RequestId, succeeded, detail, processId, processStartedAt, CancellationToken.None)
-                .ConfigureAwait(false);
+            await session.RecordLaunchAsync(q.RequestId, succeeded, detail, processId, processStartedAt, killAfterAt,
+                CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -432,7 +474,15 @@ public sealed class DispatcherRunner
             _logger.LogWarning("{Loader} (pid {Pid}, request {RequestId}): start time unknown; this run cannot be killed at its run deadline",
                 q.LoaderName, launched.ProcessId, q.RequestId);
 
-        await RecordLaunchAsync(session, q, pass, true, detail, launched.ProcessId, launched.StartedAt).ConfigureAwait(false);
+        // The kill time is fixed NOW, from the deadline and grace in force at launch (spec A.4): a later config
+        // change applies to later runs only. No usable deadline: null, never killed.
+        DateTimeOffset? killAfterAt = UsableDeadlineFor(q.LoaderName) is { } deadline
+            ? CentralTime.ToCentral(launched.StartedAt ?? _time.GetUtcNow())
+                + deadline + TimeSpan.FromMinutes(_settings.KillGraceMinutes)
+            : null;
+
+        await RecordLaunchAsync(session, q, pass, true, detail, launched.ProcessId, launched.StartedAt, killAfterAt)
+            .ConfigureAwait(false);
     }
 
     internal static string LaunchDetail(LaunchedProcess launched)

@@ -133,7 +133,7 @@ public sealed class SqlDispatcherStore : IDispatcherStore
 
     internal static SqlCommand BuildRecordLaunch(
         SqlConnection? conn, long requestId, bool succeeded, string? detail, int? processId,
-        DateTimeOffset? processStartedAt)
+        DateTimeOffset? processStartedAt, DateTimeOffset? killAfterAt)
     {
         var cmd = Proc(conn, "core.usp_DispatcherRecordLaunch");
         cmd.Parameters.Add("@RequestId", SqlDbType.BigInt).Value = requestId;
@@ -142,6 +142,8 @@ public sealed class SqlDispatcherStore : IDispatcherStore
         cmd.Parameters.Add("@ProcessId", SqlDbType.Int).Value = (object?)processId ?? DBNull.Value;
         cmd.Parameters.Add(new SqlParameter("@ProcessStartedAt", SqlDbType.DateTimeOffset)
             { Scale = 7, Value = (object?)processStartedAt ?? DBNull.Value });
+        cmd.Parameters.Add(new SqlParameter("@KillAfterAt", SqlDbType.DateTimeOffset)
+            { Scale = 0, Value = (object?)killAfterAt ?? DBNull.Value });
         return cmd;
     }
 
@@ -298,9 +300,9 @@ public sealed class SqlDispatcherStore : IDispatcherStore
 
         public async Task RecordLaunchAsync(
             long requestId, bool succeeded, string? detail, int? processId, DateTimeOffset? processStartedAt,
-            CancellationToken ct)
+            DateTimeOffset? killAfterAt, CancellationToken ct)
         {
-            await using var cmd = On(BuildRecordLaunch(null, requestId, succeeded, detail, processId, processStartedAt));
+            await using var cmd = On(BuildRecordLaunch(null, requestId, succeeded, detail, processId, processStartedAt, killAfterAt));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
@@ -316,7 +318,8 @@ public sealed class SqlDispatcherStore : IDispatcherStore
                     r.GetString(r.GetOrdinal("LoaderName")),
                     r.GetInt32(r.GetOrdinal("ProcessId")),
                     NullableDto(r, "ProcessStartedAt"),
-                    r.GetDateTimeOffset(r.GetOrdinal("StartedAt"))));
+                    r.GetDateTimeOffset(r.GetOrdinal("StartedAt")),
+                    NullableDto(r, "KillAfterAt")));
             }
             return list;
         }

@@ -40,12 +40,14 @@ public interface IDispatcherSession : IAsyncDisposable
     Task<bool> ClaimRequestAsync(long requestId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// After a claimed start: <paramref name="succeeded"/> records the process (null for a task), otherwise
-    /// the request becomes Failed. Throws when the request is not a claimed one.
+    /// After a claimed start, exactly once (it stamps <c>LaunchRecordedAt</c>): <paramref name="succeeded"/>
+    /// records the process (null for a task) and its <paramref name="killAfterAt"/> (null: never killed),
+    /// otherwise the request becomes Failed. Throws (51014) when the request is not a claimed, unrecorded,
+    /// unkilled one.
     /// </summary>
     Task RecordLaunchAsync(
         long requestId, bool succeeded, string? detail, int? processId, DateTimeOffset? processStartedAt,
-        CancellationToken cancellationToken);
+        DateTimeOffset? killAfterAt, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<LaunchedRequest>> GetLaunchedAsync(int lookbackHours, CancellationToken cancellationToken);
 
