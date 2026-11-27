@@ -56,26 +56,20 @@ GO
 --   * Must tolerate being called for a loader it has no work for. The
 --     shipped body is a deliberate no-op, so this is the default behaviour.
 --
--- The body below is a SKELETON. Replace it with the real dispatch.
+-- The real body is in sql/Core/009_CaptureProdBaseline.sql; this script only creates a stub when none exists.
 -- ----------------------------------------------------------------------------
-CREATE OR ALTER PROCEDURE core.usp_RunAdditionalProcesses
+-- ⚠ Stub ONLY when the proc does not exist. Production's real body (it runs
+-- core.AdditionalProcesses for the loader and logs each step) lives in
+-- sql/Core/009_CaptureProdBaseline.sql. Until 2026-11-27 this batch was
+-- CREATE OR ALTER with a no-op body, so re-running 005 on production would
+-- have silently stopped every post-run merge (Platts, ICE, EOX, ...).
+IF OBJECT_ID('core.usp_RunAdditionalProcesses', 'P') IS NULL
+    EXEC (N'CREATE PROCEDURE core.usp_RunAdditionalProcesses
     @LoaderName VARCHAR(150),
     @RunId      UNIQUEIDENTIFIER
 AS
 BEGIN
     SET NOCOUNT ON;
-
-    -- No-op until real post-run work is added. Unknown loader names must fall
-    -- through here quietly: the host calls this for EVERY loader it runs.
-    --
-    -- Example of the shape intended, kept commented so the shipped proc stays
-    -- a no-op:
-    --
-    -- IF @LoaderName = 'Platts'
-    --     EXEC SomeOtherDatabase.dbo.usp_RebuildPlattsAggregates @RunId = @RunId;
-    -- ELSE IF @LoaderName = 'IHSPointLogic'
-    --     EXEC IHSPointLogic.arm.usp_RefreshSomething @RunId = @RunId;
-
-    RETURN;
-END
+    RETURN;   -- stub; sql/Core/009 replaces it with the real dispatch
+END');
 GO
