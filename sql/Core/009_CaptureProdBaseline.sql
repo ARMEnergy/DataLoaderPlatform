@@ -12,7 +12,15 @@
 --
 -- Every table is creation-guarded, so on production this script changes
 -- nothing except re-issuing the proc with the body it already has. On a fresh
--- or DEV database it builds what the dispatcher (010) and the watchdog read.
+-- or DEV database it builds the tables the dispatcher (010) and the watchdog
+-- read. BUT in this repo NOTHING writes core.LoaderRun_Summary: production's
+-- own usp_BeginLoadLog / usp_CompleteLoaderRun fill it and are not captured
+-- (sql/Core/002 has older versions). So on DEV the watchdog sees no runs and
+-- the proc's two LoaderRun_Summary UPDATEs match nothing.
+--
+-- On production, re-issuing usp_RunAdditionalProcesses takes a schema lock and
+-- waits behind any running post-run chain (up to 30 min for Platts), so run
+-- this outside loader windows.
 --
 -- Run AFTER 001-008. Idempotent / re-runnable.
 -- =============================================================================
@@ -25,10 +33,13 @@ GO
 SET QUOTED_IDENTIFIER ON;
 GO
 
+-- On a DEV table with rows this rewrites the table and the new ids will not
+-- match existing summary/log rows; harmless.
 IF COL_LENGTH('core.LoaderRun', 'LoaderRunId') IS NULL
     ALTER TABLE core.LoaderRun ADD LoaderRunId INT IDENTITY(1, 1) NOT NULL;
 GO
 
+-- The PK is named here but system-named on prod, deliberately.
 IF OBJECT_ID('core.LoaderRun_Summary', 'U') IS NULL
 BEGIN
     CREATE TABLE core.LoaderRun_Summary
@@ -66,7 +77,7 @@ END
 GO
 
 -- Names only; ids are whatever IDENTITY gives on this server. Every consumer
--- looks a loader up BY NAME. A no-op on production (all 26 exist).
+-- looks a loader up BY NAME. A no-op on production (all 26 verified present 2026-11-27).
 INSERT core.LoaderInfo (Name)
 SELECT n.Name
   FROM (VALUES ('Platts'), ('Criterion'), ('IHSPointLogic'), ('EOX'), ('OPIS'), ('AGSI'),
@@ -77,6 +88,8 @@ SELECT n.Name
  WHERE NOT EXISTS (SELECT 1 FROM core.LoaderInfo AS li WHERE li.Name = n.Name);
 GO
 
+-- Prod also has a redundant unique index UC_AdditionalProcesses_LoaderId_ProcessOrder
+-- on the PK columns; deliberately not recreated.
 IF OBJECT_ID('core.AdditionalProcesses', 'U') IS NULL
 BEGIN
     CREATE TABLE core.AdditionalProcesses

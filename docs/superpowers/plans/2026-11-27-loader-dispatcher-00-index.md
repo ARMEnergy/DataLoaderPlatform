@@ -20,3 +20,7 @@ Plans 2-5 are written in full (same format as Plan 1) before each is executed, a
 3. Create `\DLP\Dispatcher` from the repo XML. It handles OnDemand requests only while every source is 1.
 4. At least one clean day, then the cutover window: `Switch-LoadersToDispatcher.ps1 -DryRun`, review, `-Apply`.
 5. DbaAgent switches `RERUN_LOADER` to `core.usp_RequestLoaderRun`.
+
+## Follow-ups found during Plan 1 (not in this PR)
+
+- `sql/Core/002` uses `IF EXISTS DROP` + `CREATE` for `core.usp_BeginLoaderRun` / `usp_BeginLoadLog` / `usp_CompleteLoaderRun`, but production's versions differ (they write `core.LoaderRun_Summary`). Re-running 002 on prod would replace them and blind the watchdog with nothing failing. Capture prod's bodies (read-only) and guard 002 the way 005 is now guarded.

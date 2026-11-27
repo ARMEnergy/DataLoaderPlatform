@@ -20,7 +20,8 @@ GO
 --
 -- @LoaderName  the LoaderId that just finished, e.g. 'Platts'. Matches
 --              core.LoadLog.LoaderId and core.Param.LoaderName (same
---              VARCHAR(150) convention as core.Param).
+--              VARCHAR(150) convention as core.Param). It must also equal
+--              core.LoaderInfo.Name, or the real body runs nothing.
 --
 -- @RunId       the host run the loader ran under. NOTE THE GRAIN: this is one
 --              id per host INVOCATION, not per loader — every loader in the
@@ -46,21 +47,22 @@ GO
 -- CONTRACT.
 --   * Returns nothing. The host calls ExecuteNonQuery and ignores result sets.
 --   * Failures are LOGGED AND SWALLOWED by the host — raising an error here
---     will not fail the loader or change the exit code. If post-processing
---     must be seen to fail, surface it somewhere this proc writes to.
---   * Bounded by Platform:AdditionalProcessesTimeoutSeconds (default 600).
+--     will not fail the loader or change the exit code. Failures are already
+--     recorded per step in core.AdditionalProcesses_Log and per run in
+--     core.LoaderRun_Summary (HasAddProcErrors, AddProcFail).
+--   * Bounded by Platform:AdditionalProcessesTimeoutSeconds (default 1800).
+--     ONE budget for the whole chain of steps, not per step.
 --     Exceeding it cancels the command and is logged, nothing more.
 --   * MAY RUN CONCURRENTLY WITH ITSELF for different loaders when
 --     Platform:MaxConcurrentLoaders > 1. Never for the same @LoaderName —
 --     the overlap guard prevents that.
 --   * Must tolerate being called for a loader it has no work for. The
---     shipped body is a deliberate no-op, so this is the default behaviour.
+--     real body (009) does nothing for a loader with no enabled
+--     core.AdditionalProcesses rows.
 --
--- The real body is in sql/Core/009_CaptureProdBaseline.sql; this script only creates a stub when none exists.
--- ----------------------------------------------------------------------------
--- ⚠ Stub ONLY when the proc does not exist. Production's real body (it runs
--- core.AdditionalProcesses for the loader and logs each step) lives in
--- sql/Core/009_CaptureProdBaseline.sql. Until 2026-11-27 this batch was
+-- ⚠ This script only creates a STUB, and only when the proc does not exist.
+-- Production's real body (it runs core.AdditionalProcesses for the loader and
+-- logs each step) lives in sql/Core/009_CaptureProdBaseline.sql. Until 2026-11-27 this batch was
 -- CREATE OR ALTER with a no-op body, so re-running 005 on production would
 -- have silently stopped every post-run merge (Platts, ICE, EOX, ...).
 IF OBJECT_ID('core.usp_RunAdditionalProcesses', 'P') IS NULL
