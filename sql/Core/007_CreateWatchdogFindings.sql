@@ -46,9 +46,8 @@
 -- Re-runnable: tables/types/indexes are creation-guarded, the proc and view use
 -- CREATE OR ALTER (which keeps their grants), and the grants are idempotent.
 --
--- ⚠ SUPERSEDED PROC: 008_WatchdogDataVolume.sql replaces core.usp_RecordWatchdogPass
---   (adds DATA_VOLUME closure hints and 'KeepOpen'). Re-running THIS script
---   reverts the proc to the body below -- re-run 008 afterwards.
+-- ⚠ SAME PROC AS 008: the proc below is kept identical to 008_WatchdogDataVolume.sql's
+--   (WatchdogProcScriptsInSyncTests), so re-running either script is safe.
 -- =============================================================================
 
 USE DataLoaderPlatform;
@@ -122,7 +121,8 @@ BEGIN
         CONSTRAINT FK_WatchdogFinding_LastPass     FOREIGN KEY (LastPassId)     REFERENCES core.WatchdogPass (PassId),
         CONSTRAINT FK_WatchdogFinding_ResolvedPass FOREIGN KEY (ResolvedPassId) REFERENCES core.WatchdogPass (PassId),
         CONSTRAINT CK_WatchdogFinding_Signal CHECK (Signal IN
-            ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE')),
+            ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE',
+             'DISPATCHER_SILENT', 'DISPATCH_FAILED')),
         CONSTRAINT CK_WatchdogFinding_Severity CHECK (Severity IN ('Critical', 'Warning', 'Info')),
         CONSTRAINT CK_WatchdogFinding_DetailJson CHECK (ISJSON(DetailJson) = 1),
         CONSTRAINT CK_WatchdogFinding_ResolutionReason CHECK (ResolutionReason IS NULL OR ResolutionReason IN
@@ -133,6 +133,31 @@ BEGIN
             (ResolvedAtUtc IS NOT NULL AND ResolvedPassId IS NOT NULL AND ResolutionReason IS NOT NULL)),
         CONSTRAINT CK_WatchdogFinding_DetectionCount CHECK (DetectionCount >= 1)
     );
+END
+GO
+-- ----------------------------------------------------------------------------
+-- Re-apply CK_WatchdogFinding_Signal on a table that already exists. The
+-- CREATE TABLE above is creation-guarded, so on a live database it never runs
+-- and the signal list would stay the old one. Dropped and re-added only when
+-- the dispatcher signals are missing, so re-running is a no-op. WITH CHECK:
+-- every existing row already uses one of the older codes, so it validates.
+-- (Loader dispatcher, 2026-11-27: DISPATCHER_SILENT, DISPATCH_FAILED.)
+-- ----------------------------------------------------------------------------
+IF OBJECT_ID('core.WatchdogFinding', 'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1
+                     FROM sys.check_constraints
+                    WHERE parent_object_id = OBJECT_ID('core.WatchdogFinding')
+                      AND name = N'CK_WatchdogFinding_Signal'
+                      AND definition LIKE N'%DISPATCH[_]FAILED%')
+BEGIN
+    IF EXISTS (SELECT 1 FROM sys.check_constraints
+                WHERE parent_object_id = OBJECT_ID('core.WatchdogFinding')
+                  AND name = N'CK_WatchdogFinding_Signal')
+        ALTER TABLE core.WatchdogFinding DROP CONSTRAINT CK_WatchdogFinding_Signal;
+
+    ALTER TABLE core.WatchdogFinding WITH CHECK ADD CONSTRAINT CK_WatchdogFinding_Signal CHECK (Signal IN
+        ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE',
+         'DISPATCHER_SILENT', 'DISPATCH_FAILED'));
 END
 GO
 
@@ -209,6 +234,8 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_RecordWatchdogPass -- called once per pass by SqlWatchdogFindingSink.
+-- The body is kept IDENTICAL to sql/Core/008's (WatchdogProcScriptsInSyncTests);
+-- change both or neither. The closing rules are documented in 008's header.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_RecordWatchdogPass
     @StartedAtUtc    DATETIME2(3),
@@ -315,12 +342,13 @@ BEGIN
     --      @Checked, so step 4 "never close a degraded signal" holds by
     --      construction). Hints are honoured only where they make sense for
     --      the signal; anything else falls back to the conservative reason.
+    --      A DATA_VOLUME finding hinted 'KeepOpen' is not closed at all (008).
     UPDATE w
        SET ResolvedAtUtc    = @Now,
            ResolvedPassId   = @PassId,
            ResolutionReason =
                CASE
-                   WHEN w.Signal = 'FAILED' THEN
+                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED') THEN
                        CASE WHEN h.ResolutionReason IN ('SelfHealed', 'AgedOutUnresolved')
                             THEN h.ResolutionReason ELSE 'AgedOutUnresolved' END
                    WHEN w.Signal = 'STUCK' THEN
@@ -330,13 +358,19 @@ BEGIN
                    WHEN w.Signal IN ('OVERDUE', 'MISCONFIGURED') THEN
                        CASE WHEN h.ResolutionReason IN ('LoaderDisabled', 'ConfigRemoved')
                             THEN h.ResolutionReason ELSE 'NotDetected' END
-                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_* (reserved)
+                   WHEN w.Signal = 'DATA_VOLUME' THEN
+                       CASE WHEN h.ResolutionReason IN ('AgedOutUnresolved', 'LoaderDisabled', 'ConfigRemoved')
+                            THEN h.ResolutionReason ELSE 'NotDetected' END
+                   ELSE 'NotDetected'      -- DEGRADED (check ran this pass), DATA_STALE (reserved)
                END
       FROM core.WatchdogFinding AS w WITH (UPDLOCK, HOLDLOCK)
       JOIN @Checked AS c ON c.Signal = w.Signal
       LEFT JOIN @ResolvedHints AS h ON h.FindingKey = w.FindingKey
      WHERE w.ResolvedAtUtc IS NULL
-       AND NOT EXISTS (SELECT 1 FROM @Findings AS f WHERE f.FindingKey = w.FindingKey);
+       AND NOT EXISTS (SELECT 1 FROM @Findings AS f WHERE f.FindingKey = w.FindingKey)
+       -- ISNULL: h is a LEFT JOIN, and a NULL comparison inside NOT (...) would
+       -- make the predicate UNKNOWN and silently skip every un-hinted DATA_VOLUME row.
+       AND NOT (w.Signal = 'DATA_VOLUME' AND ISNULL(h.ResolutionReason, '') = 'KeepOpen');
 
     -- 6. Close the pass row.
     UPDATE core.WatchdogPass

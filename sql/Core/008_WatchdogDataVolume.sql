@@ -27,9 +27,8 @@
 -- No table, TVP type, constraint, index or view changes: 'DATA_VOLUME' is
 -- already allowed by CK_WatchdogFinding_Signal (007).
 --
--- ⚠ ORDER: 007 must already be deployed. Re-running 007 AFTER this script
---   reverts the proc to its 007 body (DATA_VOLUME would then close NotDetected
---   regardless of hints and KeepOpen would be ignored) -- re-run 008 after it.
+-- ⚠ ORDER: 007 must already be deployed. 007 carries this same proc body
+--   (WatchdogProcScriptsInSyncTests), so re-running it no longer reverts the proc.
 -- ⚠ Collation and ANSI settings: see 007's header. The proc uses table
 --   variables, not #temp tables, and ANSI_NULLS / QUOTED_IDENTIFIER are set ON
 --   before it because the table carries filtered indexes.
@@ -76,6 +75,11 @@ GO
 --   not judgeable this pass, and silence is not health. It ages out later.
 --   'KeepOpen' is ignored for every other signal.
 -- * DATA_STALE is reserved: closes NotDetected.
+-- * DISPATCH_FAILED (2026-11-27) closes like FAILED: SelfHealed when the caller
+--   hints a later Started request for the loader, otherwise AgedOutUnresolved.
+--   DISPATCHER_SILENT closes NotDetected (the ELSE branch).
+-- * 007 carries this SAME proc body (WatchdogProcScriptsInSyncTests), so running
+--   007 after 008 no longer reverts it.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_RecordWatchdogPass
     @StartedAtUtc    DATETIME2(3),
@@ -188,7 +192,7 @@ BEGIN
            ResolvedPassId   = @PassId,
            ResolutionReason =
                CASE
-                   WHEN w.Signal = 'FAILED' THEN
+                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED') THEN
                        CASE WHEN h.ResolutionReason IN ('SelfHealed', 'AgedOutUnresolved')
                             THEN h.ResolutionReason ELSE 'AgedOutUnresolved' END
                    WHEN w.Signal = 'STUCK' THEN
