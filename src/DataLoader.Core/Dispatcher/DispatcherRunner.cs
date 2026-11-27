@@ -106,10 +106,10 @@ public sealed class DispatcherRunner
 
     private async Task<int> RunPassAsync(IDispatcherSession session, CancellationToken cancellationToken)
     {
-        var appVersion = WatchdogFindingMapper.AppVersionFromBaseDirectory(AppContext.BaseDirectory);
         long passId;
         try
         {
+            var appVersion = WatchdogFindingMapper.AppVersionFromBaseDirectory(AppContext.BaseDirectory);
             passId = await session.BeginPassAsync(Environment.MachineName, appVersion, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
