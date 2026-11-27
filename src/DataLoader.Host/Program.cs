@@ -13,6 +13,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
+// The host runs only on Windows (Task Scheduler launchers, the dispatcher's CreateProcess/COM calls).
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]
+
 namespace DataLoader.Host;
 
 /// <summary>
