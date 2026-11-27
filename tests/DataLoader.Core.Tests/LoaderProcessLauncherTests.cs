@@ -1,0 +1,96 @@
+using DataLoader.Core.Dispatcher;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace DataLoader.Core.Tests;
+
+public sealed class LoaderProcessLauncherTests
+{
+    [Fact]
+    public void CommandLine_RunsTheLauncherThroughCmd()
+    {
+        var line = LoaderProcessLauncher.BuildCommandLine(@"C:\Windows\System32\cmd.exe", @"C:\ETL_Tools\DataLoaderPlatform\OilX.cmd");
+        Assert.Equal(@"""C:\Windows\System32\cmd.exe"" /c """"C:\ETL_Tools\DataLoaderPlatform\OilX.cmd""""", line);
+    }
+
+    [Theory]
+    [InlineData("OilX")]
+    [InlineData("Energy_Aspects2")]
+    public void SafeNames_AreAccepted(string name) => Assert.True(LoaderProcessLauncher.IsSafeLoaderName(name));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Oil X")]
+    [InlineData(@"..\x")]
+    [InlineData("a&b")]
+    [InlineData("a\"b")]
+    public void UnsafeNames_AreRefused(string name) => Assert.False(LoaderProcessLauncher.IsSafeLoaderName(name));
+
+    [Fact]
+    public void Environment_AddsScheduledAtInCentral_OrRemovesIt()
+    {
+        var parent = new Dictionary<string, string> { ["PATH"] = "x", [LoaderProcessLauncher.ScheduledAtVariable] = "stale" };
+        var at = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+
+        var with = LoaderProcessLauncher.BuildEnvironment(parent, at);
+        Assert.Equal("2026-11-27T06:00:00-06:00", with[LoaderProcessLauncher.ScheduledAtVariable]);
+        Assert.Equal("x", with["PATH"]);
+
+        var without = LoaderProcessLauncher.BuildEnvironment(parent, null);
+        Assert.False(without.ContainsKey(LoaderProcessLauncher.ScheduledAtVariable));
+    }
+
+    [Fact]
+    public void EnvironmentBlock_IsSortedAndDoubleNullTerminated()
+    {
+        var block = LoaderProcessLauncher.BuildEnvironmentBlock(new Dictionary<string, string> { ["b"] = "2", ["A"] = "1" });
+        Assert.Equal("A=1\0b=2\0\0", block);
+    }
+
+    [Theory]
+    [InlineData(@"D:\cfg", @"E:\env", @"C:\P\Releases\2026_11_27\", @"D:\cfg")]
+    [InlineData(null, @"E:\env", @"C:\P\Releases\2026_11_27\", @"E:\env")]
+    [InlineData(null, null, @"C:\P\Releases\2026_11_27\", @"C:\P")]
+    public void PlatformRoot_Resolution(string? configured, string? env, string baseDir, string expected) =>
+        Assert.Equal(expected, LoaderProcessLauncher.ResolvePlatformRoot(configured, env, baseDir));
+
+    [Fact]
+    public void PlatformRoot_Unresolvable_Throws() =>
+        Assert.Throws<InvalidOperationException>(() => LoaderProcessLauncher.ResolvePlatformRoot(null, null, @"C:\dev\bin\Release\net8.0\"));
+
+    [Fact]
+    public async Task Launch_StartsTheCmd_WithScheduledAt_AndReportsPidAndStartTime()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dlp-launch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var outFile = Path.Combine(root, "out.txt");
+            await File.WriteAllTextAsync(Path.Combine(root, "ZzTest.cmd"),
+                "@echo off\r\n> \"%~dp0out.tmp\" echo %DLP_SCHEDULED_AT%\r\nmove /y \"%~dp0out.tmp\" \"%~dp0out.txt\" >nul\r\n");
+            var launcher = new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = root }));
+            var at = new DateTimeOffset(2026, 11, 27, 6, 0, 0, TimeSpan.FromHours(-6));
+
+            var launched = launcher.Launch("ZzTest", at);
+
+            Assert.True(launched.ProcessId > 0);
+            Assert.InRange(launched.StartedAt, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+            for (var i = 0; i < 100 && !File.Exists(outFile); i++) await Task.Delay(100);
+            Assert.Equal("2026-11-27T06:00:00-06:00", (await File.ReadAllTextAsync(outFile)).Trim());
+        }
+        finally
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                try { Directory.Delete(root, true); break; } catch (IOException) { await Task.Delay(100); }
+            }
+        }
+    }
+
+    [Fact]
+    public void Launch_MissingCmd_Throws()
+    {
+        var launcher = new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = Path.GetTempPath() }));
+        Assert.Throws<FileNotFoundException>(() => launcher.Launch("ZzDoesNotExist" + Guid.NewGuid().ToString("N"), null));
+    }
+}
