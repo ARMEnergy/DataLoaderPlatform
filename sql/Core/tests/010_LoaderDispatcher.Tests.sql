@@ -12,6 +12,11 @@
 --
 -- Output: 'PASS <n>' per scenario, then 'ALL DISPATCHER SQL TESTS PASSED'.
 -- A failure THROWs 51900+<n> naming the scenario.
+--
+-- Single session only: the duplicate-key retry paths of usp_DispatcherRecordSlot and
+-- usp_RequestLoaderRun need two sessions racing and are not reachable from here.
+-- Likewise usp_IsLoaderRunning's "held by ANOTHER session -> 1" case needs two
+-- sessions; it is covered by Plan 2's manual check (test 17 covers the rest).
 -- =============================================================================
 
 USE DataLoaderPlatform;
@@ -21,13 +26,25 @@ SET NOCOUNT ON;
 SET XACT_ABORT OFF;
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET NUMERIC_ROUNDABORT OFF;
 
 BEGIN TRY
     BEGIN TRANSACTION;
 
     DECLARE @A INT, @B INT, @C INT, @D INT, @Err INT, @N INT, @Id BIGINT, @Out VARCHAR(20),
             @Old DATETIMEOFFSET(0) = '2000-01-01T00:00:00-06:00',
-            @T   DATETIMEOFFSET(0) = '2026-11-02T06:00:00-06:00';
+            @T   DATETIMEOFFSET(0) = '2026-11-02T06:00:00-06:00',
+            @Old3 DATETIMEOFFSET(3) = '2000-01-01T00:00:00.000-06:00',
+            @Before DATETIMEOFFSET(0), @Updated INT, @Rc INT, @Running BIT, @Running2 BIT;
+    DECLARE @Launched TABLE (RequestId BIGINT, LoaderName NVARCHAR(200), ProcessId INT,
+                             ProcessStartedAt DATETIMEOFFSET(7), StartedAt DATETIMEOFFSET(0));
+    DECLARE @Q TABLE (RequestId BIGINT, LoaderId INT, LoaderName NVARCHAR(200), RunRequestTypeId TINYINT,
+                      DueAt DATETIMEOFFSET(0), RequestedAt DATETIMEOFFSET(0), ScheduleSourceId TINYINT,
+                      TaskName NVARCHAR(260), IsEnabled BIT);
 
     INSERT core.LoaderInfo (Name) VALUES ('zzDispA'); SET @A = SCOPE_IDENTITY();   -- source 1, enabled
     INSERT core.LoaderInfo (Name) VALUES ('zzDispB'); SET @B = SCOPE_IDENTITY();   -- source 2, enabled
@@ -50,6 +67,13 @@ BEGIN TRY
     BEGIN TRY EXEC core.usp_RequestLoaderRun @LoaderName = N'zzDispA'; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     SELECT @N = COUNT(*) FROM core.LoaderRunRequest WHERE LoaderId = @A AND RunRequestStatusId = 1;
     IF @Err <> 51005 OR @N <> 1 THROW 51902, '2: expected 51005 and one Queued row', 1;
+    -- 2b. usp_DispatcherGetQueued lists the Queued request (NULL / 0 @MaxRows fall back to 10).
+    INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = 1000;
+    IF NOT EXISTS (SELECT 1 FROM @Q WHERE LoaderId = @A AND RunRequestTypeId = 3)
+        THROW 51902, '2b: GetQueued did not list the Queued request', 1;
+    DELETE @Q;
+    INSERT @Q EXEC core.usp_DispatcherGetQueued @MaxRows = NULL;
+    IF (SELECT COUNT(*) FROM @Q) > 10 THROW 51902, '2c: GetQueued @MaxRows NULL not capped at 10', 1;
     PRINT 'PASS 2';
 
     -- 3. Unknown name, wrong case and a trailing space are all unknown (51002).
@@ -87,9 +111,12 @@ BEGIN TRY
 
     -- 6. Trigger: ScheduleSourceChangedAt moves only when the source changes; ModifiedAt always.
     UPDATE core.LoaderSchedule SET ScheduleSourceChangedAt = @Old, ModifiedAt = @Old WHERE LoaderId = @A;
+    SELECT @Before = ModifiedAt FROM core.LoaderSchedule WHERE LoaderId = @A;
+    WAITFOR DELAY '00:00:01.100';
     UPDATE core.LoaderSchedule SET CatchUpMinutes = 60 WHERE LoaderId = @A;
-    IF NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND ScheduleSourceChangedAt = @Old AND ModifiedAt > @Old)
-        THROW 51906, '6a: non-source update moved ScheduleSourceChangedAt or left ModifiedAt', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND ScheduleSourceChangedAt = @Old3
+                     AND ModifiedAt > @Before AND ModifiedBy = SUSER_SNAME())
+        THROW 51906, '6a: non-source update moved ScheduleSourceChangedAt, or ModifiedAt/ModifiedBy not refreshed', 1;
     UPDATE core.LoaderSchedule SET ScheduleSourceId = 2 WHERE LoaderId = @A;
     IF NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND ScheduleSourceChangedAt > @Old)
         THROW 51906, '6b: source change did not set ScheduleSourceChangedAt', 1;
@@ -105,10 +132,22 @@ BEGIN TRY
     IF @Err <> 547 THROW 51907, '7c: bare \DLP\ accepted', 1;
     SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = NULL WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     IF @Err <> 547 THROW 51907, '7d: NULL TaskName on source 1 accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\abc ' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7e: TaskName with a trailing space accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\Caf' + NCHAR(233) WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7f: TaskName with a non-ASCII letter accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\a\b' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7g: TaskName with a second backslash accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET CatchUpMinutes = 1441 WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 547 THROW 51907, '7h: CatchUpMinutes 1441 accepted', 1;
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET TaskName = N'\DLP\IHS PointLogic' WHERE LoaderId = @A; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 0 OR NOT EXISTS (SELECT 1 FROM core.LoaderSchedule WHERE LoaderId = @A AND TaskName = N'\DLP\IHS PointLogic')
+        THROW 51907, '7i: TaskName with an inner space refused', 1;
     PRINT 'PASS 7';
 
     -- 8. RecordSlot: Queued; same slot again and an earlier slot -> AlreadyHandled.
-    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = @T, @RunRequestTypeId = 1, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
+    EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = @T, @RunRequestTypeId = 1,
+         @Detail = N'2 earlier slots folded into this one', @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
     IF @Out <> 'Queued' OR @Id IS NULL THROW 51908, '8a: on-time slot not Queued', 1;
     EXEC core.usp_DispatcherRecordSlot @LoaderId = @B, @DueAt = @T, @RunRequestTypeId = 1, @RequestId = @Id OUTPUT, @Outcome = @Out OUTPUT;
     IF @Out <> 'AlreadyHandled' THROW 51908, '8b: repeated slot not AlreadyHandled', 1;
@@ -129,8 +168,9 @@ BEGIN TRY
     EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 2, @Detail = N'pid 4242',
          @ProcessId = 4242, @ProcessStartedAt = '2026-11-02T06:00:05.123-06:00';
     IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND RunRequestStatusId = 2
-                     AND ProcessId = 4242 AND StartedAt IS NOT NULL)
-        THROW 51910, '10a: request not Started', 1;
+                     AND ProcessId = 4242 AND StartedAt IS NOT NULL
+                     AND Detail = N'2 earlier slots folded into this one | pid 4242')
+        THROW 51910, '10a: request not Started, or Detail not appended', 1;
     SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = @Id, @RunRequestStatusId = 4; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
     IF @Err <> 51012 THROW 51910, '10b: completing a non-Queued request not refused with 51012', 1;
     PRINT 'PASS 10';
@@ -138,10 +178,21 @@ BEGIN TRY
     -- 11. Launched list, then MarkKilled removes it from the list.
     IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND KilledAt IS NULL)
         THROW 51911, '11a: setup', 1;
-    EXEC core.usp_DispatcherMarkKilled @RequestId = @Id, @Detail = N'killed after 75 min';
+    INSERT @Launched EXEC core.usp_DispatcherGetLaunched;
+    IF NOT EXISTS (SELECT 1 FROM @Launched WHERE RequestId = @Id AND ProcessId = 4242
+                     AND ProcessStartedAt = '2026-11-02T06:00:05.123-06:00')
+        THROW 51911, '11c: GetLaunched did not list the started process', 1;
+    EXEC core.usp_DispatcherMarkKilled @RequestId = @Id, @Detail = N'killed after 75 min', @Updated = @Updated OUTPUT;
+    IF @Updated <> 1 THROW 51911, '11d: MarkKilled did not report one updated row', 1;
     IF NOT EXISTS (SELECT 1 FROM core.LoaderRunRequest WHERE RequestId = @Id AND KilledAt IS NOT NULL
-                     AND Detail = N'pid 4242 | killed after 75 min')
+                     AND Detail = N'2 earlier slots folded into this one | pid 4242 | killed after 75 min')
         THROW 51911, '11b: MarkKilled did not record the kill', 1;
+    DELETE @Launched;
+    INSERT @Launched EXEC core.usp_DispatcherGetLaunched;
+    IF EXISTS (SELECT 1 FROM @Launched WHERE RequestId = @Id)
+        THROW 51911, '11e: GetLaunched still lists a killed process', 1;
+    EXEC core.usp_DispatcherMarkKilled @RequestId = @Id, @Detail = N'again', @Updated = @Updated OUTPUT;
+    IF @Updated <> 0 THROW 51911, '11f: second MarkKilled reported an update', 1;
     PRINT 'PASS 11';
 
     -- 12. DST fall-back: the two 01:30s are distinct slots.
@@ -167,6 +218,37 @@ BEGIN TRY
                      AND RequestsCreated = 3 AND Started = 2 AND Skipped = 1 AND Killed = 1)
         THROW 51914, '14: pass not completed with its totals', 1;
     PRINT 'PASS 14';
+
+    -- 15. RecordSlot refuses a request type other than 1 or 2 (51010).
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherRecordSlot @LoaderId = @C, @DueAt = @T, @RunRequestTypeId = 3, @Outcome = @Out OUTPUT; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51010 THROW 51915, '15: RecordSlot with type 3 not refused with 51010', 1;
+    PRINT 'PASS 15';
+
+    -- 16. CompleteRequest refuses a status other than 2, 3 or 4 (51011).
+    SET @Err = 0; BEGIN TRY EXEC core.usp_DispatcherCompleteRequest @RequestId = 0, @RunRequestStatusId = 1; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51011 THROW 51916, '16: CompleteRequest with status 1 not refused with 51011', 1;
+    PRINT 'PASS 16';
+
+    -- 17. usp_IsLoaderRunning. APPLOCK_TEST returns 1 ("can be granted") for the session
+    -- that already holds the lock, so the proc reports 0 here even while zzDispA's lock is
+    -- held: this single session cannot show "held by another session -> 1" (Plan 2's
+    -- manual check does). It proves the proc runs, never acquires, and reports 0 for a
+    -- free name. Results are captured before the release so a failure cannot leave the
+    -- session lock behind.
+    EXEC @Rc = sys.sp_getapplock @Resource = N'DataLoader:zzDispA', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0;
+    EXEC core.usp_IsLoaderRunning @LoaderName = 'zzDispA', @IsRunning = @Running OUTPUT;
+    EXEC sys.sp_releaseapplock @Resource = N'DataLoader:zzDispA', @LockOwner = 'Session';
+    EXEC core.usp_IsLoaderRunning @LoaderName = 'zzDispNobodyHoldsThis', @IsRunning = @Running2 OUTPUT;
+    IF @Rc NOT IN (0, 1) THROW 51917, '17a: could not take the app lock for the test', 1;
+    IF @Running <> 0 THROW 51917, '17b: same-session lock reported as running by another session', 1;
+    IF @Running2 <> 0 THROW 51917, '17c: a free loader name reported as running', 1;
+    PRINT 'PASS 17';
+
+    -- 18. Trigger: LoaderId cannot be changed (51013). Last, because an error raised inside
+    -- a trigger may doom the transaction on some builds.
+    SET @Err = 0; BEGIN TRY UPDATE core.LoaderSchedule SET LoaderId = @C WHERE LoaderId = @D; END TRY BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH
+    IF @Err <> 51013 THROW 51918, '18: UPDATE of LoaderId not refused with 51013', 1;
+    PRINT 'PASS 18';
 
     ROLLBACK TRANSACTION;
     PRINT 'ALL DISPATCHER SQL TESTS PASSED';

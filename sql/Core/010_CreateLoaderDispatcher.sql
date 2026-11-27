@@ -21,6 +21,14 @@
 -- db_datareader.
 --
 -- Requires 009 (core.LoaderInfo). Additive, creation-guarded, re-runnable.
+--
+-- SET options: core.LoaderRunRequest carries filtered indexes, so creating or
+-- modifying it needs ANSI_NULLS, QUOTED_IDENTIFIER, ANSI_PADDING, ANSI_WARNINGS,
+-- ARITHABORT and CONCAT_NULL_YIELDS_NULL ON and NUMERIC_ROUNDABORT OFF. An ad-hoc
+-- INSERT/UPDATE on core.LoaderRunRequest from sqlcmd without -I, or from anything
+-- not running with these options, fails with error 1934: go through the procs.
+-- Tables are creation-guarded, so a column or constraint added after the first
+-- deploy needs its own guarded ALTER block here.
 -- =============================================================================
 
 USE DataLoaderPlatform;
@@ -29,6 +37,16 @@ GO
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
+GO
+SET ANSI_PADDING ON;
+GO
+SET ANSI_WARNINGS ON;
+GO
+SET ARITHABORT ON;
+GO
+SET CONCAT_NULL_YIELDS_NULL ON;
+GO
+SET NUMERIC_ROUNDABORT OFF;
 GO
 
 -- ----------------------------------------------------------------------------
@@ -107,8 +125,10 @@ IF OBJECT_ID('core.LoaderSchedule', 'U') IS NULL
             CONSTRAINT DF_LoaderSchedule_ScheduleSourceId DEFAULT (1)
             CONSTRAINT FK_LoaderSchedule_ScheduleSource REFERENCES core.ScheduleSource (ScheduleSourceId),
         -- Set by trg_LoaderSchedule_Audit whenever ScheduleSourceId changes. The
-        -- dispatcher never catches up a slot at or before it.
-        ScheduleSourceChangedAt DATETIMEOFFSET(0) NOT NULL
+        -- dispatcher never catches up a slot at or before it. Millisecond precision
+        -- on purpose: rounding to whole seconds could push the flip time past a slot
+        -- that is due in the same second.
+        ScheduleSourceChangedAt DATETIMEOFFSET(3) NOT NULL
             CONSTRAINT DF_LoaderSchedule_ScheduleSourceChangedAt DEFAULT (SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time'),
         TaskName                NVARCHAR(260)     NULL,
         CatchUpMinutes          INT               NOT NULL CONSTRAINT DF_LoaderSchedule_CatchUpMinutes DEFAULT (120),
@@ -135,12 +155,17 @@ AFTER UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
+    -- The UPDATE below re-fires this trigger when RECURSIVE_TRIGGERS is ON; the
+    -- nest-level check stops that loop whatever the database option says.
+    IF TRIGGER_NESTLEVEL(@@PROCID, 'AFTER', 'DML') > 1 RETURN;
+    -- LoaderId is the join key below (and the primary key): changing it would
+    -- make the audit join match nothing, silently.
+    IF UPDATE(LoaderId)
+        THROW 51013, N'core.LoaderSchedule.LoaderId cannot be changed; delete and re-insert the row.', 1;
     IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;
 
-    DECLARE @Now DATETIMEOFFSET(0) = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time';
+    DECLARE @Now DATETIMEOFFSET(3) = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time';
 
-    -- Direct recursion is off by default (RECURSIVE_TRIGGERS OFF), so this
-    -- UPDATE does not re-fire the trigger.
     UPDATE s
        SET ModifiedBy = SUSER_SNAME(),
            ModifiedAt = @Now,
@@ -190,7 +215,9 @@ IF OBJECT_ID('core.LoaderRunRequest', 'U') IS NULL
         StartedAt          DATETIMEOFFSET(0) NULL,   -- when it was started, skipped or failed
         Detail             NVARCHAR(2000)    NULL,
         ProcessId          INT               NULL,   -- the launcher process (source 2 only)
-        ProcessStartedAt   DATETIMEOFFSET(3) NULL,   -- its creation time: tells a reused process id apart
+        -- Process.StartTime at full precision, converted to Central; the dispatcher
+        -- compares it EXACTLY to detect process-id reuse.
+        ProcessStartedAt   DATETIMEOFFSET(7) NULL,
         KilledAt           DATETIMEOFFSET(0) NULL,   -- set when the dispatcher killed it at its run deadline
         CONSTRAINT CK_LoaderRunRequest_DueAt CHECK (
                (RunRequestTypeId = 3 AND DueAt IS NULL)
@@ -215,6 +242,12 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('core.LoaderRunRequest') AND name = 'IX_LoaderRunRequest_History')
     CREATE INDEX IX_LoaderRunRequest_History
         ON core.LoaderRunRequest (LoaderId, RequestedAt DESC);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('core.LoaderRunRequest') AND name = 'IX_LoaderRunRequest_Launched')
+    -- Serves usp_DispatcherGetLaunched: started, not killed, with a process id.
+    CREATE INDEX IX_LoaderRunRequest_Launched
+        ON core.LoaderRunRequest (StartedAt) INCLUDE (ProcessId, ProcessStartedAt, LoaderId)
+        WHERE RunRequestStatusId = 2 AND KilledAt IS NULL AND ProcessId IS NOT NULL;
 GO
 
 -- ----------------------------------------------------------------------------
@@ -247,7 +280,7 @@ GO
 --   51002 unknown loader (name compared exactly: binary, same length)
 --   51003 the loader has no core.LoaderSchedule row
 --   51004 the loader's schedule is disabled
---   51005 the loader already has a Queued request
+--   51005 the loader already has a Queued request (or kept colliding with one)
 -- Does NOT check whether the loader is running (the dispatcher does).
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_RequestLoaderRun
@@ -260,7 +293,7 @@ BEGIN
     SET NOCOUNT ON;
 
     DECLARE @Msg NVARCHAR(2048), @Id INT, @Name VARCHAR(150), @HasSchedule BIT = 0,
-            @IsEnabled BIT, @NewId BIGINT, @Existing BIGINT;
+            @IsEnabled BIT, @NewId BIGINT, @Existing BIGINT, @Attempt INT = 0;
 
     IF (@LoaderName IS NULL AND @LoaderId IS NULL) OR (@LoaderName IS NOT NULL AND @LoaderId IS NOT NULL)
         THROW 51001, N'core.usp_RequestLoaderRun: pass exactly one of @LoaderName or @LoaderId.', 1;
@@ -301,24 +334,42 @@ BEGIN
 
     SET @ProposalId = COALESCE(@ProposalId, TRY_CAST(SESSION_CONTEXT(N'DbaAgent.ProposalId') AS BIGINT));
 
-    BEGIN TRY
-        INSERT core.LoaderRunRequest (LoaderId, RunRequestTypeId, RunRequestStatusId, Reason, RequestedBy, ProposalId)
-        VALUES (@Id, 3, 1, @Reason, SUSER_SNAME(), @ProposalId);
-        SET @NewId = SCOPE_IDENTITY();
-    END TRY
-    BEGIN CATCH
-        IF ERROR_NUMBER() IN (2601, 2627)
-        BEGIN
+    -- Two attempts: if the queued request that blocked the insert was completed
+    -- between the insert and the read, the second attempt can succeed.
+    WHILE @NewId IS NULL AND @Attempt < 2
+    BEGIN
+        SET @Attempt += 1;
+        BEGIN TRY
+            INSERT core.LoaderRunRequest (LoaderId, RunRequestTypeId, RunRequestStatusId, Reason, RequestedBy, ProposalId)
+            VALUES (@Id, 3, 1, @Reason, SUSER_SNAME(), @ProposalId);
+            SET @NewId = SCOPE_IDENTITY();
+        END TRY
+        BEGIN CATCH
+            IF XACT_STATE() = -1 THROW;
+            IF ERROR_NUMBER() NOT IN (2601, 2627) THROW;
+
+            SET @Existing = NULL;
             SELECT @Existing = r.RequestId
               FROM core.LoaderRunRequest AS r
              WHERE r.LoaderId = @Id AND r.RunRequestStatusId = 1;
-            SET @Msg = CONCAT(N'core.usp_RequestLoaderRun: loader ''', @Name,
-                              N''' already has a queued request (RequestId ', @Existing,
-                              N'). The dispatcher starts it within 5 minutes.');
-            THROW 51005, @Msg, 1;
-        END;
-        THROW;
-    END CATCH
+
+            IF @Existing IS NOT NULL
+            BEGIN
+                SET @Msg = CONCAT(N'core.usp_RequestLoaderRun: loader ''', @Name,
+                                  N''' already has a queued request (RequestId ', @Existing,
+                                  N'). The dispatcher starts it within 5 minutes.');
+                THROW 51005, @Msg, 1;
+            END
+            -- @Existing IS NULL: it was completed in between -> loop and try again.
+        END CATCH
+    END;
+
+    IF @NewId IS NULL
+    BEGIN
+        SET @Msg = CONCAT(N'core.usp_RequestLoaderRun: loader ''', @Name,
+                          N''' kept colliding with a queued request; try again.');
+        THROW 51005, @Msg, 1;
+    END
 
     SELECT r.RequestId, li.Name AS LoaderName, t.Code AS RequestType, st.Code AS Status,
            r.Reason, r.RequestedBy, r.RequestedAt, r.ProposalId
@@ -377,7 +428,11 @@ GO
 
 -- ----------------------------------------------------------------------------
 -- core.usp_DispatcherRecordSlot -- record one cron slot for one loader.
--- @Outcome: 'Queued' | 'Skipped' | 'AlreadyHandled'.
+-- @Outcome: 'Queued' | 'Skipped' | 'AlreadyHandled' | 'Retry'.
+--   'Retry' = two duplicate-key collisions in a row: nothing was written, the
+--   caller counts it as an error and the next pass recomputes the slot.
+-- Callers must NOT wrap this in a transaction: XACT_ABORT ON or SNAPSHOT
+-- isolation break the duplicate-key retry.
 --   * a slot at or before the latest one already recorded -> AlreadyHandled
 --     (also on a duplicate-key race: the unique slot index is the backstop)
 --   * @Skip = 1 (missed outside the grace window) -> Skipped with @Detail
@@ -444,11 +499,12 @@ BEGIN
             -- Duplicate slot: someone recorded it first -> loop and report AlreadyHandled.
             -- A Queued request appeared between the read and the insert -> loop and
             -- record the slot as covered. Anything else is a real error.
+            IF XACT_STATE() = -1 THROW;
             IF ERROR_NUMBER() NOT IN (2601, 2627) THROW;
         END CATCH
     END;
 
-    SET @Outcome = 'AlreadyHandled';
+    SET @Outcome = 'Retry';
 END
 GO
 
@@ -456,10 +512,11 @@ GO
 -- core.usp_DispatcherGetQueued -- oldest first, at most @MaxRows.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherGetQueued
-    @MaxRows INT
+    @MaxRows INT = 10
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF @MaxRows IS NULL OR @MaxRows < 1 SET @MaxRows = 10;
     SELECT TOP (@MaxRows)
            r.RequestId, r.LoaderId, li.Name AS LoaderName, r.RunRequestTypeId, r.DueAt, r.RequestedAt,
            s.ScheduleSourceId, s.TaskName, s.IsEnabled
@@ -479,9 +536,9 @@ GO
 CREATE OR ALTER PROCEDURE core.usp_DispatcherCompleteRequest
     @RequestId          BIGINT,
     @RunRequestStatusId TINYINT,
-    @Detail             NVARCHAR(2000)    = NULL,
+    @Detail             NVARCHAR(1000)    = NULL,
     @ProcessId          INT               = NULL,
-    @ProcessStartedAt   DATETIMEOFFSET(3) = NULL
+    @ProcessStartedAt   DATETIMEOFFSET(7) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -493,8 +550,11 @@ BEGIN
     UPDATE core.LoaderRunRequest
        SET RunRequestStatusId = @RunRequestStatusId,
            StartedAt          = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
-           Detail             = LEFT(@Detail, 2000),
-           ProcessId          = @ProcessId,
+           -- APPEND to what RecordSlot wrote; trim the OLD text so the newest survives.
+           Detail             = CASE WHEN @Detail IS NULL THEN Detail
+                                     WHEN Detail IS NULL THEN LEFT(@Detail, 2000)
+                                     ELSE CONCAT(LEFT(Detail, 2000 - 3 - LEN(@Detail)), N' | ', @Detail) END,
+           ProcessId         = @ProcessId,
            ProcessStartedAt   = @ProcessStartedAt
      WHERE RequestId = @RequestId
        AND RunRequestStatusId = 1;
@@ -531,15 +591,19 @@ GO
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_DispatcherMarkKilled
     @RequestId BIGINT,
-    @Detail    NVARCHAR(1000)
+    @Detail    NVARCHAR(1000),
+    @Updated   INT = NULL OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
     UPDATE core.LoaderRunRequest
        SET KilledAt = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
-           Detail   = LEFT(CONCAT(Detail, CASE WHEN Detail IS NULL THEN N'' ELSE N' | ' END, @Detail), 2000)
+           Detail   = CASE WHEN @Detail IS NULL THEN Detail
+                           WHEN Detail IS NULL THEN LEFT(@Detail, 2000)
+                           ELSE CONCAT(LEFT(Detail, 2000 - 3 - LEN(@Detail)), N' | ', @Detail) END
      WHERE RequestId = @RequestId
        AND KilledAt IS NULL;
+    SET @Updated = @@ROWCOUNT;
 END
 GO
 
@@ -558,6 +622,7 @@ CREATE OR ALTER PROCEDURE core.usp_DispatcherCompletePass
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF @RetentionDays IS NULL OR @RetentionDays < 1 SET @RetentionDays = 1;
 
     UPDATE core.DispatcherPass
        SET CompletedAt     = SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time',
@@ -572,5 +637,22 @@ BEGIN
     DELETE TOP (1000) FROM core.DispatcherPass
      WHERE StartedAt < DATEADD(DAY, -@RetentionDays, SYSDATETIMEOFFSET())
        AND PassId <> @PassId;
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- core.usp_IsLoaderRunning -- is a loader's DataLoader:<name> app lock held?
+-- NEVER acquires. The resource name and the 'public' principal must match
+-- core.usp_TryAcquireLoaderLock (sql/Core/003). APPLOCK_TEST returns 0 when the
+-- lock cannot be granted to this session, i.e. another session holds it.
+-- ----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE core.usp_IsLoaderRunning
+    @LoaderName VARCHAR(150),
+    @IsRunning  BIT OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @IsRunning = CASE WHEN APPLOCK_TEST('public', N'DataLoader:' + @LoaderName, 'Exclusive', 'Session') = 0
+                          THEN 1 ELSE 0 END;
 END
 GO
