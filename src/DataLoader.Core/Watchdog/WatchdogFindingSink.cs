@@ -60,12 +60,15 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
         _logger = logger;
     }
 
-    /// <summary>Half the pass budget, so a slow resolution leaves time to record the pass.</summary>
+    private const string ExhaustedReason = "timed out: the shared resolution budget was used up";
+
+    /// <summary>Half the pass budget, shared by every resolution in the pass, so slow reads leave time to record the pass.</summary>
     private TimeSpan ResolutionBudget =>
         TimeSpan.FromSeconds(Math.Max(1, _settings.PersistTimeoutSeconds / 2.0));
 
     public async Task<WatchdogPersistResult> RecordPassAsync(WatchdogPassRecord pass, CancellationToken cancellationToken)
     {
+        long? deadlineTimestamp = null; // shared resolution deadline (Stopwatch ticks), set by the first resolution
         var findings = pass.Findings.ToList();
         var signalsChecked = pass.SignalsChecked.ToList();
         var signalsDegraded = pass.SignalsDegraded.ToList();
@@ -92,41 +95,62 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                 var (requestIds, passIds) = WatchdogFindingMapper.DispatchFailedToResolve(open, findings);
                 if (requestIds.Count + passIds.Count > 0)
                 {
-                    // Own sub-budget, as for FAILED: a slow read must degrade DISPATCH_FAILED, not lose the pass.
-                    using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    resolveCts.CancelAfter(ResolutionBudget);
-                    try
+                    // Shares ONE deadline with the FAILED resolution: a slow read must degrade DISPATCH_FAILED, not lose the pass.
+                    var budget = RemainingBudget();
+                    if (budget is null)
                     {
-                        dispatchResolution = await _dispatcherRepository
-                            .ResolveAsync(requestIds, passIds, resolveCts.Token)
-                            .WaitAsync(ResolutionBudget, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        _logger.LogWarning(ex,
-                            "Watchdog could not resolve {Count} open DISPATCH_FAILED finding(s); DISPATCH_FAILED is " +
-                            "treated as degraded for this pass and none will be closed", requestIds.Count + passIds.Count);
-
-                        var reason = ex is TimeoutException or OperationCanceledException
-                            ? $"timed out after {ResolutionBudget.TotalSeconds:F0}s"
-                            : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
-                        findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(
-                            WatchdogDegradedCodes.DispatchResolution, $"dispatch resolution ({reason})", reason)));
+                        AddDegraded(WatchdogDegradedCodes.DispatchResolution, "dispatch resolution", ExhaustedReason);
                         Degrade(WatchdogSignals.DispatchFailed);
+                    }
+                    else
+                    {
+                        using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        resolveCts.CancelAfter(budget.Value);
+                        try
+                        {
+                            dispatchResolution = await _dispatcherRepository
+                                .ResolveAsync(requestIds, passIds, resolveCts.Token)
+                                .WaitAsync(budget.Value, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            _logger.LogWarning(ex,
+                                "Watchdog could not resolve {Count} open DISPATCH_FAILED finding(s); DISPATCH_FAILED is " +
+                                "treated as degraded for this pass and none will be closed", requestIds.Count + passIds.Count);
+
+                            var reason = ex is TimeoutException or OperationCanceledException
+                                ? $"timed out after {budget.Value.TotalSeconds:F0}s"
+                                : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
+                            AddDegraded(WatchdogDegradedCodes.DispatchResolution, "dispatch resolution", reason);
+                            Degrade(WatchdogSignals.DispatchFailed);
+                        }
                     }
                 }
             }
-            else if (signalsDegraded.Contains(WatchdogSignals.DispatchFailed))
+            else
             {
-                // DISPATCH_FAILED could not be checked, so DISPATCH_RESOLUTION had no chance to succeed: keep it open.
-                const string key = WatchdogSignals.Degraded + "|" + WatchdogDegradedCodes.DispatchResolution;
-                if (open.Any(o => string.Equals(o.FindingKey, key, StringComparison.OrdinalIgnoreCase)) &&
-                    !findings.Any(f => string.Equals(f.FindingKey, key, StringComparison.OrdinalIgnoreCase)))
+                // DISPATCH_FAILED was not resolved this pass (degraded, or the dispatcher not checked at all), so
+                // DISPATCH_RESOLUTION had no chance to succeed: keep it open while a DISPATCH_FAILED finding is open
+                // (that guard stops it being carried forever).
+                var dispatchFailedDegraded = signalsDegraded.Contains(WatchdogSignals.DispatchFailed);
+                if (!signalsChecked.Contains(WatchdogSignals.DispatchFailed) &&
+                    (dispatchFailedDegraded || open.Any(o => o.Signal == WatchdogSignals.DispatchFailed)) &&
+                    !pass.DispatcherSwitchedOff)
+                    CarryDegraded(open, findings, WatchdogDegradedCodes.DispatchResolution, "dispatch resolution",
+                        dispatchFailedDegraded
+                            ? "not re-attempted: DISPATCH_FAILED could not be checked this pass"
+                            : "not re-attempted: the dispatcher could not be checked this pass");
+
+                // Neither dispatcher signal checked nor degraded while enabled (no passes yet / tables invisible) and
+                // something dispatcher-related is open: the DEGRADED code must not close "fixed" by not trying.
+                if (!pass.DispatcherSwitchedOff &&
+                    !WatchdogSignals.Dispatcher.Any(s => signalsChecked.Contains(s) || signalsDegraded.Contains(s)) &&
+                    open.Any(o => o.Signal is WatchdogSignals.DispatcherSilent or WatchdogSignals.DispatchFailed))
                 {
-                    const string carried = "not re-attempted: DISPATCH_FAILED could not be checked this pass";
-                    findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(
-                        WatchdogDegradedCodes.DispatchResolution, $"dispatch resolution ({carried})", carried)));
+                    const string carried = "not re-attempted: the dispatcher could not be checked this pass";
+                    CarryDegraded(open, findings, WatchdogDegradedCodes.DispatcherQuery, "dispatcher query", carried);
+                    CarryDegraded(open, findings, WatchdogDegradedCodes.DispatchResolution, "dispatch resolution", carried);
                 }
             }
 
@@ -136,33 +160,39 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                 var runIds = WatchdogFindingMapper.FailedRunIdsToResolve(open, findings);
                 if (runIds.Count > 0)
                 {
-                    // ⚠ Its OWN sub-budget, shorter than the whole pass's: this read has no
-                    // time window and can be slow, and if it ran into the pass budget the
-                    // cancellation would lose the ENTIRE pass (no heartbeat row) instead of
+                    // ⚠ Time-boxed by the SHARED resolution deadline, shorter than the whole pass's:
+                    // this read has no time window and can be slow, and if it ran into the pass budget
+                    // the cancellation would lose the ENTIRE pass (no heartbeat row) instead of
                     // degrading just FAILED.
-                    using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    resolveCts.CancelAfter(ResolutionBudget);
-                    try
+                    var budget = RemainingBudget();
+                    if (budget is null)
                     {
-                        resolution = await _repository
-                            .ResolveFailuresByRunIdAsync(runIds, resolveCts.Token)
-                            .WaitAsync(ResolutionBudget, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        _logger.LogWarning(ex,
-                            "Watchdog could not resolve {Count} open FAILED finding(s); FAILED is treated as " +
-                            "degraded for this pass and nothing FAILED will be closed", runIds.Count);
-
-                        var reason = ex is TimeoutException or OperationCanceledException
-                            ? $"timed out after {ResolutionBudget.TotalSeconds:F0}s"
-                            : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
-                        findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(
-                            WatchdogDegradedCodes.FailureResolution,
-                            $"failure resolution ({reason})",
-                            reason)));
+                        AddDegraded(WatchdogDegradedCodes.FailureResolution, "failure resolution", ExhaustedReason);
                         Degrade(WatchdogSignals.Failed);
+                    }
+                    else
+                    {
+                        using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        resolveCts.CancelAfter(budget.Value);
+                        try
+                        {
+                            resolution = await _repository
+                                .ResolveFailuresByRunIdAsync(runIds, resolveCts.Token)
+                                .WaitAsync(budget.Value, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            _logger.LogWarning(ex,
+                                "Watchdog could not resolve {Count} open FAILED finding(s); FAILED is treated as " +
+                                "degraded for this pass and nothing FAILED will be closed", runIds.Count);
+
+                            var reason = ex is TimeoutException or OperationCanceledException
+                                ? $"timed out after {budget.Value.TotalSeconds:F0}s"
+                                : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
+                            AddDegraded(WatchdogDegradedCodes.FailureResolution, "failure resolution", reason);
+                            Degrade(WatchdogSignals.Failed);
+                        }
                     }
                 }
             }
@@ -235,6 +265,28 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
             !checkedSoFar.Contains(WatchdogSignals.DataVolume) &&
             !signalsDegraded.Contains(WatchdogSignals.DataVolume) &&
             open.Any(o => o.Signal == WatchdogSignals.DataVolume);
+
+        // One deadline for every resolution in the pass, started when the first one asks.
+        TimeSpan? RemainingBudget()
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            deadlineTimestamp ??= now + (long)(ResolutionBudget.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+            var remaining = TimeSpan.FromSeconds((deadlineTimestamp.Value - now) / (double)System.Diagnostics.Stopwatch.Frequency);
+            if (remaining <= TimeSpan.Zero) return null;
+            return remaining < ResolutionBudget ? remaining : ResolutionBudget;
+        }
+
+        void AddDegraded(string code, string label, string reason) =>
+            findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(code, $"{label} ({reason})", reason)));
+
+        static void CarryDegraded(
+            IReadOnlyList<OpenWatchdogFinding> open, List<WatchdogFindingRow> current, string code, string label, string reason)
+        {
+            var key = WatchdogSignals.Degraded + "|" + code;
+            if (open.Any(o => string.Equals(o.FindingKey, key, StringComparison.OrdinalIgnoreCase)) &&
+                !current.Any(f => string.Equals(f.FindingKey, key, StringComparison.OrdinalIgnoreCase)))
+                current.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(code, $"{label} ({reason})", reason)));
+        }
 
         void Degrade(string signal)
         {

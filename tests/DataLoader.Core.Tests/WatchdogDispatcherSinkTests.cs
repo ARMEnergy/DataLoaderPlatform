@@ -30,8 +30,14 @@ public class WatchdogDispatcherSinkTests
         public Task<IReadOnlyList<LoaderLastRun>> GetLastRunsAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<IReadOnlyList<StuckRun>> GetStuckRunsAsync(int h, int d, string? host, CancellationToken ct) => throw new NotSupportedException();
         public Task<RecentFailuresResult> GetRecentFailuresAsync(int h, DateTime n, bool s, CancellationToken ct) => throw new NotSupportedException();
-        public Task<RecentFailuresResult> ResolveFailuresByRunIdAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
-            Task.FromResult(new RecentFailuresResult(Array.Empty<RecentFailure>(), Array.Empty<RecentFailure>()));
+        public TimeSpan ResolveDelay;
+        public int ResolveCalls;
+        public async Task<RecentFailuresResult> ResolveFailuresByRunIdAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct)
+        {
+            ResolveCalls++;
+            if (ResolveDelay > TimeSpan.Zero) await Task.Delay(ResolveDelay, CancellationToken.None);
+            return new RecentFailuresResult(Array.Empty<RecentFailure>(), Array.Empty<RecentFailure>());
+        }
         public Task<IReadOnlyList<DailyVolume>> GetDailyVolumesAsync(DateOnly f, DateOnly t, CancellationToken ct) => throw new NotSupportedException();
         public Task<IReadOnlyList<VolumeLoaderDay>> GetVolumeExcludedDaysAsync(DateOnly f, DateOnly t, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -41,14 +47,16 @@ public class WatchdogDispatcherSinkTests
         public DispatchResolution Resolution = new(new HashSet<long>(), new HashSet<long>());
         public Exception? Throw;
         public (IReadOnlyCollection<long> Requests, IReadOnlyCollection<long> Passes)? Asked;
+        public TimeSpan ResolveDelay;
 
         public Task<DispatcherSnapshot> GetSnapshotAsync(WatchdogDispatcherSettings s, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, CancellationToken ct)
+        public async Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, CancellationToken ct)
         {
             Asked = (r, p);
+            if (ResolveDelay > TimeSpan.Zero) await Task.Delay(ResolveDelay, CancellationToken.None);
             if (Throw is not null) throw Throw;
-            return Task.FromResult(Resolution);
+            return Resolution;
         }
     }
 
@@ -65,8 +73,8 @@ public class WatchdogDispatcherSinkTests
             chk, deg, Array.Empty<WatchdogFindingRow>(), null) { DispatcherSwitchedOff = switchedOff };
     }
 
-    private static WatchdogFindingSink Sink(Store store, DispatcherRepo? repo) =>
-        new(store, new Repo(), Options.Create(Settings()), repo, NullLogger<WatchdogFindingSink>.Instance);
+    private static WatchdogFindingSink Sink(Store store, DispatcherRepo? repo, Repo? failedRepo = null, WatchdogSettings? settings = null) =>
+        new(store, failedRepo ?? new Repo(), Options.Create(settings ?? Settings()), repo, NullLogger<WatchdogFindingSink>.Instance);
 
     private static OpenWatchdogFinding Open(string key, string signal = "DISPATCH_FAILED") => new(key, signal, null, null);
 
@@ -140,8 +148,81 @@ public class WatchdogDispatcherSinkTests
     public async Task DegradedByQuery_CarriesAnOpenResolutionDegradation_Forward()
     {
         var store = new Store { Open = { Open("DEGRADED|DISPATCH_RESOLUTION", "DEGRADED") } };
-        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(true, false, WatchdogDegradedCodes.DispatcherQuery), default);
+        var repo = new DispatcherRepo();
+        await Sink(store, repo).RecordPassAsync(Pass(true, false, WatchdogDegradedCodes.DispatcherQuery), default);
         Assert.Contains(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCH_RESOLUTION");
+        Assert.Null(repo.Asked);
+        Assert.DoesNotContain(store.Hints, h => h.FindingKey.StartsWith("DISPATCH_FAILED"));
+    }
+
+    [Fact]
+    public async Task SharedDeadline_TwoSlowResolutions_StillRecordThePass_AndDegradeBoth()
+    {
+        var guid = Guid.NewGuid();
+        var store = new Store
+        {
+            Open =
+            {
+                Open("DISPATCH_FAILED|42"),
+                new OpenWatchdogFinding("FAILED|X|" + guid, "FAILED", "X", guid)
+            }
+        };
+        var dispatcher = new DispatcherRepo { ResolveDelay = TimeSpan.FromSeconds(1.5) };
+        var failedRepo = new Repo { ResolveDelay = TimeSpan.FromSeconds(1.5) };
+        var settings = Settings();
+        settings.PersistTimeoutSeconds = 2; // budget 1s, shared
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Sink(store, dispatcher, failedRepo, settings).RecordPassAsync(Pass(true), default);
+        sw.Stop();
+
+        Assert.NotNull(store.Recorded);
+        Assert.Contains("DISPATCH_FAILED", store.Recorded!.SignalsDegraded);
+        Assert.Contains("FAILED", store.Recorded.SignalsDegraded);
+        Assert.Contains(store.Recorded.Findings, f => f.FindingKey == "DEGRADED|DISPATCH_RESOLUTION");
+        Assert.Contains(store.Recorded.Findings, f => f.FindingKey == "DEGRADED|FAILURE_RESOLUTION");
+        Assert.Equal(0, failedRepo.ResolveCalls); // budget already spent: skipped, not attempted
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1.8), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task InactivePass_OpenDispatcherFinding_CarriesDispatcherQueryDegradation()
+    {
+        var store = new Store { Open = { Open("DISPATCHER_SILENT", "DISPATCHER_SILENT"), Open("DEGRADED|DISPATCHER_QUERY", "DEGRADED") } };
+        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(false), default);
+        Assert.Contains(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+    }
+
+    [Fact]
+    public async Task InactivePass_OpenDispatchFailed_CarriesResolutionDegradation()
+    {
+        var store = new Store { Open = { Open("DISPATCH_FAILED|42"), Open("DEGRADED|DISPATCH_RESOLUTION", "DEGRADED") } };
+        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(false), default);
+        Assert.Contains(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCH_RESOLUTION");
+    }
+
+    [Fact]
+    public async Task InactivePass_OnlyTheDegradedRowOpen_LetsItClose()
+    {
+        var store = new Store { Open = { Open("DEGRADED|DISPATCHER_QUERY", "DEGRADED") } };
+        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(false), default);
+        Assert.DoesNotContain(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+    }
+
+    [Fact]
+    public async Task SwitchedOff_DoesNotCarryDispatcherDegradations()
+    {
+        var store = new Store { Open = { Open("DISPATCHER_SILENT", "DISPATCHER_SILENT"), Open("DEGRADED|DISPATCHER_QUERY", "DEGRADED") } };
+        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(false, switchedOff: true), default);
+        Assert.DoesNotContain(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+    }
+
+    [Fact]
+    public async Task SuccessfulResolution_DoesNotCarryAnOpenResolutionDegradation()
+    {
+        var store = new Store { Open = { Open("DISPATCH_FAILED|42"), Open("DEGRADED|DISPATCH_RESOLUTION", "DEGRADED") } };
+        await Sink(store, new DispatcherRepo()).RecordPassAsync(Pass(true), default);
+        Assert.DoesNotContain(store.Recorded!.Findings, f => f.FindingKey == "DEGRADED|DISPATCH_RESOLUTION");
     }
 
     [Fact]
