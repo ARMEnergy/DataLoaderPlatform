@@ -135,19 +135,23 @@ public sealed class PlatformSettings
     /// CLOSED failure: <c>Success = 0</c>, the failure email, and the watchdog's FAILED
     /// signal.</para>
     ///
-    /// <para>⚠ Keep it BELOW the task's time limit by enough to close the run and to run
-    /// whatever the task does after the loader (IHSPointLogic's task runs
-    /// <c>Mako.dlp.merge_ihs_pointlogic</c> as a second action inside the same limit). The
-    /// in-flight work unit is cancelled AT the deadline, not left to reach its own
-    /// <c>WorkUnitTimeoutSeconds</c>, so the unit budget does not need to be added.
-    /// Keep it ABOVE the slowest healthy run, too, or a good run is cut short.</para>
+    /// <para>The in-flight work unit is cancelled AT the deadline, not left to reach its own
+    /// <c>WorkUnitTimeoutSeconds</c>, so the unit budget does not need to be added. The
+    /// IHSPointLogic merge (<c>merge_ihs_pointlogic</c>) now runs from
+    /// <c>core.AdditionalProcesses</c>, inside the host run, so it is covered by the same
+    /// deadline. Once the dispatcher starts a loader, its kill at deadline +
+    /// <c>KillGraceMinutes</c> replaces the task time limit. Keep the deadline ABOVE the
+    /// slowest healthy run, or a good run is cut short.</para>
     ///
     /// <para><b>Shipped values (Plan 5).</b> Every scheduled loader has one:
     /// <c>max(30, ceil-to-15(2 × slowest successful run in 90 days))</c>; IHSPointLogic keeps
     /// its deliberate 50. A deadline applies to EVERY run of the host, manual runs included.
     /// To lift it for a long manual backfill (EIA, OilX, NUCORE) set, in that console,
     /// <c>set DATALOADER_Platform__RunDeadlineMinutes__&lt;Loader&gt;=0</c> (≤ 0 = no
-    /// deadline).</para>
+    /// deadline). That override works only for a console run you start yourself:
+    /// dispatcher-started runs (scheduled, CatchUp, OnDemand, DbaAgent RERUN_LOADER) use the
+    /// release config, and their kill time is fixed at launch, so a large catch-up
+    /// (OilX/NUCORE/EIA) is cut at the deadline and resumes on later slots.</para>
     /// </summary>
     public Dictionary<string, double> RunDeadlineMinutes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

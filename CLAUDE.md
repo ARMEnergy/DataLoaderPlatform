@@ -810,8 +810,10 @@ byte-for-byte unchanged; it is deliberately absent from `WatchdogSignals.All`. F
 - ⚠ An open finding that can't be judged gets the `KeepOpen` hint, never `NotDetected`.
   Since 2026-11-27, 007 and 008 carry the SAME `usp_RecordWatchdogPass` body (a test keeps
   them identical), so either can be re-run in any order; 007 also widens the signal CHECK.
-- ⚠ Yesterday is judged only after `SettleHours` (3) Central. Summary rows are written at run
-  COMPLETION, and runs start up to 23:00 and last up to 126 min, so a 00:05 pass would read a
+- ⚠ Yesterday is judged only after `SettleHours` (3) Central. Production's `usp_BeginLoadLog`
+  inserts the `core.LoaderRun_Summary` row when the run's first work unit begins (`EndTime` NULL
+  while running) and `usp_CompleteLoaderRun` completes it; a day's rows/totals are final only at
+  completion, and runs start up to 23:00 and last up to 126 min, so a 00:05 pass would read a
   partial day as Low.
 
 **`DISPATCHER_SILENT` / `DISPATCH_FAILED` (added 2026-11-27)** watch `--dispatch` and are active only with
