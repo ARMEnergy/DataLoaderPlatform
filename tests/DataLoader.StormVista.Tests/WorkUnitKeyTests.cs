@@ -144,6 +144,29 @@ public class WorkUnitKeyTests
     }
 
     [Fact]
+    public async Task Daily_RunDateHotSuffixFollowsTheScheduledSlotButAgeKeepsTheStartTime()
+    {
+        // Start 00:10Z on 11-28; the slot 17:30-06:00 (23:30Z on 11-27) is the previous UTC day.
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = new DateTime(2026, 11, 28, 0, 10, 0, DateTimeKind.Utc),
+            ScheduledAt = DateTimeOffset.Parse("2026-11-27T17:30:00-06:00"),
+            CancellationToken = CancellationToken.None
+        };
+        var settings = DailySingleUnitSettings();
+        settings.HotZoneKeyStrategy = HotZoneKeyStrategy.RunDate;
+        var init = new DateOnly(2026, 11, 23);   // age 5 from the START: hot (<= 21)
+        var settled = new DateOnly(2026, 11, 28).AddDays(-(SettledAfterDays + 1)); // age 22 from the start: settled
+
+        var hot = Assert.Single(await DailyProvider(settings).EnumerateAsync(init, init, context, CancellationToken.None));
+        var old = Assert.Single(await DailyProvider(settings).EnumerateAsync(settled, settled, context, CancellationToken.None));
+
+        Assert.Equal("sv:daily:gfs:20261123:00:ew_cdd:run=20261127", hot.Key);  // token: slot's UTC date
+        Assert.DoesNotContain(":run=", old.Key);                                // age: start's UTC date
+    }
+
+    [Fact]
     public async Task Regional_SettledKey_IncludesRegionSetCode_AndIsStableAcrossRuns()
     {
         var settled = DateOnly.FromDateTime(StartedAt).AddDays(-(SettledAfterDays + 1));

@@ -58,9 +58,13 @@ internal static class StormVistaEnumeration
     public static bool Included(string value, string[]? filter) =>
         filter is null || filter.Length == 0 || filter.Contains(value, StringComparer.OrdinalIgnoreCase);
 
-    public static string HotSuffix(HotZoneKeyStrategy strategy, LoaderRunContext context, DateOnly todayUtc) =>
+    /// <summary>
+    /// The RunDate token is the UTC date of the scheduled slot (else the start time). Age and
+    /// window dates stay on the start time in the callers.
+    /// </summary>
+    public static string HotSuffix(HotZoneKeyStrategy strategy, LoaderRunContext context) =>
         strategy == HotZoneKeyStrategy.RunDate
-            ? todayUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture)
+            ? DateOnly.FromDateTime(context.ScheduleClockUtc).ToString("yyyyMMdd", CultureInfo.InvariantCulture)
             : context.RunId.ToString("N");
 }
 
@@ -123,7 +127,7 @@ internal sealed class DailyWorkUnitProvider : IStormVistaUnitEnumerator<DailyWor
     {
         var reference = await _reference.GetAsync(cancellationToken).ConfigureAwait(false);
         var todayUtc = DateOnly.FromDateTime(context.StartedAtUtc);
-        var hotSuffix = StormVistaEnumeration.HotSuffix(_settings.HotZoneKeyStrategy, context, todayUtc);
+        var hotSuffix = StormVistaEnumeration.HotSuffix(_settings.HotZoneKeyStrategy, context);
 
         var models = reference.DailyModels
             .Where(m => !_settings.ExcludeExperimental || !m.IsExperimental)
@@ -190,7 +194,7 @@ internal sealed class RegionalWorkUnitProvider : IStormVistaUnitEnumerator<Regio
     {
         var reference = await _reference.GetAsync(cancellationToken).ConfigureAwait(false);
         var todayUtc = DateOnly.FromDateTime(context.StartedAtUtc);
-        var hotSuffix = StormVistaEnumeration.HotSuffix(_settings.HotZoneKeyStrategy, context, todayUtc);
+        var hotSuffix = StormVistaEnumeration.HotSuffix(_settings.HotZoneKeyStrategy, context);
 
         var models = reference.RegionalModels
             .Where(m => !_settings.ExcludeExperimental || !m.IsExperimental)
