@@ -219,9 +219,9 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
         // start time), never the wall clock at enumeration; date windows stay as they were.
         var token = _settings.HotKeyStrategy switch
         {
-            NucoreHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH"),
+            NucoreHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", System.Globalization.CultureInfo.InvariantCulture),
             NucoreHotKeyStrategy.RunId   => context.RunId.ToString("N"),
-            _                            => context.ScheduleClockUtc.ToString("yyyyMMdd")
+            _                            => context.ScheduleClockUtc.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)
         };
 
         return $"{baseKey};run={token}";

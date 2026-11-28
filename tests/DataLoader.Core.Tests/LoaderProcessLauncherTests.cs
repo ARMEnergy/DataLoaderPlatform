@@ -29,16 +29,29 @@ public sealed class LoaderProcessLauncherTests
     public void UnsafeNames_AreRefused(string name) => Assert.False(LoaderProcessLauncher.IsSafeLoaderName(name));
 
     [Fact]
+    public void Environment_OnDemand_HasNeitherVariable_EvenIfTheParentDid()
+    {
+        var parent = new Dictionary<string, string>
+        {
+            [LoaderProcessLauncher.ScheduledAtVariable] = "stale", [LoaderProcessLauncher.RequestIdVariable] = "99"
+        };
+        var env = LoaderProcessLauncher.BuildEnvironment(parent, 5, null);
+        Assert.False(env.ContainsKey(LoaderProcessLauncher.ScheduledAtVariable));
+        Assert.False(env.ContainsKey(LoaderProcessLauncher.RequestIdVariable));
+    }
+
+    [Fact]
     public void Environment_AddsScheduledAtInCentral_OrRemovesIt()
     {
         var parent = new Dictionary<string, string> { ["PATH"] = "x", [LoaderProcessLauncher.ScheduledAtVariable] = "stale" };
         var at = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
 
-        var with = LoaderProcessLauncher.BuildEnvironment(parent, at);
+        var with = LoaderProcessLauncher.BuildEnvironment(parent, 77, at);
         Assert.Equal("2026-11-27T06:00:00-06:00", with[LoaderProcessLauncher.ScheduledAtVariable]);
         Assert.Equal("x", with["PATH"]);
+        Assert.Equal("77", with[LoaderProcessLauncher.RequestIdVariable]);
 
-        var without = LoaderProcessLauncher.BuildEnvironment(parent, null);
+        var without = LoaderProcessLauncher.BuildEnvironment(parent, 77, null);
         Assert.False(without.ContainsKey(LoaderProcessLauncher.ScheduledAtVariable));
     }
 
@@ -47,7 +60,7 @@ public sealed class LoaderProcessLauncherTests
     {
         var parent = new List<KeyValuePair<string, string>> { new("Path", "first"), new("PATH", "second") };
 
-        var env = LoaderProcessLauncher.BuildEnvironment(parent, null);
+        var env = LoaderProcessLauncher.BuildEnvironment(parent, 77, null);
 
         Assert.Equal("second", env["path"]);
         Assert.Single(env);
@@ -62,7 +75,7 @@ public sealed class LoaderProcessLauncherTests
         var parent = own.Select(k => new KeyValuePair<string, string>(k.ToLowerInvariant(), "dispatcher's"))
             .Append(new("PATH", "x")).Append(new("DataLoaderPlatform", @"C:\ETL")).ToList();
 
-        var env = LoaderProcessLauncher.BuildEnvironment(parent, null);
+        var env = LoaderProcessLauncher.BuildEnvironment(parent, 77, null);
 
         Assert.All(own, k => Assert.False(env.ContainsKey(k), k));
         Assert.Equal("x", env["PATH"]);
@@ -124,7 +137,7 @@ public sealed class LoaderProcessLauncherTests
             var launcher = new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = root }));
             var at = new DateTimeOffset(2026, 11, 27, 6, 0, 0, TimeSpan.FromHours(-6));
 
-            var launched = launcher.Launch("ZzTest", at);
+            var launched = launcher.Launch("ZzTest", 1, at);
 
             Assert.True(launched.ProcessId > 0);
             Assert.NotNull(launched.StartedAt);
@@ -147,6 +160,6 @@ public sealed class LoaderProcessLauncherTests
     public void Launch_MissingCmd_Throws()
     {
         var launcher = new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = Path.GetTempPath() }));
-        Assert.Throws<FileNotFoundException>(() => launcher.Launch("ZzDoesNotExist" + Guid.NewGuid().ToString("N"), null));
+        Assert.Throws<FileNotFoundException>(() => launcher.Launch("ZzDoesNotExist" + Guid.NewGuid().ToString("N"), 1, null));
     }
 }

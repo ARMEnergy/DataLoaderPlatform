@@ -208,7 +208,7 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
 
     /// <summary>
     /// How many days back this run checks by version: the whole
-    /// <see cref="IceSettings.DaysBack"/> window when it starts in one of
+    /// <see cref="IceSettings.DaysBack"/> window when its slot (else start) is in one of
     /// <see cref="IceSettings.FullVersionCheckHoursCentral"/>, otherwise
     /// <see cref="IceSettings.VersionCheckDaysBack"/>, both clamped to <c>[0, DaysBack]</c>.
     /// </summary>

@@ -29,7 +29,7 @@ public interface IPlEndpointSchedule
 /// <summary>
 /// US Central time zone (CST in winter, CDT in summer). The schedule hours in
 /// <c>arm.Endpoint.RunHoursCST</c> are Central, so the gate converts the UTC run-start to Central
-/// before comparing the hour (design §B.1/§B.2). The hot resume key stays UTC — only the gate
+/// before comparing the hour of the run's slot (else start) (design §B.1/§B.2). The hot resume key stays UTC — only the gate
 /// converts. Resolved the same way the CWG loader resolves US Eastern
 /// (<c>CwgWorkUnitProvider.ResolveEastern</c>): try the Windows id then the IANA id, cache once.
 /// </summary>

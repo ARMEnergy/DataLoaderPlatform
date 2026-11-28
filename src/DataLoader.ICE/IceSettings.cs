@@ -43,7 +43,7 @@ public enum IceHotKeyStrategy
     /// <para>
     /// Each <c>HEAD</c> costs one request of ICE's 30/minute budget, so only the
     /// <see cref="IceSettings.VersionCheckDaysBack"/> most recent days are checked on
-    /// an ordinary run, and the whole window on a run starting in one of
+    /// an ordinary run, and the whole window on a run for a slot (else starting) in one of
     /// <see cref="IceSettings.FullVersionCheckHoursCentral"/>.
     /// </para>
     /// </summary>

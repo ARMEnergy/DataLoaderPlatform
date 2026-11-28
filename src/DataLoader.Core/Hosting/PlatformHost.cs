@@ -109,13 +109,15 @@ public sealed class PlatformHost
         // Resolved before the run row opens, so nothing that can fail is added between BeginRunAsync and
         // the try/finally. (SweepStaleLoadLogsAsync still runs in that gap, but it catches its own errors.)
         var scheduledAt = ScheduledTime.Resolve(
-            ReadEnvironment(ScheduledTime.VariableName), startedAt, enabled.Count, out var scheduledWarning);
+            ReadEnvironment(ScheduledTime.VariableName), ReadEnvironment(ScheduledTime.RequestIdVariableName),
+            startedAt, enabled.Count, out var scheduledWarning);
         if (scheduledWarning is not null)
             _logger.LogWarning("{Warning}", scheduledWarning);
         else if (scheduledAt is { } slot)
             _logger.LogInformation(
-                "Run {RunId} is for the slot {Slot:yyyy-MM-dd HH:mm} Central ({Variable}), started {Late} min after the slot",
-                runId, slot, ScheduledTime.VariableName,
+                "Run {RunId} is for request {RequestId}, slot {Slot:yyyy-MM-dd HH:mm} Central ({Variable}), started {Late} min after the slot",
+                runId, ReadEnvironment(ScheduledTime.RequestIdVariableName)?.Trim(),
+                DataLoader.Core.Dispatcher.CentralTime.ToCentral(slot), ScheduledTime.VariableName,
                 // Whole minutes first, so a sliver below zero never prints as "-0".
                 (int)Math.Round((startedAt - slot.UtcDateTime).TotalMinutes, MidpointRounding.AwayFromZero));
 

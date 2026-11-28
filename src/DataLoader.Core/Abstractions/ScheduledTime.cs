@@ -11,20 +11,29 @@ public static class ScheduledTime
 {
     public const string VariableName = "DLP_SCHEDULED_AT";
 
+    /// <summary>
+    /// <c>DLP_REQUEST_ID</c>: set by the launcher next to the slot. Without it the slot was not set by the
+    /// dispatcher (a leftover machine/user variable) and is ignored.
+    /// </summary>
+    public const string RequestIdVariableName = "DLP_REQUEST_ID";
+
     /// <summary>The exact format the launcher writes.</summary>
     public const string Format = "yyyy-MM-ddTHH:mm:sszzz";
 
     /// <summary>A slot this far after the run start is a bug (clock skew is seconds, not minutes).</summary>
     public static readonly TimeSpan MaxAheadOfStart = TimeSpan.FromMinutes(5);
 
-    /// <summary>No catch-up reaches back this far (the planner enumerates at most 7 days).</summary>
-    public static readonly TimeSpan MaxBehindStart = TimeSpan.FromDays(7);
+    /// <summary>
+    /// No dispatcher start is this late: catch-up reaches back at most <c>CatchUpMinutes</c> (at most 1440, 24 h)
+    /// plus slack. Tight on purpose, so a leaked variable stops freezing slot decisions within a day.
+    /// </summary>
+    public static readonly TimeSpan MaxBehindStart = TimeSpan.FromHours(26);
 
     /// <summary>
     /// The scheduled slot, or null when <paramref name="raw"/> is absent or unusable (then
     /// <paramref name="warning"/> says why; null when simply absent).
     /// </summary>
-    public static DateTimeOffset? Resolve(string? raw, DateTime startedAtUtc, int loaderCount, out string? warning)
+    public static DateTimeOffset? Resolve(string? raw, string? requestIdRaw, DateTime startedAtUtc, int loaderCount, out string? warning)
     {
         warning = null;
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -42,6 +51,13 @@ public static class ScheduledTime
             return null;
         }
 
+        if (!long.TryParse(requestIdRaw?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var requestId) || requestId <= 0)
+        {
+            warning = $"{VariableName}='{shown}' is set without {RequestIdVariableName}, so it was not set by the dispatcher " +
+                      "(a leftover machine/user variable?); ignored";
+            return null;
+        }
+
         var start = new DateTimeOffset(DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc));
         if (at - start > MaxAheadOfStart)
         {
@@ -50,7 +66,7 @@ public static class ScheduledTime
         }
         if (start - at > MaxBehindStart)
         {
-            warning = $"{VariableName}='{shown}' is more than 7 days before the run start; ignored";
+            warning = $"{VariableName}='{shown}' is more than 26 hours before the run start; ignored";
             return null;
         }
 

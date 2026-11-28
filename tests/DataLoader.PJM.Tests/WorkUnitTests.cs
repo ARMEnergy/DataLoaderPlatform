@@ -80,6 +80,28 @@ public sealed class WorkUnitTests
     }
 
     [Fact]
+    public async Task HotToken_ThroughTheProvider_FollowsScheduledAt_ElseTheStart()
+    {
+        var provider = new PjmWorkUnitProvider(PjmFeeds.GenByFuel(S), S, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var slotted = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(), StartedAtUtc = Samples.Started, // 14:20 UTC
+            ScheduledAt = new DateTimeOffset(2026, 11, 23, 7, 0, 0, TimeSpan.FromHours(-6)), // 13:00 UTC
+            CancellationToken = CancellationToken.None
+        };
+        var plain = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(), StartedAtUtc = Samples.Started, CancellationToken = CancellationToken.None
+        };
+
+        var bySlot = (await provider.GetWorkUnitsAsync(slotted)).Single(u => u.Day == Today);
+        var byStart = (await provider.GetWorkUnitsAsync(plain)).Single(u => u.Day == Today);
+
+        Assert.Equal("pjm:gen_by_fuel:20261123;run=2026112313", bySlot.Key);
+        Assert.Equal("pjm:gen_by_fuel:20261123;run=2026112314", byStart.Key);
+    }
+
+    [Fact]
     public void T07_Recent_key_carries_the_run_hour_and_differs_between_hours()
     {
         var feed = PjmFeeds.GenByFuel(S);

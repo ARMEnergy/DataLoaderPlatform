@@ -1,4 +1,4 @@
-﻿# CLAUDE.md
+# CLAUDE.md
 
 This file provides guidance to Claude Code when working in this repository.
 
@@ -388,6 +388,9 @@ fall-back days the vendor maps local 00:00 and 01:00 to the same UTC. Migration:
 `sql/NUCORE/hotfixes/2026-11-09_SpipKeyAddBeginningUtc.sql`, then 003, then the release.
 A key verified without a DST day in the sample is not verified for a local-time column.
 
+NUCORE's `RunHour`/`RunDate` hot token now follows the run's slot, else its START time (it used to read
+`DateTime.UtcNow` at enumeration, so a long run keyed later endpoints with the next hour).
+
 See `docs/apis/NUCORE.md` and `docs/design/NUCORE.md`.
 
 EIA (U.S. Energy Information Administration API v2, 95 series × 154 frequency axes, `arm`
@@ -550,7 +553,7 @@ re-asked until 00:00 UTC — files ICE published at ~16:05 Central loaded at 18:
 the file cache served any cached copy regardless of age, so a re-published file
 (ICE replaced the 09-30 gas file on 10-08) was never re-downloaded; cached files now
 carry a `.version` sidecar that must match. Ordinary runs `HEAD` only
-`[today−3, today]` (`VersionCheckDaysBack`); a run starting in a **Central** hour in
+`[today−3, today]` (`VersionCheckDaysBack`); a run for a slot (else starting) in a **Central** hour in
 `FullVersionCheckHoursCentral` (`[21]`, the 21:30 run) checks all 30 days — a `HEAD`
 costs one of the 30/min requests, and 651 of them take ~26 min. Three facts are silent
 if you get them wrong: `Last-Modified` says **GMT but is Eastern** (an opaque token
@@ -823,8 +826,10 @@ Runbook: `docs/runbooks/watchdog-findings.md`.
 **Scheduled time (`DLP_SCHEDULED_AT`, 2026-11-27).** A dispatcher-started run gets the slot time;
 `LoaderRunContext.ScheduleClockUtc` is the slot (else the start) — rule: **`ScheduleClockUtc` only for slot
 decisions** (ICE full check, IHS `RunHoursCST`, every loader's `RunHour`/`RunDate` hot token; not IIR/Vulcan,
-Platts, IHS archetype-B date segment, Argus `force=`). Windows, "today" and data stamps stay on
-`StartedAtUtc`; a bad value is ignored with a Warning.
+Platts, IHS archetype-B date segment, Argus `force=`, PJM's snapshot `pub=` key — the publication slot, start-based
+by design). Windows, "today" and data stamps stay on `StartedAtUtc`. The launcher sets `DLP_REQUEST_ID` with the slot
+and the host ignores a slot without it (a leftover machine/user variable), and a slot more than **26 hours** before
+the start; any bad value is ignored with a Warning.
 
 See `docs/superpowers/specs/2026-10-24-failure-notifications-design.md`.
 

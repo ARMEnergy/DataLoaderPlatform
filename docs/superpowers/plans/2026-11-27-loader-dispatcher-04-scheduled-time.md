@@ -26,12 +26,12 @@
 |---|---|
 | Format | `DLP_SCHEDULED_AT` is what `LoaderProcessLauncher` writes: Central, `yyyy-MM-ddTHH:mm:sszzz` (e.g. `2026-11-27T21:30:00-06:00`). Parsed exactly, InvariantCulture. |
 | Not set | Task Scheduler runs, manual runs and OnDemand requests (the launcher removes the variable when there is no slot). `ScheduledAt` is null and every loader behaves exactly as today. |
-| Ignored with a Warning | Unparseable; more than 5 minutes after the run start (a slot in the future is a bug); more than 7 days before the run start (no catch-up is that long); a run of more than one loader (the dispatcher always starts one; a slot time for several loaders means someone set the variable by hand). The run proceeds on the start time. |
+| Ignored with a Warning | Unparseable; more than 5 minutes after the run start (a slot in the future is a bug); more than 26 hours before the run start (`CatchUpMinutes` is at most 1440, plus slack; a leaked variable stops mattering within a day); `DLP_SCHEDULED_AT` without `DLP_REQUEST_ID` (the launcher sets both; without the id it was not set by the dispatcher, e.g. a leftover machine/user variable); a run of more than one loader (the dispatcher always starts one; a slot time for several loaders means someone set the variable by hand). The run proceeds on the start time. |
 | What uses it | ICE `FullVersionCheckHoursCentral` (and `VersionCheckDays`, which follows it); IHSPointLogic `RunHoursCST` gate; every `RunHour` hot key; every `RunDate` hot key. |
 | `RunDate` too | A.5 names `RunHour`; `RunDate` has the same flaw (a 23:30 slot started at 00:10 would key today, and the real 23:30 slot later today would find its hot units already done), so it is included. |
 | What does NOT use it | Date windows (`DaysBack`), "today", settled/hot boundaries, validators, data stamps (IIR `RunDate`, IHS run dates written to rows), EIA `asOfUtc`. Those describe what data exists now, and now is the real start time. |
 | Logging | One Information line per run when a scheduled time is used: `Run {RunId} is for the slot {Slot} Central (DLP_SCHEDULED_AT), started {Late} min after the slot` (`{Late}` is signed whole minutes). |
-| Scope extended (owner decision 2026-11-27) | The run-clock hot-key tokens of AGSI, NGI, OilX, CWG, EvolutionMarkets, MISO, PJM, StormVista and NUCORE (NUCORE used `DateTime.UtcNow`) also follow the slot. Where the same date fed the window or data stamps (AGSI, NGI, CWG, EvolutionMarkets, PJM, StormVista) only the token moved. Not changed: IIR and Vulcan (the run date is part of the data identity), Platts (its run token is the RunId), IHSPointLogic archetype-B key date segment (the snapshot's data date; the slot is in `run=`), Argus `force=` (manual reprocess marker). |
+| Scope extended (owner decision 2026-11-27) | The run-clock hot-key tokens of AGSI, NGI, OilX, CWG, EvolutionMarkets, MISO, PJM, StormVista and NUCORE (NUCORE used `DateTime.UtcNow`) also follow the slot. Where the same date fed the window or data stamps (AGSI, NGI, CWG, EvolutionMarkets, PJM, StormVista) only the token moved. Not changed: IIR and Vulcan (the run date is part of the data identity), Platts (its run token is the RunId), PJM's snapshot `pub=` key (the publication slot; start-based by design), IHSPointLogic archetype-B key date segment (the snapshot's data date; the slot is in `run=`), Argus `force=` (manual reprocess marker). |
 
 ## File structure
 
@@ -43,7 +43,7 @@
 | `src/DataLoader.Core/Hosting/PlatformHost.cs` | Read, validate, log, set on both contexts |
 | `src/DataLoader.ICE/IceModule.cs`, `IceWorkUnit.cs` | Full check + hot key |
 | `src/DataLoader.IHSPointLogic/IHSPointLogicModule.cs`, `PlWorkUnit.cs` | Gate + hot key |
-| CME, Criterion, EIA, EnergyAspects, EOX, Genscape, Marex, ModernCommodities, NGX | Hot key line(s) only |
+| CME, Criterion, EIA, EnergyAspects, EOX, Genscape, Marex, ModernCommodities, NGX, AGSI, NGI, OilX, CWG, EvolutionMarkets, MISO, PJM, StormVista, NUCORE | Hot key token line(s) only |
 | Docs | `CLAUDE.md` (dispatcher note), plan index |
 
 ---

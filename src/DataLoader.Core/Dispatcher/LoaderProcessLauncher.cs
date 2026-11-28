@@ -21,7 +21,7 @@ public sealed record LaunchedProcess(int ProcessId, DateTimeOffset? StartedAt, b
 public interface ILoaderProcessLauncher
 {
     /// <summary>Starts <c>&lt;PlatformRoot&gt;\&lt;loaderName&gt;.cmd</c> and returns immediately.</summary>
-    LaunchedProcess Launch(string loaderName, DateTimeOffset? scheduledAt);
+    LaunchedProcess Launch(string loaderName, long requestId, DateTimeOffset? scheduledAt);
 }
 
 /// <summary>
@@ -39,13 +39,16 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
     /// <summary>Central ISO 8601 with offset (<see cref="ScheduledTime.Format"/>); read by the host.</summary>
     public const string ScheduledAtVariable = ScheduledTime.VariableName;
 
+    /// <summary>The dispatcher request id; set only together with the slot (the host ignores a slot without it).</summary>
+    public const string RequestIdVariable = ScheduledTime.RequestIdVariableName;
+
     private static readonly Regex SafeName = new("^[A-Za-z0-9_]+$", RegexOptions.CultureInvariant);
 
     private readonly DispatcherSettings _settings;
 
     public LoaderProcessLauncher(IOptions<DispatcherSettings> settings) => _settings = settings.Value;
 
-    public LaunchedProcess Launch(string loaderName, DateTimeOffset? scheduledAt)
+    public LaunchedProcess Launch(string loaderName, long requestId, DateTimeOffset? scheduledAt)
     {
         if (!IsSafeLoaderName(loaderName))
             throw new ArgumentException($"'{loaderName}' is not a safe loader name", nameof(loaderName));
@@ -59,7 +62,7 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         var parentEnv = Environment.GetEnvironmentVariables()
             .Cast<System.Collections.DictionaryEntry>()
             .Select(e => new KeyValuePair<string, string>((string)e.Key, (string?)e.Value ?? ""));
-        var block = BuildEnvironmentBlock(BuildEnvironment(parentEnv, scheduledAt));
+        var block = BuildEnvironmentBlock(BuildEnvironment(parentEnv, requestId, scheduledAt));
 
         var inJob = Native.IsInJob();
         var (pid, createdUtc, brokeAway) = Native.Start(cmdExe, BuildCommandLine(cmdExe, cmdPath), root, block);
@@ -87,14 +90,18 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
     /// case-insensitive dictionary constructor would reject with an exception).
     /// </summary>
     internal static Dictionary<string, string> BuildEnvironment(
-        IEnumerable<KeyValuePair<string, string>> parent, DateTimeOffset? scheduledAt)
+        IEnumerable<KeyValuePair<string, string>> parent, long requestId, DateTimeOffset? scheduledAt)
     {
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in parent) env[k] = v;
         foreach (var k in LauncherVariables) env.Remove(k);
         env.Remove(ScheduledAtVariable);
+        env.Remove(RequestIdVariable);
         if (scheduledAt is { } at)
+        {
             env[ScheduledAtVariable] = CentralTime.ToCentral(at).ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
+            env[RequestIdVariable] = requestId.ToString(CultureInfo.InvariantCulture);
+        }
         return env;
     }
 

@@ -241,12 +241,14 @@ public sealed class DispatcherRunnerTests
     private sealed class FakeLauncher : ILoaderProcessLauncher
     {
         public readonly List<(string Name, DateTimeOffset? At)> Calls = new();
+        public readonly List<long> RequestIds = new();
         public Exception? Throw;
         public static readonly DateTimeOffset Started = new(2026, 11, 27, 6, 5, 0, TimeSpan.FromHours(-6));
         public LaunchedProcess Result = new(4242, Started, BrokeAwayFromJob: true, DispatcherInJob: true);
-        public LaunchedProcess Launch(string name, DateTimeOffset? at)
+        public LaunchedProcess Launch(string name, long requestId, DateTimeOffset? at)
         {
             Calls.Add((name, at));
+            RequestIds.Add(requestId);
             if (Throw is not null) throw Throw;
             return Result;
         }
@@ -471,6 +473,7 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(FakeLauncher.Started, r.ProcessStartedAt);
         Assert.StartsWith("pid 4242", r.Detail);
         Assert.Equal(("OilX", (DateTimeOffset?)C(27, 6, 0)), Assert.Single(rig.Launcher.Calls));
+        Assert.Equal(r.Id, Assert.Single(rig.Launcher.RequestIds));
         Assert.Equal(new PassTotals(1, 1, 0, 0, 0), rig.Session.Totals);
         Assert.Null(rig.Session.ErrorText);
         Assert.True(rig.Session.Disposed);

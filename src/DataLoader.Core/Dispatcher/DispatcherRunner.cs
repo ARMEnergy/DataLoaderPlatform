@@ -458,7 +458,7 @@ public sealed class DispatcherRunner
         LaunchedProcess launched;
         try
         {
-            launched = _launcher.Launch(q.LoaderName, q.DueAt);
+            launched = _launcher.Launch(q.LoaderName, q.RequestId, q.DueAt);
         }
         catch (Exception ex)
         {

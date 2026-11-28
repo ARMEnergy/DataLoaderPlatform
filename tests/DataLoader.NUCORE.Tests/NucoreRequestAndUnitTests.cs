@@ -450,6 +450,32 @@ public class NucoreRequestAndUnitTests
         Assert.All(hot, u => Assert.EndsWith($";run={expected}", u.Key));
     }
 
+    [Theory]
+    [InlineData("RunHour", "2026112803")]
+    [InlineData("RunDate", "20261128")]
+    public async Task HotTokenWithoutASlotUsesTheRunStart_NotTheWallClock(string strategyName, string expected)
+    {
+        // Behaviour change: the token used to read DateTime.UtcNow at enumeration. Pinned to the START.
+        var endpoint = NucoreDescriptors.Find("VarResults")!;
+        var settings = Settings();
+        settings.SkipWeekends = false;
+        settings.HotKeyStrategy = Enum.Parse<NucoreHotKeyStrategy>(strategyName);
+        settings.StartDate = NucoreTime.FormatDate(NucoreTime.Today().AddDays(-5));
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = new DateTime(2026, 11, 28, 3, 45, 0, DateTimeKind.Utc),
+            CancellationToken = CancellationToken.None
+        };
+
+        var units = await new NucoreWorkUnitProvider(endpoint, settings, NullLogger.Instance)
+            .GetWorkUnitsAsync(context);
+
+        var hot = units.Where(u => u.IsHot).ToList();
+        Assert.NotEmpty(hot);
+        Assert.All(hot, u => Assert.EndsWith($";run={expected}", u.Key));
+    }
+
     [Fact]
     public async Task SettledKeysAreStableAcrossRunsAndHotKeysAreNot()
     {

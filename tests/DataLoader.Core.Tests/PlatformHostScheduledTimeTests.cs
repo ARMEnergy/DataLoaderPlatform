@@ -71,7 +71,7 @@ public class PlatformHostScheduledTimeTests
     }
 
     private static async Task<(ConcurrentDictionary<string, LoaderRunContext> Seen, CapturingLogger Log)> RunAsync(
-        string? raw, params string[] loaders)
+        string? raw, string? requestId, params string[] loaders)
     {
         var seen = new ConcurrentDictionary<string, LoaderRunContext>();
         var logger = new CapturingLogger();
@@ -82,7 +82,8 @@ public class PlatformHostScheduledTimeTests
             Options.Create(new PlatformSettings { MaxConcurrentLoaders = 2, AbandonStaleLoadLogs = false }),
             logger)
         {
-            ReadEnvironment = name => name == ScheduledTime.VariableName ? raw : null
+            ReadEnvironment = name => name == ScheduledTime.VariableName ? raw
+                : name == ScheduledTime.RequestIdVariableName ? requestId : null
         };
         await host.RunAsync(default);
         return (seen, logger);
@@ -94,7 +95,7 @@ public class PlatformHostScheduledTimeTests
         var slot = DateTimeOffset.UtcNow.AddMinutes(-35).ToOffset(TimeSpan.FromHours(-6));
         var raw = slot.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
 
-        var (seen, log) = await RunAsync(raw, "Platts");
+        var (seen, log) = await RunAsync(raw, "7", "Platts");
 
         var ctx = Assert.Single(seen).Value;
         Assert.NotNull(ctx.ScheduledAt);
@@ -104,9 +105,35 @@ public class PlatformHostScheduledTimeTests
     }
 
     [Fact]
+    public async Task SlotWithoutRequestId_IsIgnored_WithOneWarning()
+    {
+        var slot = DateTimeOffset.UtcNow.AddMinutes(-35).ToOffset(TimeSpan.FromHours(-6));
+        var raw = slot.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
+
+        var (seen, log) = await RunAsync(raw, null, "Platts");
+
+        Assert.Null(Assert.Single(seen).Value.ScheduledAt);
+        var warning = Assert.Single(log.Lines, l => l.Level == LogLevel.Warning && l.Message.Contains("DLP_SCHEDULED_AT"));
+        Assert.Contains("DLP_REQUEST_ID", warning.Message);
+    }
+
+    [Fact]
+    public async Task SlotLog_NamesTheRequest_AndShowsCentral_EvenForAUtcValue()
+    {
+        var slotUtc = DateTimeOffset.UtcNow.AddMinutes(-35);
+        var raw = slotUtc.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture); // +00:00, as set by hand
+
+        var (_, log) = await RunAsync(raw, "7", "Platts");
+
+        var line = Assert.Single(log.Lines, l => l.Level == LogLevel.Information && l.Message.Contains("for request 7"));
+        var central = DataLoader.Core.Dispatcher.CentralTime.ToCentral(slotUtc);
+        Assert.Contains(central.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " Central", line.Message);
+    }
+
+    [Fact]
     public async Task NotSet_FallsBackToStartTime()
     {
-        var (seen, _) = await RunAsync(null, "Platts");
+        var (seen, _) = await RunAsync(null, null, "Platts");
 
         var ctx = Assert.Single(seen).Value;
         Assert.Null(ctx.ScheduledAt);
@@ -116,7 +143,7 @@ public class PlatformHostScheduledTimeTests
     [Fact]
     public async Task Garbage_IsIgnored_WithOneWarning()
     {
-        var (seen, log) = await RunAsync("garbage", "Platts");
+        var (seen, log) = await RunAsync("garbage", "7", "Platts");
 
         Assert.Null(Assert.Single(seen).Value.ScheduledAt);
         var warning = Assert.Single(log.Lines, l => l.Level == LogLevel.Warning && l.Message.Contains("DLP_SCHEDULED_AT"));
@@ -129,7 +156,7 @@ public class PlatformHostScheduledTimeTests
         var slot = DateTimeOffset.UtcNow.AddMinutes(-35).ToOffset(TimeSpan.FromHours(-6));
         var raw = slot.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
 
-        var (seen, log) = await RunAsync(raw, "Platts", "Vulcan");
+        var (seen, log) = await RunAsync(raw, "7", "Platts", "Vulcan");
 
         Assert.Equal(2, seen.Count);
         Assert.All(seen.Values, c => Assert.Null(c.ScheduledAt));

@@ -25,7 +25,7 @@ public sealed class ProcessInspectorTests
         }
 
         public LaunchedProcess Launch() =>
-            new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = _root })).Launch("ZzKill", null);
+            new LoaderProcessLauncher(Options.Create(new DispatcherSettings { PlatformRoot = _root })).Launch("ZzKill", 1, null);
 
         /// <summary>Opens (and keeps) a handle now, so the pid cannot be reused before the test checks it.</summary>
         public Process Track(int pid)
