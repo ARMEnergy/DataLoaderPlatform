@@ -141,6 +141,13 @@ public sealed class PlatformSettings
     /// in-flight work unit is cancelled AT the deadline, not left to reach its own
     /// <c>WorkUnitTimeoutSeconds</c>, so the unit budget does not need to be added.
     /// Keep it ABOVE the slowest healthy run, too, or a good run is cut short.</para>
+    ///
+    /// <para><b>Shipped values (Plan 5).</b> Every scheduled loader has one:
+    /// <c>max(30, ceil-to-15(2 × slowest successful run in 90 days))</c>; IHSPointLogic keeps
+    /// its deliberate 50. A deadline applies to EVERY run of the host, manual runs included.
+    /// To lift it for a long manual backfill (EIA, OilX, NUCORE) set, in that console,
+    /// <c>set DATALOADER_Platform__RunDeadlineMinutes__&lt;Loader&gt;=0</c> (≤ 0 = no
+    /// deadline).</para>
     /// </summary>
     public Dictionary<string, double> RunDeadlineMinutes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
