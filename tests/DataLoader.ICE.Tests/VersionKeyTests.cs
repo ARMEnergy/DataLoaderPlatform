@@ -36,10 +36,11 @@ public sealed class VersionKeyTests
         configure?.Invoke(s);
     });
 
-    private static LoaderRunContext Context(DateTime startedAtUtc, Guid? runId = null) => new()
+    private static LoaderRunContext Context(DateTime startedAtUtc, Guid? runId = null, DateTimeOffset? scheduledAt = null) => new()
     {
         RunId = runId ?? Guid.Parse("11111111-2222-3333-4444-555555555555"),
         StartedAtUtc = startedAtUtc,
+        ScheduledAt = scheduledAt,
         CancellationToken = CancellationToken.None
     };
 
@@ -74,6 +75,54 @@ public sealed class VersionKeyTests
         Assert.Equal(31, units.Count);
         Assert.Equal(Nov9, units[0].TradeDate);
         Assert.Equal(31, probe.Calls.Count);
+    }
+
+    // A run that starts at 22:05 Central (04:05Z) for the 21:30 Central slot.
+    private static readonly DateTime LateStart = new(2026, 11, 10, 4, 5, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset Slot2130 = new(2026, 11, 9, 21, 30, 0, TimeSpan.FromHours(-6));
+
+    [Fact]
+    public async Task A_late_start_for_the_21_Central_slot_still_does_the_full_check()
+    {
+        var probe = new FakeProbe(_ => IceFileVersion.Published("20261109170504"));
+        var context = Context(LateStart, scheduledAt: Slot2130);
+
+        var units = await new IceWorkUnitProvider(Gas, Shipped(), probe, NullLogger.Instance).GetWorkUnitsAsync(context);
+
+        Assert.Equal(31, probe.Calls.Count);
+        Assert.Equal(31, units.Count);
+    }
+
+    [Fact]
+    public async Task The_same_late_start_without_a_slot_does_the_short_check()
+    {
+        var probe = new FakeProbe(_ => IceFileVersion.Published("20261109170504"));
+
+        await Units(Shipped(), probe, LateStart);
+
+        Assert.Equal(4, probe.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Clock_hot_keys_follow_the_scheduled_slot()
+    {
+        var probe = new FakeProbe(_ => throw new InvalidOperationException("must not be called"));
+        var started = new DateTime(2026, 11, 10, 4, 5, 0, DateTimeKind.Utc);
+        var slot = new DateTimeOffset(2026, 11, 9, 21, 30, 0, TimeSpan.FromHours(-6)); // 03:30Z
+
+        var hour = await new IceWorkUnitProvider(
+                Gas, TestHelpers.Settings(s => { s.DaysBack = 0; s.HotKeyStrategy = IceHotKeyStrategy.RunHour; }),
+                probe, NullLogger.Instance)
+            .GetWorkUnitsAsync(Context(started, scheduledAt: slot));
+        Assert.EndsWith(":run=2026111003", hour[0].Key);
+
+        // Slot before midnight UTC, start after it: the scheduled UTC date wins.
+        var slotLate = new DateTimeOffset(2026, 11, 9, 17, 30, 0, TimeSpan.FromHours(-6)); // 23:30Z on 11-09
+        var date = await new IceWorkUnitProvider(
+                Gas, TestHelpers.Settings(s => { s.DaysBack = 0; s.HotKeyStrategy = IceHotKeyStrategy.RunDate; }),
+                probe, NullLogger.Instance)
+            .GetWorkUnitsAsync(Context(started, scheduledAt: slotLate));
+        Assert.EndsWith(":run=20261109", date[0].Key);
     }
 
     [Fact]

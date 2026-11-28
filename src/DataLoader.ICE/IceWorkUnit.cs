@@ -112,7 +112,7 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
             throw new InvalidOperationException(
                 "ICE HotKeyStrategy=LastModified needs a version probe; the provider was built without one.");
 
-        var checkDays = byVersion ? VersionCheckDays(_settings, context.StartedAtUtc) : daysBack;
+        var checkDays = byVersion ? VersionCheckDays(_settings, context.ScheduleClockUtc) : daysBack;
         var start = today.AddDays(-daysBack);
         var hotToken = byVersion ? null : HotToken(context);
 
@@ -220,7 +220,7 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
             : Math.Clamp(settings.VersionCheckDaysBack, 0, daysBack);
     }
 
-    /// <summary>True when a run starting at <paramref name="startedAtUtc"/> checks the whole window.</summary>
+    /// <summary>True when a run for the slot at <paramref name="startedAtUtc"/> (the scheduled time, else the start) checks the whole window.</summary>
     internal static bool IsFullVersionCheck(IceSettings settings, DateTime startedAtUtc) =>
         settings.FullVersionCheckHoursCentral is { Count: > 0 } hours &&
         hours.Contains(IceTime.CentralHour(startedAtUtc));
@@ -232,8 +232,8 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
     /// </summary>
     internal string HotToken(LoaderRunContext context) => _settings.HotKeyStrategy switch
     {
-        IceHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", IceTime.Inv),
+        IceHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", IceTime.Inv),
         IceHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMdd", IceTime.Inv)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMdd", IceTime.Inv)
     };
 }

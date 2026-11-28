@@ -185,8 +185,8 @@ public sealed class IceModule : ILoaderModule
         {
             // Every checked date costs a HEAD; a download is added only for a date that
             // is new, changed, or not yet confirmed missing.
-            var full = IceWorkUnitProvider.IsFullVersionCheck(settings, context.StartedAtUtc);
-            var checkDays = IceWorkUnitProvider.VersionCheckDays(settings, context.StartedAtUtc);
+            var full = IceWorkUnitProvider.IsFullVersionCheck(settings, context.ScheduleClockUtc);
+            var checkDays = IceWorkUnitProvider.VersionCheckDays(settings, context.ScheduleClockUtc);
             var heads = enabled.Count * (checkDays + 1);
 
             logger.LogInformation(
