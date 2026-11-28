@@ -64,6 +64,51 @@ public class ScheduledTimeTests
     }
 
     [Fact]
+    public void LauncherValue_SummerSlot_RoundTripsToTheSameInstant()
+    {
+        var slotUtc = new DateTimeOffset(2026, 7, 16, 2, 30, 0, TimeSpan.Zero); // 21:30 CDT
+        var env = LoaderProcessLauncher.BuildEnvironment(new Dictionary<string, string>(), slotUtc);
+        var raw = env[LoaderProcessLauncher.ScheduledAtVariable];
+        Assert.EndsWith("-05:00", raw);
+        Assert.Equal("2026-07-15T21:30:00-05:00", raw);
+
+        var at = ScheduledTime.Resolve(raw, new DateTime(2026, 7, 16, 2, 40, 0, DateTimeKind.Utc), 1, out var warning);
+        Assert.Null(warning);
+        Assert.Equal(slotUtc.UtcDateTime, at!.Value.UtcDateTime);
+    }
+
+    [Fact]
+    public void LauncherValue_FallBackDay_TwoOneThirtiesAreAnHourApart()
+    {
+        var first = new DateTimeOffset(2026, 11, 1, 6, 30, 0, TimeSpan.Zero);  // 01:30 CDT -05:00
+        var second = new DateTimeOffset(2026, 11, 1, 7, 30, 0, TimeSpan.Zero); // 01:30 CST -06:00
+        var start = new DateTime(2026, 11, 1, 8, 0, 0, DateTimeKind.Utc);
+
+        var r1 = LoaderProcessLauncher.BuildEnvironment(new Dictionary<string, string>(), first)[LoaderProcessLauncher.ScheduledAtVariable];
+        var r2 = LoaderProcessLauncher.BuildEnvironment(new Dictionary<string, string>(), second)[LoaderProcessLauncher.ScheduledAtVariable];
+        Assert.Equal("2026-11-01T01:30:00-05:00", r1);
+        Assert.Equal("2026-11-01T01:30:00-06:00", r2);
+
+        var a = ScheduledTime.Resolve(r1, start, 1, out _)!.Value;
+        var b = ScheduledTime.Resolve(r2, start, 1, out _)!.Value;
+        Assert.Equal(TimeSpan.FromHours(1), b.UtcDateTime - a.UtcDateTime);
+    }
+
+    [Fact]
+    public void Warning_ShowsTheRawValueTruncatedAndWithoutControlCharacters()
+    {
+        var raw = "bad\r\nvalue" + new string('x', 200);
+        Assert.Null(ScheduledTime.Resolve(raw, Start, 1, out var warning));
+        Assert.DoesNotContain("\r", warning);
+        Assert.DoesNotContain("\n", warning);
+        Assert.Contains("bad??value", warning);
+        Assert.DoesNotContain(new string('x', 56), warning); // 64 chars shown, 10 used by "bad??value"
+
+        Assert.Null(ScheduledTime.Resolve(raw, Start, 2, out warning));
+        Assert.DoesNotContain("\n", warning);
+    }
+
+    [Fact]
     public void Context_ScheduleClock_PrefersTheSlot()
     {
         var ctx = new LoaderRunContext { RunId = Guid.NewGuid(), StartedAtUtc = Start, CancellationToken = default };

@@ -28,31 +28,42 @@ public static class ScheduledTime
     {
         warning = null;
         if (string.IsNullOrWhiteSpace(raw)) return null;
+        var shown = Sanitise(raw);
 
         if (!DateTimeOffset.TryParseExact(raw.Trim(), Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
         {
-            warning = $"{VariableName}='{raw}' is not a valid {Format} time; ignored";
+            warning = $"{VariableName}='{shown}' is not a valid {Format} time; ignored";
             return null;
         }
 
         if (loaderCount != 1)
         {
-            warning = $"{VariableName} is set but this run has {loaderCount} loaders (the dispatcher starts one); ignored";
+            warning = $"{VariableName}='{shown}' is set but this run has {loaderCount} loaders (the dispatcher starts one); ignored";
             return null;
         }
 
         var start = new DateTimeOffset(DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc));
         if (at - start > MaxAheadOfStart)
         {
-            warning = $"{VariableName}={raw} is after the run start ({start:yyyy-MM-dd HH:mm:ss} UTC); ignored";
+            warning = $"{VariableName}='{shown}' is after the run start ({start:yyyy-MM-dd HH:mm:ss} UTC); ignored";
             return null;
         }
         if (start - at > MaxBehindStart)
         {
-            warning = $"{VariableName}={raw} is more than 7 days before the run start; ignored";
+            warning = $"{VariableName}='{shown}' is more than 7 days before the run start; ignored";
             return null;
         }
 
         return at;
+    }
+
+    /// <summary>The raw value for a log line: at most 64 characters, control characters shown as '?'.</summary>
+    private static string Sanitise(string raw)
+    {
+        var cut = raw.Length > 64 ? raw[..64] : raw;
+        return string.Create(cut.Length, cut, static (span, src) =>
+        {
+            for (var i = 0; i < src.Length; i++) span[i] = char.IsControl(src[i]) ? '?' : src[i];
+        });
     }
 }
