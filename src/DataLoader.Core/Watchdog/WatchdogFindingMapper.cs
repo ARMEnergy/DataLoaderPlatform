@@ -36,13 +36,16 @@ public static class WatchdogFindingMapper
     /// are persisted whether or not they are emailed, and the report only carries them when
     /// <see cref="WatchdogDataVolumeSettings.Notify"/> is on. Reading them off the report
     /// would make persistence depend on the email setting.</para>
+    ///
+    /// <para><paramref name="dispatcher"/> is null when the dispatcher signals were not active this pass.</para>
     /// </summary>
     public static IReadOnlyList<WatchdogFindingRow> BuildFindings(
         WatchdogReport report,
         IReadOnlyList<RecentFailure> suppressed,
         IReadOnlyList<DegradedCheck> degradedChecks,
         WatchdogSettings settings,
-        IReadOnlyList<VolumeAnomaly>? volumeAnomalies = null)
+        IReadOnlyList<VolumeAnomaly>? volumeAnomalies = null,
+        WatchdogDispatcherResult? dispatcher = null)
     {
         var rows = new List<WatchdogFindingRow>();
 
@@ -120,6 +123,14 @@ public static class WatchdogFindingMapper
         foreach (var a in volumeAnomalies ?? Array.Empty<VolumeAnomaly>())
             rows.Add(VolumeRow(a, settings));
 
+        // Dispatcher signals: passed separately, like volume anomalies, so persistence never depends on the email.
+        if (dispatcher?.Silent is { } silence)
+            rows.Add(DispatcherSilentRow(silence));
+        foreach (var e in dispatcher?.Failures ?? Array.Empty<DispatchEvent>())
+            rows.Add(DispatchFailedRow(e, settings));
+        foreach (var e in dispatcher?.Healed ?? Array.Empty<DispatchEvent>())
+            rows.Add(DispatchFailedRow(e, settings));
+
         foreach (var d in degradedChecks)
             rows.Add(DegradedRow(d));
 
@@ -184,6 +195,27 @@ public static class WatchdogFindingMapper
         return blinded
             ? (chk, deg.Append(WatchdogSignals.DataVolume).ToList())
             : (chk.Append(WatchdogSignals.DataVolume).ToList(), deg);
+    }
+
+    /// <summary>
+    /// The two-argument result plus, when <paramref name="includeDispatcher"/> (the dispatcher signals were
+    /// active this pass), <c>DISPATCHER_SILENT</c> and <c>DISPATCH_FAILED</c> each appended to Checked, or to
+    /// Degraded when a code blinds it (<c>DISPATCHER_QUERY</c>, <c>HISTORY_QUERY</c>). With it false the result
+    /// is identical to the two-argument overload.
+    /// </summary>
+    public static (IReadOnlyList<string> Checked, IReadOnlyList<string> Degraded) ComputeSignals(
+        IEnumerable<string> degradedCodes, bool includeDataVolume, bool includeDispatcher)
+    {
+        var codes = degradedCodes.ToList();
+        var (chk, deg) = ComputeSignals(codes, includeDataVolume);
+        if (!includeDispatcher) return (chk, deg);
+
+        var blinded = new HashSet<string>(codes.SelectMany(WatchdogDegradedCodes.SignalsBlindedBy), StringComparer.Ordinal);
+        var checkedList = chk.ToList();
+        var degradedList = deg.ToList();
+        foreach (var signal in WatchdogSignals.Dispatcher)
+            (blinded.Contains(signal) ? degradedList : checkedList).Add(signal);
+        return (checkedList, degradedList);
     }
 
     /// <summary>
@@ -501,6 +533,144 @@ public static class WatchdogFindingMapper
 
     private static double? FiniteOrNull(double value) =>
         double.IsFinite(value) ? Math.Round(value, 2) : null;
+
+    /// <summary><c>DetailJson.detail</c> of a dispatch finding; the source columns are NVARCHAR(2000).</summary>
+    public const int MaxDispatchDetailChars = 1000;
+
+    /// <summary>One <c>DISPATCHER_SILENT</c> finding at a time, so its key is the signal itself.</summary>
+    public const string DispatcherSilentKey = WatchdogSignals.DispatcherSilent;
+
+    private const string DispatchFailedPrefix = WatchdogSignals.DispatchFailed + "|";
+    private const string PassKeyMarker = "pass:";
+
+    /// <summary><c>DISPATCH_FAILED|&lt;RequestId&gt;</c>, or <c>DISPATCH_FAILED|pass:&lt;PassId&gt;</c> for a pass event.</summary>
+    public static string DispatchFailedKey(DispatchEvent e) =>
+        e.PassId is { } passId
+            ? DispatchFailedPrefix + PassKeyMarker + passId.ToString(CultureInfo.InvariantCulture)
+            : DispatchFailedPrefix + e.RequestId!.Value.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The request or pass id in a <c>DISPATCH_FAILED</c> key; null when it does not parse.</summary>
+    public static (long? RequestId, long? PassId)? ParseDispatchFailedKey(string? key)
+    {
+        if (key is null || !key.StartsWith(DispatchFailedPrefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var rest = key[DispatchFailedPrefix.Length..];
+
+        if (rest.StartsWith(PassKeyMarker, StringComparison.OrdinalIgnoreCase))
+            return long.TryParse(rest[PassKeyMarker.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p > 0
+                ? (null, p)
+                : null;
+
+        return long.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out var r) && r > 0
+            ? (r, null)
+            : null;
+    }
+
+    public static WatchdogFindingRow DispatcherSilentRow(DispatcherSilence s) => new(
+        DispatcherSilentKey,
+        WatchdogSignals.DispatcherSilent,
+        null,
+        null,
+        SeverityWarning,
+        Summary(s.Line),
+        Detail(new Dictionary<string, object?>
+        {
+            ["dbNowCentral"] = OffsetText(s.DbNow),
+            ["lastCompletedPassAtCentral"] = OffsetText(s.LastCompletedPassAt),
+            ["lastPassStartedAtCentral"] = OffsetText(s.LastPassStartedAt),
+            ["oldestQueuedRequestId"] = s.OldestQueued?.RequestId,
+            ["oldestQueuedLoader"] = s.OldestQueued?.LoaderName,
+            ["oldestQueuedAtCentral"] = OffsetText(s.OldestQueued?.RequestedAt),
+            ["queuedCount"] = s.OldestQueued?.QueuedCount ?? 0,
+            ["silentAfterMinutes"] = s.SilentAfterMinutes,
+            ["queuedTooLongMinutes"] = s.QueuedTooLongMinutes
+        }),
+        false);
+
+    /// <summary>
+    /// One <c>DISPATCH_FAILED</c> finding. Healed → Info and suppressed (the proc records it already
+    /// <c>SelfHealed</c>, or closes the open one as <c>SelfHealed</c>), exactly like FAILED.
+    /// </summary>
+    public static WatchdogFindingRow DispatchFailedRow(DispatchEvent e, WatchdogSettings settings)
+    {
+        string? name = null;
+        if (!string.IsNullOrWhiteSpace(e.LoaderName))
+        {
+            name = CanonicalLoaderName(e.LoaderName, settings);
+            if (name.Length > MaxLoaderNameChars) name = name[..MaxLoaderNameChars];
+        }
+
+        var shown = name == e.LoaderName ? e : e with { LoaderName = name };
+        return new WatchdogFindingRow(
+            DispatchFailedKey(e),
+            WatchdogSignals.DispatchFailed,
+            name,
+            null,
+            e.Healed ? SeverityInfo : SeverityWarning,
+            Summary(WatchdogReport.DispatchLine(shown)),
+            Detail(new Dictionary<string, object?>
+            {
+                ["kind"] = e.Kind.ToString(),
+                ["requestId"] = e.RequestId,
+                ["passId"] = e.PassId,
+                ["requestType"] = e.RequestType,
+                ["atCentral"] = OffsetText(e.At),
+                ["detail"] = e.Detail is null ? null : ErrorTextRedactor.Clean(e.Detail, MaxDispatchDetailChars),
+                ["healed"] = e.Healed
+            }),
+            e.Healed);
+    }
+
+    /// <summary>
+    /// Request and pass ids of open <c>DISPATCH_FAILED</c> findings NOT detected this pass — the ones about to
+    /// close, whose reason needs <c>IDispatcherWatchRepository.ResolveAsync</c>. Unparseable keys are left
+    /// out (they close <c>AgedOutUnresolved</c>).
+    /// </summary>
+    public static (IReadOnlyList<long> RequestIds, IReadOnlyList<long> PassIds) DispatchFailedToResolve(
+        IReadOnlyList<OpenWatchdogFinding> open, IReadOnlyList<WatchdogFindingRow> current)
+    {
+        var currentKeys = new HashSet<string>(current.Select(c => c.FindingKey), StringComparer.OrdinalIgnoreCase);
+        var requests = new List<long>();
+        var passes = new List<long>();
+        foreach (var o in open)
+        {
+            if (o.Signal != WatchdogSignals.DispatchFailed || currentKeys.Contains(o.FindingKey)) continue;
+            switch (ParseDispatchFailedKey(o.FindingKey))
+            {
+                case { RequestId: { } r }: requests.Add(r); break;
+                case { PassId: { } p }: passes.Add(p); break;
+            }
+        }
+        return (requests.Distinct().ToList(), passes.Distinct().ToList());
+    }
+
+    /// <summary>
+    /// Closing reasons for open <c>DISPATCH_FAILED</c> findings not detected this pass: <c>SelfHealed</c> when
+    /// <paramref name="resolution"/> confirms a later success, otherwise <c>AgedOutUnresolved</c> (stated
+    /// explicitly, never left to the proc's default). <c>DISPATCHER_SILENT</c> needs no hint.
+    /// </summary>
+    public static IReadOnlyList<WatchdogResolutionHint> BuildDispatchHints(
+        IReadOnlyList<OpenWatchdogFinding> open, IReadOnlyList<WatchdogFindingRow> current, DispatchResolution? resolution)
+    {
+        var currentKeys = new HashSet<string>(current.Select(c => c.FindingKey), StringComparer.OrdinalIgnoreCase);
+        var hints = new List<WatchdogResolutionHint>();
+        foreach (var o in open)
+        {
+            if (o.Signal != WatchdogSignals.DispatchFailed || currentKeys.Contains(o.FindingKey)) continue;
+
+            var healed = ParseDispatchFailedKey(o.FindingKey) switch
+            {
+                { RequestId: { } r } => resolution?.HealedRequestIds.Contains(r) == true,
+                { PassId: { } p } => resolution?.HealedPassIds.Contains(p) == true,
+                _ => false
+            };
+            hints.Add(new(o.FindingKey, healed ? WatchdogResolutionReasons.SelfHealed : WatchdogResolutionReasons.AgedOutUnresolved));
+        }
+        return hints;
+    }
+
+    /// <summary>Central <c>datetimeoffset</c> with its offset: <c>2026-11-27T09:30:00-06:00</c>.</summary>
+    private static string? OffsetText(DateTimeOffset? value) =>
+        value?.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
 
     /// <summary>Central wall-clock time, no offset — the name (<c>*Central</c>) carries the zone.</summary>
     private static string? CentralText(DateTime? value) =>

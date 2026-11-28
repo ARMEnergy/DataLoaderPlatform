@@ -177,6 +177,35 @@ public sealed class WatchdogReport : INotificationPayload
     // line by two spaces; these return it unindented.
     // ---------------------------------------------------------------------------------
 
+    /// <summary>One dispatch event — the persisted Summary and the email line.</summary>
+    internal static string DispatchLine(DispatchEvent e)
+    {
+        var at = WatchdogDispatcherEvaluator.Central(e.At);
+        var who = e.LoaderName ?? "Unknown loader";
+        var type = e.RequestType ?? "request";
+        var detail = string.IsNullOrWhiteSpace(e.Detail) ? string.Empty : $": {e.Detail}";
+        return e.Kind switch
+        {
+            DispatchEventKind.Killed =>
+                $"{who}: request {e.RequestId} was killed at {at} after overrunning its run deadline",
+            DispatchEventKind.RequestFailed =>
+                $"{who}: {type} request {e.RequestId} failed at {at}{detail}",
+            DispatchEventKind.SlotMissed =>
+                $"{who}: {type} slot (request {e.RequestId}) was not run{detail}",
+            DispatchEventKind.LaunchLost =>
+                $"{who}: {type} request {e.RequestId} was claimed at {at} but its launch was never recorded; " +
+                @"it will not be retried (see Log\Dispatcher.log)",
+            DispatchEventKind.NoProcessStartTime =>
+                $"{who}: request {e.RequestId} started at {at}, but its process start time was not recorded, " +
+                "so the run-deadline kill cannot stop it",
+            DispatchEventKind.PassUnfinished =>
+                $"Dispatcher pass {e.PassId} started at {at} and never completed (killed or crashed)",
+            DispatchEventKind.PassError =>
+                $"Dispatcher pass {e.PassId} at {at} recorded errors{detail}",
+            _ => $"{who}: dispatch event {e.Kind} at {at}{detail}"
+        };
+    }
+
     internal static string OverdueLine(OverdueLoader o) =>
         o.LastStartCentral is null
             ? $"{o.LoaderName}: has NEVER run (threshold {o.MaxGapHours}h)"

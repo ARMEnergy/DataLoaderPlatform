@@ -141,7 +141,7 @@ public static class WatchdogSignals
     /// The dispatcher signals. NOT in <see cref="All"/>: active only when <c>Platform:Dispatcher:Enabled</c>
     /// and at least one <c>core.DispatcherPass</c> row exists, so with the dispatcher off a pass is
     /// byte-for-byte what it was before they existed. Opted in through
-    /// <c>WatchdogFindingMapper.ComputeSignals(IEnumerable&lt;string&gt;, bool, bool)</c>.
+    /// <see cref="WatchdogFindingMapper.ComputeSignals(IEnumerable{string}, bool, bool)"/>.
     /// </summary>
     public static readonly IReadOnlyList<string> Dispatcher = new[] { DispatcherSilent, DispatchFailed };
 
