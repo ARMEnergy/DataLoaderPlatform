@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-27-loader-dispatcher-design.md` A.5.
 
+**Implementation note (2026-11-27):** review fixes changed details after this plan was written, so the repo code is authoritative where the two differ. In particular: `ScheduledTime.Resolve` also takes `DLP_REQUEST_ID`, which the launcher sets with every slot, and it ignores a slot without it; the window is 26 hours, not 7 days; `ILoaderProcessLauncher.Launch` takes the request id; and the host logs `Run {RunId} for request {RequestId}, slot … Central, started {Late} min after the slot`.
+
 ---
 
 ## Rules for every task
