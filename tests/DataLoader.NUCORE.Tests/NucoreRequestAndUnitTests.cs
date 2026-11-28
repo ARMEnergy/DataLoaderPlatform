@@ -422,6 +422,34 @@ public class NucoreRequestAndUnitTests
         }
     }
 
+    [Theory]
+    [InlineData("RunHour", "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData("RunDate", "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public async Task HotTokenFollowsTheScheduledSlotNotTheWallClock(
+        string strategyName, string started, string slot, string expected)
+    {
+        var strategy = Enum.Parse<NucoreHotKeyStrategy>(strategyName);
+        var endpoint = NucoreDescriptors.Find("VarResults")!;
+        var settings = Settings();
+        settings.SkipWeekends = false;
+        settings.HotKeyStrategy = strategy;
+        settings.StartDate = NucoreTime.FormatDate(NucoreTime.Today().AddDays(-5));
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        var units = await new NucoreWorkUnitProvider(endpoint, settings, NullLogger.Instance)
+            .GetWorkUnitsAsync(context);
+
+        var hot = units.Where(u => u.IsHot).ToList();
+        Assert.NotEmpty(hot);
+        Assert.All(hot, u => Assert.EndsWith($";run={expected}", u.Key));
+    }
+
     [Fact]
     public async Task SettledKeysAreStableAcrossRunsAndHotKeysAreNot()
     {

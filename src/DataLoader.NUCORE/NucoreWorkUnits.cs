@@ -215,12 +215,13 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
     {
         if (!isHot) return baseKey;
 
-        // UTC in every case - see NucoreHotKeyStrategy.
+        // UTC in every case - see NucoreHotKeyStrategy. The clock is the scheduled slot (else the
+        // start time), never the wall clock at enumeration; date windows stay as they were.
         var token = _settings.HotKeyStrategy switch
         {
-            NucoreHotKeyStrategy.RunHour => DateTime.UtcNow.ToString("yyyyMMddHH"),
+            NucoreHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH"),
             NucoreHotKeyStrategy.RunId   => context.RunId.ToString("N"),
-            _                            => DateTime.UtcNow.ToString("yyyyMMdd")
+            _                            => context.ScheduleClockUtc.ToString("yyyyMMdd")
         };
 
         return $"{baseKey};run={token}";
