@@ -123,7 +123,7 @@ public sealed class PjmWorkUnitProvider : IWorkUnitProvider<PjmDayWorkUnit>
 
     public Task<IReadOnlyList<PjmDayWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context)
     {
-        var units = Build(_feed, _settings, context.StartedAtUtc);
+        var units = Build(_feed, _settings, context.StartedAtUtc, context.ScheduleClockUtc);
         if (_feed.Kind == PjmFeedKind.Snapshot)
             _logger.LogInformation("[PJM {Feed}] 1 snapshot unit ({Label})", _feed.Name, units[0].Label);
         else
@@ -143,7 +143,8 @@ public sealed class PjmWorkUnitProvider : IWorkUnitProvider<PjmDayWorkUnit>
     /// Pure enumeration, exposed for tests (design §14.3 pseudo-code; for the two original feeds it
     /// reduces exactly to §3.2, with byte-identical keys).
     /// </summary>
-    internal static List<PjmDayWorkUnit> Build(PjmFeed feed, PjmSettings settings, DateTime startedAtUtc)
+    internal static List<PjmDayWorkUnit> Build(
+        PjmFeed feed, PjmSettings settings, DateTime startedAtUtc, DateTime? clockUtc = null)
     {
         var nowUtc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
         var today = PjmTime.UtcDay(nowUtc);
@@ -157,8 +158,10 @@ public sealed class PjmWorkUnitProvider : IWorkUnitProvider<PjmDayWorkUnit>
         var depth = Math.Max(0, feed.EffectiveDepth(settings.DaysBack));
         var settledAfter = feed.EffectiveSettledAfterDays(settings.SettledAfterDays);
         var recentHours = TimeSpan.FromHours(Math.Max(0, feed.EffectiveRecentHours(settings.RecentHours)));
-        var runDate = today.ToString("yyyyMMdd", Inv);
-        var runHour = nowUtc.ToString("yyyyMMddHH", Inv);
+        // The run tokens follow the scheduled slot (else the start); the window, zones and ages stay on the start.
+        var tokenClock = DateTime.SpecifyKind(clockUtc ?? startedAtUtc, DateTimeKind.Utc);
+        var runDate = PjmTime.UtcDay(tokenClock).ToString("yyyyMMdd", Inv);
+        var runHour = tokenClock.ToString("yyyyMMddHH", Inv);
         var blocksPerDay = 24 / feed.UnitHours;
 
         var units = new List<PjmDayWorkUnit>((depth + 1) * blocksPerDay);

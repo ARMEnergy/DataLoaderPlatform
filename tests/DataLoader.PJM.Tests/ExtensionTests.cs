@@ -39,6 +39,23 @@ public sealed class ExtensionTests
     private static List<PjmDayWorkUnit> Build(string feed, DateTime startedUtc, PjmSettings? s = null) =>
         PjmWorkUnitProvider.Build(PjmFeeds.All(s ?? S).Single(f => f.Name == feed), s ?? S, startedUtc);
 
+    [Fact]
+    public void HotAndRecentRunTokensFollowTheSlotButTheWindowAndZonesKeepTheStartTime()
+    {
+        // Start 00:10Z on 11-28; the slot is 23:30Z on 11-27 (UTC day and hour both differ).
+        var started = Utc(2026, 11, 28, 0, 10);
+        var slot = Utc(2026, 11, 27, 23, 30);
+
+        var units = PjmWorkUnitProvider.Build(Feed("gen_by_fuel"), S, started, slot);
+
+        // Window/zones: today is the START's UTC day (11-28), a Recent unit; the token is the slot's hour.
+        Assert.Equal("pjm:gen_by_fuel:20261128;run=2026112723", units.Single(u => u.Day == new DateOnly(2026, 11, 28)).Key);
+        // A Hot day carries the slot's UTC date.
+        var hot = units.Single(u => u.Day == new DateOnly(2026, 11, 25));
+        Assert.Equal(PjmZone.Hot, hot.Zone);
+        Assert.Equal("pjm:gen_by_fuel:20261125;run=20261127", hot.Key);
+    }
+
     private static PjmApiClient Client(PjmSettings? s = null) =>
         new(new HttpClient(), s ?? Samples.Settings(), new FakeKeyProvider("k"), new PjmRunGuard(3, ClientFactory.Null), ClientFactory.Null);
 
