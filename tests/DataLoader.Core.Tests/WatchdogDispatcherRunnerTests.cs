@@ -238,7 +238,7 @@ public class WatchdogDispatcherRunnerTests
         Assert.Contains(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
             && e.Message.Contains("core.DispatcherPass / core.LoaderRunRequest (with LaunchRecordedAt) are not visible"));
         Assert.DoesNotContain("DISPATCHER_SILENT", sink.Pass!.SignalsChecked);
-        Assert.Empty(sink.Pass.SignalsDegraded.Where(s => s.StartsWith("DISPATCH")));
+        Assert.DoesNotContain(sink.Pass.SignalsDegraded, s => s.StartsWith("DISPATCH"));
         Assert.Equal(WatchdogPassStatus.Complete, sink.Pass.Status);
         Assert.False(sink.Pass.DispatcherSwitchedOff);
     }
