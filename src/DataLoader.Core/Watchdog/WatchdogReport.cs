@@ -60,9 +60,20 @@ public sealed class WatchdogReport : INotificationPayload
     /// </summary>
     public IReadOnlyList<VolumeAnomaly> VolumeAnomalies { get; init; } = Array.Empty<VolumeAnomaly>();
 
+    /// <summary>
+    /// <c>DISPATCHER_SILENT</c> to email; null when the dispatcher signals were not active or nothing is wrong.
+    /// The dispatcher signals are always emailed when active (there is no Notify switch): a silent dispatcher
+    /// means no loader starts at all.
+    /// </summary>
+    public DispatcherSilence? DispatcherSilent { get; init; }
+
+    /// <summary>Unhealed dispatch events to email. Healed ones are persisted only.</summary>
+    public IReadOnlyList<DispatchEvent> DispatchFailures { get; init; } = Array.Empty<DispatchEvent>();
+
     public bool ShouldNotify =>
         Overdue.Count > 0 || Stuck.Count > 0 || RecentFailures.Count > 0 ||
-        Misconfigured.Count > 0 || Degraded.Count > 0 || VolumeAnomalies.Count > 0;
+        Misconfigured.Count > 0 || Degraded.Count > 0 || VolumeAnomalies.Count > 0 ||
+        DispatcherSilent is not null || DispatchFailures.Count > 0;
 
     /// <summary>
     /// Throws if nothing is worth reporting, matching
@@ -86,6 +97,9 @@ public sealed class WatchdogReport : INotificationPayload
     {
         var parts = new List<string>();
         if (Overdue.Count > 0) parts.Add($"{Overdue.Count} loader{(Overdue.Count == 1 ? "" : "s")} overdue");
+        if (DispatcherSilent is not null) parts.Add("dispatcher silent");
+        if (DispatchFailures.Count > 0)
+            parts.Add($"{DispatchFailures.Count} dispatch failure{(DispatchFailures.Count == 1 ? "" : "s")}");
         if (Stuck.Count > 0) parts.Add($"{Stuck.Count} run{(Stuck.Count == 1 ? "" : "s")} stuck");
         if (RecentFailures.Count > 0) parts.Add($"{RecentFailures.Count} recent failure{(RecentFailures.Count == 1 ? "" : "s")}");
         if (VolumeAnomalies.Count > 0) parts.Add($"{VolumeAnomalies.Count} row-volume anomal{(VolumeAnomalies.Count == 1 ? "y" : "ies")}");
@@ -106,6 +120,17 @@ public sealed class WatchdogReport : INotificationPayload
             sb.AppendLine(new string('-', 60));
             foreach (var o in Overdue.OrderByDescending(o => o.HoursSinceLastRun))
                 sb.AppendLine($"  {OverdueLine(o)}");
+            sb.AppendLine();
+        }
+
+        if (DispatcherSilent is not null || DispatchFailures.Count > 0)
+        {
+            sb.AppendLine(@"DISPATCHER — loaders are started by DataLoader.Host.exe --dispatch (\DLP\Dispatcher)");
+            sb.AppendLine(new string('-', 60));
+            if (DispatcherSilent is not null)
+                sb.AppendLine($"  {DispatcherSilent.Line}");
+            foreach (var e in DispatchFailures.OrderBy(e => e.At))
+                sb.AppendLine($"  {DispatchLine(e)}");
             sb.AppendLine();
         }
 
@@ -277,7 +302,8 @@ public sealed class WatchdogReport : INotificationPayload
     /// <see cref="PersistenceWarning"/>. The report is otherwise immutable, and the
     /// warning is only known after the evaluator built it.
     /// </summary>
-    public WatchdogReport WithPersistenceWarning(string? warning) => Copy(warning, VolumeAnomalies);
+    public WatchdogReport WithPersistenceWarning(string? warning) =>
+        Copy(warning, VolumeAnomalies, DispatcherSilent, DispatchFailures);
 
     /// <summary>
     /// A copy carrying <paramref name="anomalies"/> as <see cref="VolumeAnomalies"/>. Only
@@ -286,10 +312,21 @@ public sealed class WatchdogReport : INotificationPayload
     /// every existing report stay as they were.
     /// </summary>
     public WatchdogReport WithVolumeAnomalies(IReadOnlyList<VolumeAnomaly> anomalies) =>
-        Copy(PersistenceWarning, anomalies);
+        Copy(PersistenceWarning, anomalies, DispatcherSilent, DispatchFailures);
+
+    /// <summary>
+    /// A copy carrying the dispatcher's silence and unhealed events. The dispatcher check runs beside
+    /// <see cref="WatchdogEvaluator.Evaluate"/>, not inside it, so its signature stays as it was.
+    /// </summary>
+    public WatchdogReport WithDispatcher(WatchdogDispatcherResult result) =>
+        Copy(PersistenceWarning, VolumeAnomalies, result.Silent, result.Failures);
 
     // ⚠ Every init-only member must be listed here, or one With* call silently drops it.
-    private WatchdogReport Copy(string? persistenceWarning, IReadOnlyList<VolumeAnomaly> volumeAnomalies) => new()
+    private WatchdogReport Copy(
+        string? persistenceWarning,
+        IReadOnlyList<VolumeAnomaly> volumeAnomalies,
+        DispatcherSilence? dispatcherSilent,
+        IReadOnlyList<DispatchEvent> dispatchFailures) => new()
     {
         HostName = HostName,
         GeneratedAtCentral = GeneratedAtCentral,
@@ -299,6 +336,8 @@ public sealed class WatchdogReport : INotificationPayload
         Misconfigured = Misconfigured,
         Degraded = Degraded,
         PersistenceWarning = persistenceWarning,
-        VolumeAnomalies = volumeAnomalies
+        VolumeAnomalies = volumeAnomalies,
+        DispatcherSilent = dispatcherSilent,
+        DispatchFailures = dispatchFailures
     };
 }
