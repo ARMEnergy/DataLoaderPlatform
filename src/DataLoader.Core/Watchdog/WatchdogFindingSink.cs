@@ -23,6 +23,10 @@ namespace DataLoader.Core.Watchdog;
 /// using the outcome the runner attached as <see cref="WatchdogPassRecord.Volume"/>. The one
 /// volume decision made HERE is design §A4 (master switch off with findings still open),
 /// because only the sink reads the open view.</para>
+///
+/// <para>DISPATCH_FAILED is resolved the same way through IDispatcherWatchRepository.ResolveAsync
+/// (DEGRADED|DISPATCH_RESOLUTION on failure); with Platform:Dispatcher:Enabled = false the sink closes
+/// any dispatcher finding still open.</para>
 /// </summary>
 public sealed class WatchdogFindingSink : IWatchdogFindingSink
 {
@@ -30,16 +34,29 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
     private readonly IWatchdogRepository _repository;
     private readonly WatchdogSettings _settings;
     private readonly ILogger<WatchdogFindingSink> _logger;
+    private readonly IDispatcherWatchRepository? _dispatcherRepository;
 
     public WatchdogFindingSink(
         IWatchdogFindingStore store,
         IWatchdogRepository repository,
         IOptions<WatchdogSettings> settings,
         ILogger<WatchdogFindingSink> logger)
+        : this(store, repository, settings, null, logger)
+    {
+    }
+
+    /// <summary>The one DI uses. A null <paramref name="dispatcherRepository"/> hints every closing DISPATCH_FAILED AgedOutUnresolved.</summary>
+    public WatchdogFindingSink(
+        IWatchdogFindingStore store,
+        IWatchdogRepository repository,
+        IOptions<WatchdogSettings> settings,
+        IDispatcherWatchRepository? dispatcherRepository,
+        ILogger<WatchdogFindingSink> logger)
     {
         _store = store;
         _repository = repository;
         _settings = settings.Value;
+        _dispatcherRepository = dispatcherRepository;
         _logger = logger;
     }
 
@@ -60,6 +77,58 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
         if (signalsChecked.Count > 0)
         {
             var open = await _store.ReadOpenFindingsAsync(cancellationToken).ConfigureAwait(false);
+
+            // The dispatcher was switched off (Platform:Dispatcher:Enabled = false) while some of its findings
+            // are still open: declare both signals checked so they close (SILENT → NotDetected, DISPATCH_FAILED →
+            // the hints below). Not when it simply has not run yet: that never leaves anything open.
+            if (pass.DispatcherSwitchedOff &&
+                !WatchdogSignals.Dispatcher.Any(s => signalsChecked.Contains(s) || signalsDegraded.Contains(s)) &&
+                open.Any(o => WatchdogSignals.Dispatcher.Contains(o.Signal)))
+                signalsChecked.AddRange(WatchdogSignals.Dispatcher);
+
+            DispatchResolution? dispatchResolution = null;
+            if (signalsChecked.Contains(WatchdogSignals.DispatchFailed) && _dispatcherRepository is not null)
+            {
+                var (requestIds, passIds) = WatchdogFindingMapper.DispatchFailedToResolve(open, findings);
+                if (requestIds.Count + passIds.Count > 0)
+                {
+                    // Own sub-budget, as for FAILED: a slow read must degrade DISPATCH_FAILED, not lose the pass.
+                    using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    resolveCts.CancelAfter(ResolutionBudget);
+                    try
+                    {
+                        dispatchResolution = await _dispatcherRepository
+                            .ResolveAsync(requestIds, passIds, resolveCts.Token)
+                            .WaitAsync(ResolutionBudget, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(ex,
+                            "Watchdog could not resolve {Count} open DISPATCH_FAILED finding(s); DISPATCH_FAILED is " +
+                            "treated as degraded for this pass and none will be closed", requestIds.Count + passIds.Count);
+
+                        var reason = ex is TimeoutException or OperationCanceledException
+                            ? $"timed out after {ResolutionBudget.TotalSeconds:F0}s"
+                            : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
+                        findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(
+                            WatchdogDegradedCodes.DispatchResolution, $"dispatch resolution ({reason})", reason)));
+                        Degrade(WatchdogSignals.DispatchFailed);
+                    }
+                }
+            }
+            else if (signalsDegraded.Contains(WatchdogSignals.DispatchFailed))
+            {
+                // DISPATCH_FAILED could not be checked, so DISPATCH_RESOLUTION had no chance to succeed: keep it open.
+                const string key = WatchdogSignals.Degraded + "|" + WatchdogDegradedCodes.DispatchResolution;
+                if (open.Any(o => string.Equals(o.FindingKey, key, StringComparison.OrdinalIgnoreCase)) &&
+                    !findings.Any(f => string.Equals(f.FindingKey, key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    const string carried = "not re-attempted: DISPATCH_FAILED could not be checked this pass";
+                    findings.Add(WatchdogFindingMapper.DegradedRow(new DegradedCheck(
+                        WatchdogDegradedCodes.DispatchResolution, $"dispatch resolution ({carried})", carried)));
+                }
+            }
 
             RecentFailuresResult? resolution = null;
             if (signalsChecked.Contains(WatchdogSignals.Failed))
@@ -93,7 +162,7 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                             WatchdogDegradedCodes.FailureResolution,
                             $"failure resolution ({reason})",
                             reason)));
-                        DegradeFailed();
+                        Degrade(WatchdogSignals.Failed);
                     }
                 }
             }
@@ -134,6 +203,8 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
             }
 
             hints = WatchdogFindingMapper.BuildHints(open, findings, _settings, resolution);
+            if (signalsChecked.Contains(WatchdogSignals.DispatchFailed))
+                hints = hints.Concat(WatchdogFindingMapper.BuildDispatchHints(open, findings, dispatchResolution)).ToList();
 
             // DATA_VOLUME (design §A3/§A4). The runner put it in SignalsChecked only if the
             // check ran and its reads succeeded, and attached the outcome as pass.Volume.
@@ -165,11 +236,11 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
             !signalsDegraded.Contains(WatchdogSignals.DataVolume) &&
             open.Any(o => o.Signal == WatchdogSignals.DataVolume);
 
-        void DegradeFailed()
+        void Degrade(string signal)
         {
-            signalsChecked.Remove(WatchdogSignals.Failed);
-            if (!signalsDegraded.Contains(WatchdogSignals.Failed))
-                signalsDegraded.Add(WatchdogSignals.Failed);
+            signalsChecked.Remove(signal);
+            if (!signalsDegraded.Contains(signal))
+                signalsDegraded.Add(signal);
             if (status == WatchdogPassStatus.Complete)
                 status = WatchdogPassStatus.Degraded;
         }
