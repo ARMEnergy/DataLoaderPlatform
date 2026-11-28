@@ -19,6 +19,20 @@ public sealed class LoaderRunContext
     public required DateTime StartedAtUtc { get; init; }
 
     /// <summary>
+    /// The cron slot this run is for (<c>DLP_SCHEDULED_AT</c>), Central with offset; null when the run was
+    /// not started by the dispatcher for a slot (Task Scheduler, manual, OnDemand). See <see cref="ScheduledTime"/>.
+    /// </summary>
+    public DateTimeOffset? ScheduledAt { get; init; }
+
+    /// <summary>
+    /// The clock a run's SLOT-dependent decisions use: <see cref="ScheduledAt"/> in UTC, else
+    /// <see cref="StartedAtUtc"/>. Use it ONLY for "which slot is this" decisions (ICE full version check,
+    /// IHS RunHoursCST, RunHour/RunDate hot keys); date windows, "today" and data stamps keep
+    /// <see cref="StartedAtUtc"/>, because they describe what data exists now.
+    /// </summary>
+    public DateTime ScheduleClockUtc => ScheduledAt?.UtcDateTime ?? StartedAtUtc;
+
+    /// <summary>
     /// Optional bounds for time-windowed loaders. A loader is free to ignore
     /// these if its source isn't date-based (e.g. an FTP file drop).
     /// </summary>

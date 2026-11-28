@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DataLoader.Core.Abstractions;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -35,8 +36,8 @@ public interface ILoaderProcessLauncher
 [SupportedOSPlatform("windows")]
 public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
 {
-    /// <summary>Central ISO 8601 with offset; read by the host (Plan 4).</summary>
-    public const string ScheduledAtVariable = "DLP_SCHEDULED_AT";
+    /// <summary>Central ISO 8601 with offset (<see cref="ScheduledTime.Format"/>); read by the host.</summary>
+    public const string ScheduledAtVariable = ScheduledTime.VariableName;
 
     private static readonly Regex SafeName = new("^[A-Za-z0-9_]+$", RegexOptions.CultureInvariant);
 
@@ -93,7 +94,7 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         foreach (var k in LauncherVariables) env.Remove(k);
         env.Remove(ScheduledAtVariable);
         if (scheduledAt is { } at)
-            env[ScheduledAtVariable] = CentralTime.ToCentral(at).ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
+            env[ScheduledAtVariable] = CentralTime.ToCentral(at).ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
         return env;
     }
 
