@@ -62,7 +62,7 @@ SELECT r.RequestId, li.Name AS LoaderName, r.StartedAt
 
 -- 5. Dispatcher pass gaps over 10 minutes, passes with errors or never completed, and a dispatcher
 --    that has stopped: a final row "no dispatcher pass since <time>" when the latest pass started
---    more than 10 minutes ago, or there is no pass at all. The predecessor of each in-window pass is
+--    more than 10 minutes ago (latest pass over ALL history, not only the window), or there is no pass at all. The predecessor of each in-window pass is
 --    looked up without a window bound, so the first pass in the window is flagged when the pass
 --    before it is far back. Healthy: empty (a gap means slots in it were caught up, or missed if
 --    longer than the loader's CatchUpMinutes).
@@ -81,6 +81,6 @@ UNION ALL
 SELECT NULL, NULL, latest.LastStartedAt, NULL, NULL, NULL,
        CAST(CASE WHEN latest.LastStartedAt IS NULL THEN 'no dispatcher pass recorded'
                  ELSE 'no dispatcher pass since ' + CONVERT(VARCHAR(19), latest.LastStartedAt, 120) END AS NVARCHAR(100))
-  FROM (SELECT MAX(StartedAt) AS LastStartedAt FROM core.DispatcherPass WHERE StartedAt >= @Since) AS latest
+  FROM (SELECT MAX(StartedAt) AS LastStartedAt FROM core.DispatcherPass) AS latest
  WHERE latest.LastStartedAt IS NULL OR latest.LastStartedAt < DATEADD(MINUTE, -10, @Now)
  ORDER BY StartedAt;

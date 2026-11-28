@@ -137,9 +137,11 @@ public sealed class PlatformSettings
     ///
     /// <para>The in-flight work unit is cancelled AT the deadline, not left to reach its own
     /// <c>WorkUnitTimeoutSeconds</c>, so the unit budget does not need to be added. The
-    /// IHSPointLogic merge (<c>merge_ihs_pointlogic</c>) now runs from
-    /// <c>core.AdditionalProcesses</c>, inside the host run, so it is covered by the same
-    /// deadline. Once the dispatcher starts a loader, its kill at deadline +
+    /// IHSPointLogic merge (<c>merge_ihs_pointlogic</c>) runs from
+    /// <c>core.AdditionalProcesses</c>, after the loaders, on the OPERATOR token: the post-run
+    /// hook is NOT under this deadline. For a dispatcher-started (source 2) run only the kill
+    /// at deadline + KillGraceMinutes bounds it, and that can stop the chain mid-way.
+    /// Once the dispatcher starts a loader, its kill at deadline +
     /// <c>KillGraceMinutes</c> replaces the task time limit. Keep the deadline ABOVE the
     /// slowest healthy run, or a good run is cut short.</para>
     ///
@@ -147,7 +149,8 @@ public sealed class PlatformSettings
     /// <c>max(30, ceil-to-15(2 × slowest successful run in 90 days))</c>; IHSPointLogic keeps
     /// its deliberate 50. A deadline applies to EVERY run of the host, manual runs included.
     /// To lift it for a long manual backfill (EIA, OilX, NUCORE) set, in that console,
-    /// <c>set DATALOADER_Platform__RunDeadlineMinutes__&lt;Loader&gt;=0</c> (≤ 0 = no
+    /// <c>set DATALOADER_Platform__RunDeadlineMinutes__&lt;Loader&gt;=0</c> (cmd; in PowerShell
+    /// <c>$env:DATALOADER_Platform__RunDeadlineMinutes__EIA = '0'</c>; ≤ 0 = no
     /// deadline). That override works only for a console run you start yourself:
     /// dispatcher-started runs (scheduled, CatchUp, OnDemand, DbaAgent RERUN_LOADER) use the
     /// release config, and their kill time is fixed at launch, so a large catch-up
