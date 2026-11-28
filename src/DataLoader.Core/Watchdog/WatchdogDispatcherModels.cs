@@ -59,6 +59,9 @@ public sealed record DispatcherSnapshot(
     OldestQueuedRequest? OldestQueued,
     IReadOnlyList<DispatchEvent> Events)
 {
+    /// <summary>True when the dispatcher tables (or <c>LaunchRecordedAt</c>) are not visible: sql/Core/010 not deployed or no permission.</summary>
+    public bool TablesMissing { get; init; }
+
     public static DispatcherSnapshot NoPasses(DateTimeOffset dbNow) =>
         new(false, dbNow, null, null, null, Array.Empty<DispatchEvent>());
 }

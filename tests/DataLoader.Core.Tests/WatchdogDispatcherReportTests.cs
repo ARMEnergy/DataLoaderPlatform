@@ -77,6 +77,21 @@ public class WatchdogDispatcherReportTests
     }
 
     [Fact]
+    public void IdenticalPassErrors_AreOneLine_SubjectStillCountsEvents()
+    {
+        DispatchEvent Pass(long id, int min, string detail) =>
+            new(DispatchEventKind.PassError, null, id, null, null, At.AddMinutes(min), detail, false);
+        var r = new WatchdogReport().WithDispatcher(Result(false,
+            Pass(1, 0, "boom"), Pass(2, 10, "boom"), Pass(3, 20, "boom"), Pass(4, 30, "other")));
+        var m = r.BuildMessage();
+        Assert.Equal("WATCHDOG: 4 dispatch failures", m.Subject);
+        var lines = m.Body.Replace("\r\n", "\n").Split('\n').Where(l => l.Contains("Dispatcher pass")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Contains(lines, l => l.Contains("Dispatcher passes 1-3 (3 passes, 2026-11-27 09:30 Central to 2026-11-27 09:50 Central) recorded the same errors: boom"));
+        Assert.Contains(lines, l => l.Contains("Dispatcher pass 4 at") && l.Contains("other"));
+    }
+
+    [Fact]
     public void OneFailure_IsSingular()
     {
         var m = new WatchdogReport().WithDispatcher(Result(false, Failed(5))).BuildMessage();

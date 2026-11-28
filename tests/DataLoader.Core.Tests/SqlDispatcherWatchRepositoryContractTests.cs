@@ -48,6 +48,24 @@ public class SqlDispatcherWatchRepositoryContractTests
         Assert.Contains(fragment, SqlDispatcherWatchRepository.SnapshotSql);
 
     [Fact]
+    public void Snapshot_MissedTest_FindsThePrefixAnywhere_NotOnlyAtTheStart()
+    {
+        // sql/Core/010 APPENDS to an existing Detail (a CatchUp fold note), so the prefix is not at position 1.
+        Assert.Contains("CHARINDEX(@MissedPrefix, r.Detail) > 0", SqlDispatcherWatchRepository.SnapshotSql);
+        Assert.DoesNotContain("LEFT(r.Detail", SqlDispatcherWatchRepository.SnapshotSql);
+    }
+
+    [Fact]
+    public void Chunks_SplitsIntoBatchesOfTheGivenSize()
+    {
+        var ids = Enumerable.Range(1, 1001).Select(i => (long)i).ToList();
+        var chunks = SqlDispatcherWatchRepository.Chunks(ids, 500).ToList();
+        Assert.Equal(new[] { 500, 500, 1 }, chunks.Select(c => c.Count).ToArray());
+        Assert.Equal(ids, chunks.SelectMany(c => c).ToList());
+        Assert.Empty(SqlDispatcherWatchRepository.Chunks(new List<long>(), 500));
+    }
+
+    [Fact]
     public void Snapshot_RequestKindsAreMutuallyExclusive_SoOneRequestIsOneEvent()
     {
         var sql = SqlDispatcherWatchRepository.SnapshotSql;

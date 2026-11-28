@@ -82,7 +82,7 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
          WHERE r.KilledAt >= @WindowStart
             OR (r.KilledAt IS NULL AND r.StartedAt >= @WindowStart AND (
                     r.RunRequestStatusId = 4
-                 OR (r.RunRequestStatusId = 3 AND LEFT(r.Detail, LEN(@MissedPrefix)) = @MissedPrefix)
+                 OR (r.RunRequestStatusId = 3 AND CHARINDEX(@MissedPrefix, r.Detail) > 0)
                  OR (r.RunRequestStatusId = 2 AND r.LaunchRecordedAt IS NULL
                      AND r.StartedAt < DATEADD(MINUTE, -@LaunchLostAfterMinutes, @Now))
                  OR (r.RunRequestStatusId = 2 AND r.LaunchRecordedAt IS NOT NULL
@@ -140,7 +140,7 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
         {
             var present = Convert.ToInt32(await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
             if (present == 0)
-                return DispatcherSnapshot.NoPasses(DateTimeOffset.Now);
+                return DispatcherSnapshot.NoPasses(CentralTime.ToCentral(DateTimeOffset.UtcNow)) with { TablesMissing = true };
         }
 
         await using var cmd = Command(conn, SnapshotSql);
@@ -186,8 +186,8 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
     public async Task<DispatchResolution> ResolveAsync(
         IReadOnlyCollection<long> requestIds, IReadOnlyCollection<long> passIds, CancellationToken cancellationToken)
     {
-        var requests = requestIds.Distinct().Take(MaxIdsPerResolve).ToList();
-        var passes = passIds.Distinct().Take(MaxIdsPerResolve).ToList();
+        var requests = requestIds.Distinct().ToList();
+        var passes = passIds.Distinct().ToList();
         var healedRequests = new HashSet<long>();
         var healedPasses = new HashSet<long>();
         if (requests.Count == 0 && passes.Count == 0)
@@ -195,19 +195,34 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
 
         await using var conn = new SqlConnection(_settings.LoadLogConnectionString);
         await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = Command(conn, BuildResolveSql(requests.Count, passes.Count));
-        for (var i = 0; i < requests.Count; i++)
-            cmd.Parameters.Add($"@q{i}", SqlDbType.BigInt).Value = requests[i];
-        for (var i = 0; i < passes.Count; i++)
-            cmd.Parameters.Add($"@p{i}", SqlDbType.BigInt).Value = passes[i];
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            healedRequests.Add(reader.GetInt64(0));
-        await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            healedPasses.Add(reader.GetInt64(0));
+        // Each list in chunks of MaxIdsPerResolve (the 2,100-parameter limit); requests first, then passes.
+        var batches = Chunks(requests, MaxIdsPerResolve).Select(c => (Requests: c, Passes: (IReadOnlyList<long>)Array.Empty<long>()))
+            .Concat(Chunks(passes, MaxIdsPerResolve).Select(c => (Requests: (IReadOnlyList<long>)Array.Empty<long>(), Passes: c)));
+
+        foreach (var (requestChunk, passChunk) in batches)
+        {
+            await using var cmd = Command(conn, BuildResolveSql(requestChunk.Count, passChunk.Count));
+            for (var i = 0; i < requestChunk.Count; i++)
+                cmd.Parameters.Add($"@q{i}", SqlDbType.BigInt).Value = requestChunk[i];
+            for (var i = 0; i < passChunk.Count; i++)
+                cmd.Parameters.Add($"@p{i}", SqlDbType.BigInt).Value = passChunk[i];
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                healedRequests.Add(reader.GetInt64(0));
+            await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                healedPasses.Add(reader.GetInt64(0));
+        }
 
         return new DispatchResolution(healedRequests, healedPasses);
+    }
+
+    /// <summary>Splits <paramref name="ids"/> into consecutive lists of at most <paramref name="size"/>.</summary>
+    internal static IEnumerable<IReadOnlyList<long>> Chunks(IReadOnlyList<long> ids, int size)
+    {
+        for (var i = 0; i < ids.Count; i += size)
+            yield return ids.Skip(i).Take(size).ToList();
     }
 }

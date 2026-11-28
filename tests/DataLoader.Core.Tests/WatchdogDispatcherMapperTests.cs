@@ -100,6 +100,17 @@ public class WatchdogDispatcherMapperTests
         Assert.Null(WatchdogFindingMapper.ParseDispatchFailedKey(key));
 
     [Fact]
+    public void RequestFailedDetail_IsRedacted_InEmailLineAndPersistedRow()
+    {
+        var e = new DispatchEvent(DispatchEventKind.RequestFailed, 42, null, "NGX", "Scheduled",
+            new DateTimeOffset(2026, 11, 27, 9, 30, 0, TimeSpan.FromHours(-6)), "call failed: api_key=SECRET123 end", false);
+        var row = WatchdogFindingMapper.DispatchFailedRow(e, new WatchdogSettings());
+        Assert.DoesNotContain("SECRET123", WatchdogReport.DispatchLine(e));
+        Assert.DoesNotContain("SECRET123", row.DetailJson);
+        Assert.DoesNotContain("SECRET123", row.Summary);
+    }
+
+    [Fact]
     public void FailureRow_IsWarning_Canonical_NoRunId_NotSuppressed()
     {
         var row = WatchdogFindingMapper.DispatchFailedRow(RequestEvent(42), SettingsWithNgx());

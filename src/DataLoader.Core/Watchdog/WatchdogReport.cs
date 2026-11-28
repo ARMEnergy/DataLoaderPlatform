@@ -129,8 +129,8 @@ public sealed class WatchdogReport : INotificationPayload
             sb.AppendLine(new string('-', 60));
             if (DispatcherSilent is not null)
                 sb.AppendLine($"  {DispatcherSilent.Line}");
-            foreach (var e in DispatchFailures.OrderBy(e => e.At))
-                sb.AppendLine($"  {DispatchLine(e)}");
+            foreach (var line in DispatchEmailLines(DispatchFailures))
+                sb.AppendLine($"  {line}");
             sb.AppendLine();
         }
 
@@ -202,18 +202,52 @@ public sealed class WatchdogReport : INotificationPayload
     // line by two spaces; these return it unindented.
     // ---------------------------------------------------------------------------------
 
+    /// <summary>Redacted, cut like the persisted detail, and on ONE line: a multi-line pass ErrorText must not break the email's list.</summary>
+    private static string CleanDetail(string? detail) =>
+        string.IsNullOrWhiteSpace(detail)
+            ? string.Empty
+            : System.Text.RegularExpressions.Regex.Replace(
+                ErrorTextRedactor.Clean(detail, WatchdogFindingMapper.MaxDispatchDetailChars), @"\s*[\r\n]+\s*", " ").Trim();
+
+    /// <summary>
+    /// The email's dispatch lines, oldest first. PassError events with identical cleaned text collapse into one
+    /// line (an all-day outage would otherwise list one per pass); persistence stays one finding per pass.
+    /// </summary>
+    internal static IEnumerable<string> DispatchEmailLines(IReadOnlyList<DispatchEvent> events)
+    {
+        var ordered = events.OrderBy(e => e.At).ToList();
+        var groups = ordered
+            .Where(e => e.Kind == DispatchEventKind.PassError)
+            .GroupBy(e => CleanDetail(e.Detail))
+            .ToDictionary(g => g.Key, g => g.ToList());
+        var emitted = new HashSet<string>();
+
+        foreach (var e in ordered)
+        {
+            if (e.Kind == DispatchEventKind.PassError && groups[CleanDetail(e.Detail)] is { Count: > 1 } same)
+            {
+                if (!emitted.Add(CleanDetail(e.Detail))) continue;
+                var ids = same.Select(x => x.PassId ?? 0).ToList();
+                var cleaned = CleanDetail(e.Detail);
+                yield return $"Dispatcher passes {ids.Min()}-{ids.Max()} ({same.Count} passes, " +
+                             $"{WatchdogDispatcherEvaluator.Central(same.Min(x => x.At))} to " +
+                             $"{WatchdogDispatcherEvaluator.Central(same.Max(x => x.At))}) recorded the same errors" +
+                             (cleaned.Length == 0 ? string.Empty : $": {cleaned}");
+            }
+            else
+            {
+                yield return DispatchLine(e);
+            }
+        }
+    }
+
     /// <summary>One dispatch event — the persisted Summary and the email line.</summary>
     internal static string DispatchLine(DispatchEvent e)
     {
         var at = WatchdogDispatcherEvaluator.Central(e.At);
         var who = e.LoaderName ?? "Unknown loader";
         var type = e.RequestType ?? "request";
-        // Redacted and cut like the persisted detail, and on ONE line: a multi-line pass ErrorText must not
-        // break the email's two-space list.
-        var cleaned = string.IsNullOrWhiteSpace(e.Detail)
-            ? string.Empty
-            : System.Text.RegularExpressions.Regex.Replace(
-                ErrorTextRedactor.Clean(e.Detail, WatchdogFindingMapper.MaxDispatchDetailChars), @"\s*[\r\n]+\s*", " ").Trim();
+        var cleaned = CleanDetail(e.Detail);
         var detail = cleaned.Length == 0 ? string.Empty : $": {cleaned}";
         return e.Kind switch
         {
