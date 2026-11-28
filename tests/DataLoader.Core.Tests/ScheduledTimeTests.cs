@@ -1,9 +1,12 @@
 using DataLoader.Core.Abstractions;
 using DataLoader.Core.Dispatcher;
+using System.Runtime.Versioning;
 using Xunit;
 
 namespace DataLoader.Core.Tests;
 
+// The DST round-trip tests build the variable with the (Windows-only) LoaderProcessLauncher.
+[SupportedOSPlatform("windows")]
 public class ScheduledTimeTests
 {
     // 2026-11-28 04:05 UTC = 2026-11-27 22:05 CST
