@@ -114,8 +114,10 @@ public sealed class CwgWorkUnitProvider : IWorkUnitProvider<CwgWorkUnit>
 
         // Hot-zone run token. RunDate → one re-pull per calendar day; RunId → every run.
         // Undated units and the hot dated zone carry this; settled dated days omit it.
+        // The token follows the scheduled slot (else the start time); the data date above stays on the start.
         var hot = _settings.HotZoneKeyStrategy == HotKeyStrategy.RunDate
-            ? runDate.ToString("yyyyMMdd", Inv)
+            ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+                DateTime.SpecifyKind(context.ScheduleClockUtc, DateTimeKind.Utc), EasternTz)).ToString("yyyyMMdd", Inv)
             : context.RunId.ToString("N");
 
         var units = new List<CwgWorkUnit>();

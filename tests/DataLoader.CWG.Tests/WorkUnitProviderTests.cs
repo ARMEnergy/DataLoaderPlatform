@@ -72,6 +72,25 @@ public class WorkUnitProviderTests
     }
 
     [Fact]
+    public async Task Dated_HotTokenFollowsTheScheduledSlotButTheDataDateKeepsTheStartTime()
+    {
+        // Start 05:10Z on 11-28 is 00:10 Eastern 11-28; the slot 22:30-06:00 (04:30Z) is still Eastern 11-27.
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = new DateTime(2026, 11, 28, 5, 10, 0, DateTimeKind.Utc),
+            ScheduledAt = DateTimeOffset.Parse("2026-11-27T22:30:00-06:00"),
+            CancellationToken = CancellationToken.None
+        };
+
+        var units = await Enumerate(CwgDescriptors.CityForecast, Settings(daysBack: 1), context);
+
+        var u = Assert.Single(units);
+        Assert.Equal(new DateOnly(2026, 11, 28), u.RepresentativeDate);                       // data date: start
+        Assert.Equal("cwg:CityForecast:northamerica:F:20261128:run=20261127", u.Key);        // token: slot
+    }
+
+    [Fact]
     public async Task Dated_RunDateStrategy_SameDay_DifferentRunIds_ProduceIdenticalKeys()
     {
         var settings = Settings(daysBack: 1, strategy: HotKeyStrategy.RunDate);
