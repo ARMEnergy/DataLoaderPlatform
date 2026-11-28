@@ -31,6 +31,42 @@ public class WorkUnitProviderTests
         return await provider.GetWorkUnitsAsync(Context());
     }
 
+    // Start 23:30Z on 11-27 is already 11-28 in CET; the slot 22:30Z (16:30 Central) is still 11-27 CET.
+    private static LoaderRunContext SlotContext() => new()
+    {
+        RunId = Guid.NewGuid(),
+        StartedAtUtc = new DateTime(2026, 11, 27, 23, 30, 0, DateTimeKind.Utc),
+        ScheduledAt = DateTimeOffset.Parse("2026-11-27T16:30:00-06:00"),
+        CancellationToken = CancellationToken.None
+    };
+
+    [Fact]
+    public async Task EntitiesHotTokenFollowsTheScheduledSlotNotTheStartTime()
+    {
+        var provider = new AgsiEntitiesWorkUnitProvider(
+            new AgsiSettings { HotZoneKeyStrategy = AgsiHotKeyStrategy.RunDate }, NullLogger.Instance);
+
+        var units = await provider.GetWorkUnitsAsync(SlotContext());
+
+        Assert.Equal("agsi:entities:run=20261127", Assert.Single(units).Key);
+    }
+
+    [Fact]
+    public async Task StorageHotTokenFollowsTheScheduledSlotButTheWindowKeepsTheStartTime()
+    {
+        var settings = new AgsiSettings
+        {
+            DaysBack = 1, SettledAfterDays = 21, HotZoneKeyStrategy = AgsiHotKeyStrategy.RunDate
+        };
+        var provider = new AgsiStorageWorkUnitProvider(
+            settings, new FakeAgsiCountryProvider("de"), NullLogger.Instance);
+
+        var u = Assert.Single(await provider.GetWorkUnitsAsync(SlotContext()));
+
+        Assert.Equal(new DateOnly(2026, 11, 27), u.Date);   // window: start is CET 11-28, newest = runDate - 1
+        Assert.EndsWith(":run=20261127", u.Key);             // token: slot is CET 11-27
+    }
+
     [Fact]
     public async Task Enumerate_ProducesCountriesTimesWindow_OverExpectedDateRange()
     {

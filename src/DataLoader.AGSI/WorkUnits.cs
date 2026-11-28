@@ -61,9 +61,10 @@ public sealed class AgsiEntitiesWorkUnitProvider : IWorkUnitProvider<AgsiEntitie
 
     public Task<IReadOnlyList<AgsiEntitiesWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context)
     {
-        var runDate = AgsiTime.CetToday(context.StartedAtUtc);
+        // Hot token follows the scheduled slot (else the start time).
+        var slotDate = AgsiTime.CetToday(context.ScheduleClockUtc);
         var hot = _settings.HotZoneKeyStrategy == AgsiHotKeyStrategy.RunDate
-            ? runDate.ToString("yyyyMMdd", Inv)
+            ? slotDate.ToString("yyyyMMdd", Inv)
             : context.RunId.ToString("N");
 
         var unit = new AgsiEntitiesWorkUnit { KeyValue = $"agsi:entities:run={hot}" };
@@ -107,7 +108,7 @@ public sealed class AgsiStorageWorkUnitProvider : IWorkUnitProvider<AgsiStorageW
         var window = AgsiTime.ResolveWindow(context.StartedAtUtc, _settings.DaysBack);
 
         var hot = _settings.HotZoneKeyStrategy == AgsiHotKeyStrategy.RunDate
-            ? window.RunDate.ToString("yyyyMMdd", Inv)
+            ? AgsiTime.CetToday(context.ScheduleClockUtc).ToString("yyyyMMdd", Inv) // token: slot; window/age stay on start
             : context.RunId.ToString("N");
 
         var units = new List<AgsiStorageWorkUnit>(window.DaysBack * countries.Count);

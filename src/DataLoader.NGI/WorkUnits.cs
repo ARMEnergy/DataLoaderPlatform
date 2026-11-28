@@ -73,8 +73,9 @@ public sealed class NgiLocationsWorkUnitProvider : IWorkUnitProvider<NgiLocation
 
     public Task<IReadOnlyList<NgiLocationsWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context)
     {
-        var runDate = NgiTime.CentralToday(context.StartedAtUtc);
-        var hot = NgiTime.HotToken(_settings.HotZoneKeyStrategy, runDate, context.RunId);
+        // Hot token follows the scheduled slot (else the start time).
+        var slotDate = NgiTime.CentralToday(context.ScheduleClockUtc);
+        var hot = NgiTime.HotToken(_settings.HotZoneKeyStrategy, slotDate, context.RunId);
 
         var unit = new NgiLocationsWorkUnit { KeyValue = $"ngi:locations:run={hot}" };
         _logger.LogDebug("[NGI BidWeekLocations] enumerated 1 work unit (key={Key})", unit.KeyValue);
@@ -109,7 +110,8 @@ public sealed class NgiBidWeekWorkUnitProvider : IWorkUnitProvider<NgiBidWeekWor
     {
         // Single source of truth for the window — shared with NgiLoadValidator (design §3.2).
         var window = NgiTime.ResolveWindow(context.StartedAtUtc, _settings.DaysBack);
-        var hot = NgiTime.HotToken(_settings.HotZoneKeyStrategy, window.RunDate, context.RunId);
+        // Token: the slot's Central date; the window and ages stay on the start time.
+        var hot = NgiTime.HotToken(_settings.HotZoneKeyStrategy, NgiTime.CentralToday(context.ScheduleClockUtc), context.RunId);
 
         // ⚠ CLAMPED, like DaysBack is inside ResolveWindow. A negative SettledAfterDays would make
         // `age > SettledAfterDays` true for EVERY candidate date — the whole window settles on a stable

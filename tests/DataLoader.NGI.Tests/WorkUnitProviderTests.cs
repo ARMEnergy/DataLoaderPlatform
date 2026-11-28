@@ -41,6 +41,35 @@ public class WorkUnitProviderTests
     private static Task<IReadOnlyList<NgiLocationsWorkUnit>> Locations(NgiSettings settings, LoaderRunContext? ctx = null) =>
         new NgiLocationsWorkUnitProvider(settings, NullLogger.Instance).GetWorkUnitsAsync(ctx ?? Context());
 
+    // Start 06:10Z on 11-28 is 00:10 Central 11-28; the slot 23:30-06:00 is still Central 11-27.
+    private static LoaderRunContext SlotContext() => new()
+    {
+        RunId = Guid.NewGuid(),
+        StartedAtUtc = new DateTime(2026, 11, 28, 6, 10, 0, DateTimeKind.Utc),
+        ScheduledAt = DateTimeOffset.Parse("2026-11-27T23:30:00-06:00"),
+        CancellationToken = CancellationToken.None
+    };
+
+    [Fact]
+    public async Task LocationsHotTokenFollowsTheScheduledSlotNotTheStartTime()
+    {
+        var units = await Locations(new NgiSettings { HotZoneKeyStrategy = NgiHotKeyStrategy.RunDate }, SlotContext());
+
+        Assert.Equal("ngi:locations:run=20261127", Assert.Single(units).Key);
+    }
+
+    [Fact]
+    public async Task BidWeekHotTokenFollowsTheSlotButTheWindowKeepsTheStartTime()
+    {
+        var units = await BidWeek(
+            new NgiSettings { DaysBack = 1, SettledAfterDays = 60, HotZoneKeyStrategy = NgiHotKeyStrategy.RunDate },
+            SlotContext());
+
+        var u = Assert.Single(units);
+        Assert.Equal(new DateOnly(2026, 11, 28), u.IssueDate);        // window: start's Central date
+        Assert.Equal("ngi:bidweek:20261128:run=20261127", u.Key);     // token: slot's Central date
+    }
+
     private static string Stamp(DateOnly d) => d.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
 
     // ================================================== window bounds: [runDate-(DaysBack-1) .. runDate]
