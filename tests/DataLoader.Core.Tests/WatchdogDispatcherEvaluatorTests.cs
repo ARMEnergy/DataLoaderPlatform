@@ -89,6 +89,40 @@ public class WatchdogDispatcherEvaluatorTests
         var r = WatchdogDispatcherEvaluator.Evaluate(DispatcherSnapshot.NoPasses(Now), Settings);
         Assert.Null(r.Silent);
         Assert.Empty(r.Failures);
+        Assert.Empty(r.Healed);
+    }
+
+    [Fact]
+    public void LastCompleted_GivenInUtc_IsLabelledWithTheCentralWallClock()
+    {
+        var utc = Now.AddMinutes(-20).ToOffset(TimeSpan.Zero);
+        var r = WatchdogDispatcherEvaluator.Evaluate(Snap(utc), Settings);
+        Assert.Contains("09:40 Central", r.Silent!.Line);
+        Assert.Contains("for 20 min", r.Silent.Line);
+    }
+
+    [Fact]
+    public void LastCompleted_FifteenMinutesThirtySecondsAgo_IsNotSilent()
+    {
+        var r = WatchdogDispatcherEvaluator.Evaluate(Snap(Now.AddMinutes(-15).AddSeconds(-30)), Settings);
+        Assert.Null(r.Silent);
+    }
+
+    [Fact]
+    public void QueuedRequest_ExactlyAtTheThreshold_IsNotSilent()
+    {
+        var queued = new OldestQueuedRequest(41, "Platts", "OnDemand", Now.AddMinutes(-15), 1);
+        var r = WatchdogDispatcherEvaluator.Evaluate(Snap(Now.AddMinutes(-3), queued: queued), Settings);
+        Assert.Null(r.Silent);
+    }
+
+    [Fact]
+    public void NoCompletedPassAndNoStartedPass_SaysSoWithoutALastStarted()
+    {
+        var r = WatchdogDispatcherEvaluator.Evaluate(
+            new DispatcherSnapshot(true, Now, null, null, null, Array.Empty<DispatchEvent>()), Settings);
+        Assert.Contains("no dispatcher pass has ever completed", r.Silent!.Line);
+        Assert.DoesNotContain("(last pass started", r.Silent.Line);
     }
 
     [Fact]

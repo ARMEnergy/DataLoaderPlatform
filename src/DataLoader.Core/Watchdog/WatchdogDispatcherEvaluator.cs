@@ -23,13 +23,13 @@ public static class WatchdogDispatcherEvaluator
                 ? $"no dispatcher pass has ever completed (last pass started {Central(started)})"
                 : "no dispatcher pass has ever completed");
         }
-        else if (snapshot.DbNow - lastDone > TimeSpan.FromMinutes(silentAfter))
+        else if (Minutes(snapshot.DbNow - lastDone) > silentAfter)
         {
             reasons.Add($"no dispatcher pass has completed for {Minutes(snapshot.DbNow - lastDone)} min " +
                         $"(last completed {Central(lastDone)}; threshold {silentAfter} min)");
         }
 
-        if (snapshot.OldestQueued is { } q && snapshot.DbNow - q.RequestedAt > TimeSpan.FromMinutes(queuedTooLong))
+        if (snapshot.OldestQueued is { } q && Minutes(snapshot.DbNow - q.RequestedAt) > queuedTooLong)
         {
             reasons.Add($"request {q.RequestId} ({q.LoaderName}, {q.RequestType}) has been queued for " +
                         $"{Minutes(snapshot.DbNow - q.RequestedAt)} min; {q.QueuedCount} request(s) queued " +
@@ -55,9 +55,9 @@ public static class WatchdogDispatcherEvaluator
             ordered.Where(e => e.Healed).ToList());
     }
 
-    /// <summary><c>2026-11-27 09:44 Central</c> — the value's own (Central) wall clock.</summary>
+    /// <summary><c>2026-11-27 09:44 Central</c> — the instant converted to the Central wall clock.</summary>
     internal static string Central(DateTimeOffset value) =>
-        value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " Central";
+        DataLoader.Core.Dispatcher.CentralTime.ToCentral(value).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " Central";
 
     private static int Minutes(TimeSpan span) => (int)Math.Floor(span.TotalMinutes);
 }
