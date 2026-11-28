@@ -25,6 +25,7 @@ public sealed class SqlDispatcherWatchRepository : IDispatcherWatchRepository
     internal const string ExistsSql = @"
 SELECT CASE WHEN OBJECT_ID(N'core.DispatcherPass', N'U') IS NOT NULL
              AND OBJECT_ID(N'core.LoaderRunRequest', N'U') IS NOT NULL
+             AND OBJECT_ID(N'core.RunRequestType', N'U') IS NOT NULL
              AND COL_LENGTH(N'core.LoaderRunRequest', N'LaunchRecordedAt') IS NOT NULL
             THEN 1 ELSE 0 END;";
 

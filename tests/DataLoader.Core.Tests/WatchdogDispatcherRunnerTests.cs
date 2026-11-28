@@ -91,6 +91,8 @@ public class WatchdogDispatcherRunnerTests
         Assert.Equal(0, await runner.RunAsync(default));
         Assert.DoesNotContain("DISPATCHER_SILENT", sink.Pass!.SignalsChecked);
         Assert.DoesNotContain("DISPATCH_FAILED", sink.Pass.SignalsDegraded);
+        Assert.DoesNotContain("DISPATCH_FAILED", sink.Pass.SignalsChecked);
+        Assert.DoesNotContain(sink.Pass.Findings, f => f.Signal.StartsWith("DISPATCH"));
         Assert.False(sink.Pass.DispatcherSwitchedOff);
     }
 
@@ -164,6 +166,52 @@ public class WatchdogDispatcherRunnerTests
         Assert.Contains("DISPATCH_FAILED", sink.Pass.SignalsDegraded);
         Assert.Contains(sink.Pass.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
         Assert.Contains(notifier.Report!.Degraded, d => d.StartsWith("dispatcher ("));
+    }
+
+    [Fact]
+    public async Task EvaluatorThrows_DegradesBoth_ExitZero()
+    {
+        var bad = new DispatchEvent(DispatchEventKind.RequestFailed, null, null, "NGX", "Scheduled", Now.AddMinutes(-20), "x", false);
+        var (runner, sink, _) = Build(new DispatcherRepo { Snapshot = Healthy(bad) }, true);
+        Assert.Equal(0, await runner.RunAsync(default));
+        Assert.Equal(WatchdogPassStatus.Degraded, sink.Pass!.Status);
+        Assert.Contains("DISPATCHER_SILENT", sink.Pass.SignalsDegraded);
+        Assert.Contains("DISPATCH_FAILED", sink.Pass.SignalsDegraded);
+        Assert.DoesNotContain("DISPATCHER_SILENT", sink.Pass.SignalsChecked);
+        Assert.Contains(sink.Pass.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+    }
+
+    [Fact]
+    public async Task VolumeEnabledWithoutNotify_DispatcherQueryFailure_IsStillEmailed()
+    {
+        var settings = Settings();
+        settings.DataVolume.Enabled = true;
+        settings.DataVolume.Notify = false;
+        var sink = new Sink();
+        var notifier = new Notifier();
+        var runner = new WatchdogRunner(new Repo(), notifier, sink, Options.Create(settings),
+            new DispatcherRepo { Throw = new InvalidOperationException("boom") },
+            Options.Create(new DispatcherSettings { Enabled = true }), NullLogger<WatchdogRunner>.Instance);
+
+        Assert.Equal(0, await runner.RunAsync(default));
+
+        Assert.Contains(notifier.Report!.Degraded, d => d.StartsWith("dispatcher ("));
+        Assert.DoesNotContain(notifier.Report.Degraded, d => d.StartsWith("row volume ("));
+    }
+
+    [Fact]
+    public async Task DispatcherSettingsNull_IsInactive_NoSnapshot()
+    {
+        var repo = new DispatcherRepo();
+        var sink = new Sink();
+        var runner = new WatchdogRunner(new Repo(), new Notifier(), sink, Options.Create(Settings()), repo,
+            null, NullLogger<WatchdogRunner>.Instance);
+
+        Assert.Equal(0, await runner.RunAsync(default));
+
+        Assert.Equal(0, repo.SnapshotCalls);
+        Assert.False(sink.Pass!.DispatcherSwitchedOff);
+        Assert.DoesNotContain("DISPATCHER_SILENT", sink.Pass.SignalsChecked);
     }
 
     private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<WatchdogRunner>

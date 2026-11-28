@@ -229,7 +229,11 @@ public sealed class WatchdogReport : INotificationPayload
                 if (!emitted.Add(CleanDetail(e.Detail))) continue;
                 var ids = same.Select(x => x.PassId ?? 0).ToList();
                 var cleaned = CleanDetail(e.Detail);
-                yield return $"Dispatcher passes {ids.Min()}-{ids.Max()} ({same.Count} passes, " +
+                var consecutive = ids.Max() - ids.Min() + 1 == ids.Count;
+                var idText = consecutive
+                    ? $"{ids.Min()}-{ids.Max()}"
+                    : string.Join(", ", ids.OrderBy(i => i));
+                yield return $"Dispatcher passes {idText} ({same.Count} passes, " +
                              $"{WatchdogDispatcherEvaluator.Central(same.Min(x => x.At))} to " +
                              $"{WatchdogDispatcherEvaluator.Central(same.Max(x => x.At))}) recorded the same errors" +
                              (cleaned.Length == 0 ? string.Empty : $": {cleaned}");

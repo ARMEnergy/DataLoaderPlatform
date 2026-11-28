@@ -29,6 +29,7 @@ public class SqlDispatcherWatchRepositoryContractTests
     {
         Assert.Contains("OBJECT_ID(N'core.DispatcherPass', N'U')", SqlDispatcherWatchRepository.ExistsSql);
         Assert.Contains("OBJECT_ID(N'core.LoaderRunRequest', N'U')", SqlDispatcherWatchRepository.ExistsSql);
+        Assert.Contains("OBJECT_ID(N'core.RunRequestType', N'U')", SqlDispatcherWatchRepository.ExistsSql);
         Assert.Contains("COL_LENGTH(N'core.LoaderRunRequest', N'LaunchRecordedAt')", SqlDispatcherWatchRepository.ExistsSql);
     }
 

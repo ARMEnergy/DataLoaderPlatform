@@ -92,6 +92,16 @@ public class WatchdogDispatcherReportTests
     }
 
     [Fact]
+    public void NonConsecutivePassErrors_ListTheIds()
+    {
+        DispatchEvent Pass(long id, int min) =>
+            new(DispatchEventKind.PassError, null, id, null, null, At.AddMinutes(min), "boom", false);
+        var m = new WatchdogReport().WithDispatcher(Result(false, Pass(10, 0), Pass(12, 10), Pass(50, 20))).BuildMessage();
+        Assert.Contains("Dispatcher passes 10, 12, 50 (3 passes,", m.Body);
+        Assert.DoesNotContain("passes 10-50", m.Body);
+    }
+
+    [Fact]
     public void OneFailure_IsSingular()
     {
         var m = new WatchdogReport().WithDispatcher(Result(false, Failed(5))).BuildMessage();
