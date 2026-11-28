@@ -256,14 +256,17 @@ public sealed class IHSPointLogicModule : ILoaderModule
 
                 // §B.3: gate on the per-endpoint US-Central-hour schedule. EnabledEndpoints stays the hard
                 // master; RunHoursCST is the cadence gate among enabled endpoints (the provider converts
-                // the UTC run-start to Central). A gated-off pipeline enumerates no work units and makes no
+                // the UTC schedule clock — the dispatcher slot, else the run start — to Central). A
+                // gated-off pipeline enumerates no work units and makes no
                 // HTTP call — it is logged and skipped, and is NOT counted as a failure (no synthetic
                 // failing result is fabricated).
                 if (!await schedule.ShouldRunAsync(pipeline.EndpointId, context.ScheduleClockUtc, context.CancellationToken).ConfigureAwait(false))
                 {
+                    var centralHour = TimeZoneInfo.ConvertTimeFromUtc(
+                        DateTime.SpecifyKind(context.ScheduleClockUtc, DateTimeKind.Utc), PlCentralTimeZone.Central).Hour;
                     logger.LogInformation(
-                        "IHSPointLogic endpoint {Endpoint} skipped — not scheduled for {Hour:00}Z (schedule is US Central)",
-                        pipeline.EndpointId, context.ScheduleClockUtc.Hour);
+                        "IHSPointLogic endpoint {Endpoint} skipped — not scheduled for {Hour:00}Z ({CentralHour:00} Central)",
+                        pipeline.EndpointId, context.ScheduleClockUtc.Hour, centralHour);
                     scheduleSkipped++;
                     continue;
                 }

@@ -108,6 +108,22 @@ public class ResumeKeyTests
         Assert.Equal("pl:SupplyAndDemand:20260818:run=2026081812", key);
     }
 
+    [Fact]
+    public void SnapshotProvider_ArchetypeB_DateSegmentIsTheStartsDataDate_SlotOnlyDrivesTheRunToken()
+    {
+        var provider = new PlSnapshotWorkUnitProvider(PlDescriptors.SupplyAndDemand, Settings(PlHotKeyStrategy.RunDate), NullLogger.Instance);
+        var context = new LoaderRunContext
+        {
+            RunId = FixedRunId,
+            StartedAtUtc = Utc(2026, 11, 28, 0, 10),
+            ScheduledAt = DateTimeOffset.Parse("2026-11-27T23:30:00+00:00"),
+            CancellationToken = CancellationToken.None
+        };
+
+        // The snapshot's data date (start) is 11-28; the slot (11-27) lives only in run=.
+        Assert.Equal("pl:SupplyAndDemand:20261128:run=20261127", SingleKey(provider, context));
+    }
+
     // ================================================================ Archetype D — hot hour-granular, settled UNCHANGED
 
     private static PlDiscoveryDatedFactWorkUnitProvider RegionDatedProvider(IHSPointLogicSettings settings)

@@ -212,18 +212,18 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
     /// <see cref="IceSettings.FullVersionCheckHoursCentral"/>, otherwise
     /// <see cref="IceSettings.VersionCheckDaysBack"/>, both clamped to <c>[0, DaysBack]</c>.
     /// </summary>
-    internal static int VersionCheckDays(IceSettings settings, DateTime startedAtUtc)
+    internal static int VersionCheckDays(IceSettings settings, DateTime clockUtc)
     {
         var daysBack = Math.Max(0, settings.DaysBack);
-        return IsFullVersionCheck(settings, startedAtUtc)
+        return IsFullVersionCheck(settings, clockUtc)
             ? daysBack
             : Math.Clamp(settings.VersionCheckDaysBack, 0, daysBack);
     }
 
-    /// <summary>True when a run for the slot at <paramref name="startedAtUtc"/> (the scheduled time, else the start) checks the whole window.</summary>
-    internal static bool IsFullVersionCheck(IceSettings settings, DateTime startedAtUtc) =>
+    /// <summary>True when a run for the slot (else start) time <paramref name="clockUtc"/> checks the whole window.</summary>
+    internal static bool IsFullVersionCheck(IceSettings settings, DateTime clockUtc) =>
         settings.FullVersionCheckHoursCentral is { Count: > 0 } hours &&
-        hours.Contains(IceTime.CentralHour(startedAtUtc));
+        hours.Contains(IceTime.CentralHour(clockUtc));
 
     /// <summary>
     /// The run-varying component of a hot key under the clock strategies. UTC in every

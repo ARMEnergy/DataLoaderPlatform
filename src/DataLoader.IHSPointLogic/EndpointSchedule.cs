@@ -22,7 +22,8 @@ namespace DataLoader.IHSPointLogic;
 /// </summary>
 public interface IPlEndpointSchedule
 {
-    Task<bool> ShouldRunAsync(string endpointId, DateTime runStartedUtc, CancellationToken cancellationToken);
+    /// <param name="clockUtc">The run's schedule clock in UTC: the dispatcher slot, else the start time.</param>
+    Task<bool> ShouldRunAsync(string endpointId, DateTime clockUtc, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -69,7 +70,7 @@ public sealed class SqlPlEndpointSchedule : IPlEndpointSchedule
         _logger = logger;
     }
 
-    public async Task<bool> ShouldRunAsync(string endpointId, DateTime runStartedUtc, CancellationToken cancellationToken)
+    public async Task<bool> ShouldRunAsync(string endpointId, DateTime clockUtc, CancellationToken cancellationToken)
     {
         var schedule = await GetOrLoadAsync(cancellationToken).ConfigureAwait(false);
 
@@ -77,10 +78,11 @@ public sealed class SqlPlEndpointSchedule : IPlEndpointSchedule
         if (!schedule.TryGetValue(endpointId, out var hours))
             return true;
 
-        // RunHoursCST is US Central (DST-aware): convert the UTC run-start to Central before the
-        // hour lookup (design §B.2). The hot resume key deliberately stays UTC — only the gate converts.
+        // RunHoursCST is US Central (DST-aware): convert the UTC schedule clock (slot, else start) to
+        // Central before the hour lookup (design §B.2). The hot resume key deliberately stays UTC — only
+        // the gate converts.
         var centralTime = TimeZoneInfo.ConvertTimeFromUtc(
-            DateTime.SpecifyKind(runStartedUtc, DateTimeKind.Utc), PlCentralTimeZone.Central);
+            DateTime.SpecifyKind(clockUtc, DateTimeKind.Utc), PlCentralTimeZone.Central);
         return hours.Contains(centralTime.Hour);
     }
 

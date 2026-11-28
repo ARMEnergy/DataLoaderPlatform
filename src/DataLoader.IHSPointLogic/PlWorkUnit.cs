@@ -104,6 +104,9 @@ public sealed class PlSnapshotWorkUnitProvider : IWorkUnitProvider<PlWorkUnit>
         var isFact = _d.Archetype == PlArchetype.GoForwardSnapshot;
         var reportDate = _d.ReportDateBasis == PlReportDateBasis.StampUtcRunDate ? (DateOnly?)runDate : null;
 
+        // The key's date segment (B) is the snapshot's DATA date = the run's START date; only the
+        // `run=` token follows the scheduled slot. A 23:30 slot started at 00:10 is therefore
+        // `...:<start date>:run=<slot date>`: the date is what the rows are stamped with.
         var unit = new PlWorkUnit
         {
             EndpointId = _d.EndpointId,
