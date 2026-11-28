@@ -57,13 +57,24 @@ public static class ScheduledTime
         return at;
     }
 
-    /// <summary>The raw value for a log line: at most 64 characters, control characters shown as '?'.</summary>
+    /// <summary>
+    /// The raw value for a log line: at most 64 characters; control characters and the Unicode line and
+    /// paragraph separators (which can also break a log line) shown as '?'.
+    /// </summary>
     private static string Sanitise(string raw)
     {
         var cut = raw.Length > 64 ? raw[..64] : raw;
         return string.Create(cut.Length, cut, static (span, src) =>
         {
-            for (var i = 0; i < src.Length; i++) span[i] = char.IsControl(src[i]) ? '?' : src[i];
+            for (var i = 0; i < src.Length; i++)
+            {
+                var c = src[i];
+                var category = char.GetUnicodeCategory(c);
+                var unsafeChar = char.IsControl(c)
+                    || category is System.Globalization.UnicodeCategory.LineSeparator
+                                or System.Globalization.UnicodeCategory.ParagraphSeparator;
+                span[i] = unsafeChar ? '?' : c;
+            }
         });
     }
 }

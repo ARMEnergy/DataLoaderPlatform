@@ -106,16 +106,18 @@ public sealed class PlatformHost
         _logger.LogInformation("Run {RunId} starting with {Count} loaders: {Names}",
             runId, enabled.Count, string.Join(", ", enabled.Select(m => m.LoaderId)));
 
-        // Resolved before the run row opens so nothing new runs between BeginRunAsync and the try/finally.
+        // Resolved before the run row opens, so nothing that can fail is added between BeginRunAsync and
+        // the try/finally. (SweepStaleLoadLogsAsync still runs in that gap, but it catches its own errors.)
         var scheduledAt = ScheduledTime.Resolve(
             ReadEnvironment(ScheduledTime.VariableName), startedAt, enabled.Count, out var scheduledWarning);
         if (scheduledWarning is not null)
             _logger.LogWarning("{Warning}", scheduledWarning);
         else if (scheduledAt is { } slot)
             _logger.LogInformation(
-                "Run {RunId} is for the slot {Slot:yyyy-MM-dd HH:mm} Central ({Variable}), started {Late:0} min after the slot",
+                "Run {RunId} is for the slot {Slot:yyyy-MM-dd HH:mm} Central ({Variable}), started {Late} min after the slot",
                 runId, slot, ScheduledTime.VariableName,
-                (startedAt - slot.UtcDateTime).TotalMinutes);
+                // Whole minutes first, so a sliver below zero never prints as "-0".
+                (int)Math.Round((startedAt - slot.UtcDateTime).TotalMinutes, MidpointRounding.AwayFromZero));
 
         await _runLog.BeginRunAsync(runId, cancellationToken).ConfigureAwait(false);
         var staleRowsClosed = await SweepStaleLoadLogsAsync(runId, cancellationToken).ConfigureAwait(false);

@@ -104,8 +104,29 @@ public class ScheduledTimeTests
         Assert.Contains("bad??value", warning);
         Assert.DoesNotContain(new string('x', 56), warning); // 64 chars shown, 10 used by "bad??value"
 
-        Assert.Null(ScheduledTime.Resolve(raw, Start, 2, out warning));
-        Assert.DoesNotContain("\n", warning);
+    }
+
+    [Fact]
+    public void Warning_ReplacesUnicodeLineAndParagraphSeparators()
+    {
+        // LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029): not char.IsControl.
+        var ls = char.ConvertFromUtf32(0x2028);
+        var ps = char.ConvertFromUtf32(0x2029);
+        var raw = "a" + ls + "b" + ps + "c";
+        Assert.Null(ScheduledTime.Resolve(raw, Start, 1, out var warning));
+        Assert.DoesNotContain(ls, warning);
+        Assert.DoesNotContain(ps, warning);
+        Assert.Contains("a?b?c", warning);
+    }
+
+    [Fact]
+    public void TwoLoaderWarning_ShowsTheValidValueItWasGiven()
+    {
+        // A VALID slot, so the run reaches the "loaders" branch rather than the format check.
+        const string valid = "2026-11-27T21:30:00-06:00";
+        Assert.Null(ScheduledTime.Resolve(valid, Start, 2, out var warning));
+        Assert.Contains("2 loaders", warning);
+        Assert.Contains(valid, warning);
     }
 
     [Fact]
