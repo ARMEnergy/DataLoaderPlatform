@@ -147,6 +147,44 @@ public class BuildServiceProviderTests
         Assert.NotNull(services.GetRequiredService<DataLoader.Core.Dispatcher.DispatcherRunner>());
     }
 
+    [Fact]
+    public void WatchdogRunner_AndSink_AreBuiltWithTheDispatcherReads()
+    {
+        var configuration = Config(
+            ("Platform:LoadLogConnectionString", "Server=.;Database=x;Integrated Security=true"),
+            ("Platform:Notifications:Enabled", "false"));
+
+        using var services = Program.BuildServiceProvider(
+            configuration,
+            Array.Empty<ILoaderModule>(),
+            Array.Empty<string>(),
+            NullLogger.Instance);
+
+        var runner = services.GetRequiredService<DataLoader.Core.Watchdog.WatchdogRunner>();
+        var sink = services.GetRequiredService<DataLoader.Core.Watchdog.IWatchdogFindingSink>();
+
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var runnerType = typeof(DataLoader.Core.Watchdog.WatchdogRunner);
+        Assert.NotNull(runnerType.GetField("_dispatcherRepository", flags)!.GetValue(runner));
+        Assert.NotNull(runnerType.GetField("_dispatcherSettings", flags)!.GetValue(runner));
+        Assert.NotNull(sink.GetType().GetField("_dispatcherRepository", flags)!.GetValue(sink));
+    }
+
+    [Fact]
+    public void ShippedAppsettings_BindsWatchdogDispatcherThresholds()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "DataLoader.Host", "appsettings.json");
+        var config = new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(path), optional: false).Build();
+        var settings = new DataLoader.Core.Watchdog.WatchdogSettings();
+        config.GetSection(DataLoader.Core.Watchdog.WatchdogSettings.SectionName).Bind(settings);
+
+        Assert.Equal(15, settings.Dispatcher.SilentAfterMinutes);
+        Assert.Equal(15, settings.Dispatcher.QueuedTooLongMinutes);
+        Assert.Equal(10, settings.Dispatcher.LaunchLostAfterMinutes);
+        Assert.Equal(2, settings.Dispatcher.ReportWindowHours);
+    }
+
     /// <summary>
     /// A fully valid, enabled config must resolve the real transport — the
     /// degrade path must not fire on a config that is actually fine.

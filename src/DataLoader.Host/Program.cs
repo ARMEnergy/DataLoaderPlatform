@@ -394,6 +394,10 @@ internal static class Program
         // Watchdog.
         services.Configure<WatchdogSettings>(configuration.GetSection(WatchdogSettings.SectionName));
         services.AddSingleton<IWatchdogRepository, SqlWatchdogRepository>();
+        // Dispatcher signals (DISPATCHER_SILENT / DISPATCH_FAILED). Registering this is what makes DI pick the
+        // WatchdogRunner / WatchdogFindingSink constructors that take it; Platform:Dispatcher:Enabled and the
+        // first core.DispatcherPass row decide at run time whether the signals are active.
+        services.AddSingleton<IDispatcherWatchRepository, SqlDispatcherWatchRepository>();
         // Findings persistence (sql/Core/007). Always registered; WatchdogRunner checks
         // Platform:Watchdog:PersistFindings, so it can be switched off without a redeploy.
         services.AddSingleton<IWatchdogFindingStore, SqlWatchdogFindingStore>();
