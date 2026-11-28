@@ -143,6 +143,7 @@ public sealed class MisoModule : ILoaderModule
         {
             RunId = context.RunId,
             StartedAtUtc = context.StartedAtUtc,
+            ScheduledAt = context.ScheduledAt,
             DateFrom = context.DateFrom,
             DateTo = context.DateTo,
             RunDeadlineToken = context.RunDeadlineToken,

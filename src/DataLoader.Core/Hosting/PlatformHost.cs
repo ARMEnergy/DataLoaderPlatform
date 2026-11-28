@@ -31,6 +31,9 @@ public sealed class PlatformHost
     private readonly PlatformSettings _settings;
     private readonly ILogger<PlatformHost> _logger;
 
+    /// <summary>Test seam: reads an environment variable. Production reads the process environment.</summary>
+    internal Func<string, string?> ReadEnvironment { get; init; } = Environment.GetEnvironmentVariable;
+
     public PlatformHost(
         IServiceProvider services,
         IReadOnlyList<ILoaderModule> modules,
@@ -106,7 +109,17 @@ public sealed class PlatformHost
         await _runLog.BeginRunAsync(runId, cancellationToken).ConfigureAwait(false);
         var staleRowsClosed = await SweepStaleLoadLogsAsync(runId, cancellationToken).ConfigureAwait(false);
 
-        var context = BuildContext(runId, startedAt, cancellationToken);
+        var scheduledAt = ScheduledTime.Resolve(
+            ReadEnvironment(ScheduledTime.VariableName), startedAt, enabled.Count, out var scheduledWarning);
+        if (scheduledWarning is not null)
+            _logger.LogWarning("{Warning}", scheduledWarning);
+        else if (scheduledAt is { } slot)
+            _logger.LogInformation(
+                "Run {RunId} is for the slot {Slot:yyyy-MM-dd HH:mm} Central ({Variable}), started {Late:0} min late",
+                runId, slot, ScheduledTime.VariableName,
+                Math.Max(0, (startedAt - slot.UtcDateTime).TotalMinutes));
+
+        var context = BuildContext(runId, startedAt, scheduledAt, cancellationToken);
         var results = new List<LoaderRunResult>();
         var resultsLock = new object();
         var allSucceeded = false;
@@ -246,6 +259,7 @@ public sealed class PlatformHost
         {
             RunId = runId,
             StartedAtUtc = startedAt,
+            ScheduledAt = runContext.ScheduledAt,
             DateFrom = runContext.DateFrom,
             DateTo = runContext.DateTo,
             CancellationToken = loaderCts.Token,
@@ -300,7 +314,7 @@ public sealed class PlatformHost
         return _modules.Where(m => set.Contains(m.LoaderId)).ToList();
     }
 
-    private LoaderRunContext BuildContext(Guid runId, DateTime startedAt, CancellationToken ct)
+    private LoaderRunContext BuildContext(Guid runId, DateTime startedAt, DateTimeOffset? scheduledAt, CancellationToken ct)
     {
         DateTime? from = null, to = null;
         if (_settings.DefaultDaysBackStart.HasValue)
@@ -310,7 +324,7 @@ public sealed class PlatformHost
 
         return new LoaderRunContext
         {
-            RunId = runId, StartedAtUtc = startedAt, DateFrom = from, DateTo = to,
+            RunId = runId, StartedAtUtc = startedAt, ScheduledAt = scheduledAt, DateFrom = from, DateTo = to,
             CancellationToken = ct
         };
     }
