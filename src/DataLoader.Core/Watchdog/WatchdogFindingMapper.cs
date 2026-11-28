@@ -622,7 +622,7 @@ public static class WatchdogFindingMapper
 
     /// <summary>
     /// Request and pass ids of open <c>DISPATCH_FAILED</c> findings NOT detected this pass — the ones about to
-    /// close, whose reason needs <c>IDispatcherWatchRepository.ResolveAsync</c>. Unparseable keys are left
+    /// close, whose reason needs <see cref="IDispatcherWatchRepository.ResolveAsync"/>. Unparseable keys are left
     /// out (they close <c>AgedOutUnresolved</c>).
     /// </summary>
     public static (IReadOnlyList<long> RequestIds, IReadOnlyList<long> PassIds) DispatchFailedToResolve(
