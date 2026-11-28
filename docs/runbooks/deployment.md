@@ -205,9 +205,12 @@ the whole time. There is no partial/broken state for a scheduled task to hit.
 
 A release now carries `Platform:RunDeadlineMinutes` for all 23 loaders; they apply immediately, to Task Scheduler
 and manual runs too (lift one for a manual backfill with `DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` in
-that console). A release does not regenerate launchers, so `scripts\Generate-Launchers.ps1` must be re-run once on
-the server to create `Dispatcher.cmd` before `\DLP\Dispatcher` is registered. Order and cutover:
-`docs/runbooks/loader-dispatcher.md`.
+that console; in PowerShell `$env:DATALOADER_Platform__RunDeadlineMinutes__EIA = '0'`). A release does not
+regenerate launchers, so `Dispatcher.cmd` must be created once on the server, before `\DLP\Dispatcher` is registered,
+with `& C:\ETL_Tools\DataLoaderPlatform\scripts\Generate-Launchers.ps1 -PlatformRoot C:\ETL_Tools\DataLoaderPlatform
+-LoaderNames Dispatcher`. That writes only `Dispatcher.cmd` and `Watchdog.cmd`. A bare call (no `-LoaderNames`)
+rewrites EVERY `*.cmd`, and the template changed, so do not do that while any loader runs (see "When something
+fails" below). Order and cutover: `docs/runbooks/loader-dispatcher.md`.
 
 ## Rollback
 
@@ -235,8 +238,8 @@ exist without the other, or without launchers regenerated. The script's error
 message says exactly what state was reached. Nothing in `Loader\` was
 touched, so the OLD launchers (if not yet regenerated) still work exactly as
 before — there is no outage. Fix the reported problem and re-run; re-running
-`scripts\Generate-Launchers.ps1` directly is always safe (it is a verbatim
-copy of the template, nothing more).
+`C:\ETL_Tools\DataLoaderPlatform\scripts\Generate-Launchers.ps1` directly is safe only for launchers that are not
+running (see the next warning about a running `.cmd`); prefer `-LoaderNames`.
 
 **A deploy's smoke test fails.** Production keeps running the old release;
 nothing changed. Check the failure message (it includes the tail of the
@@ -272,11 +275,14 @@ investigate that process first — do not manually delete a release folder
 something might still be running from.
 
 **You need to add a launcher for a brand-new loader.** Run
-`scripts\Generate-Launchers.ps1 -LoaderNames <NewLoaderName>` — it is safe to
-run any time, live, without a quiet window (unlike the one-time migration):
-it only ever adds or overwrites `.cmd` files whose content never depends on
-when they are written, and nothing currently running reads a `.cmd` file
-mid-run (a scheduled task reads it once, at launch, each time it fires).
+`C:\ETL_Tools\DataLoaderPlatform\scripts\Generate-Launchers.ps1 -PlatformRoot C:\ETL_Tools\DataLoaderPlatform
+-LoaderNames <NewLoaderName>`. It writes that launcher plus `Watchdog.cmd` and `Dispatcher.cmd` (always included).
+⚠ `cmd.exe` re-reads a running batch file from its saved byte offset, so overwriting a `.cmd` while it is running
+makes it read the new bytes at the old offset: a broken fragment, or an unrequested second run. Regenerating is
+therefore safe only for launchers that are not running. Prefer `-LoaderNames`; a call without it rewrites every
+`*.cmd` on the server. Before writing `Watchdog.cmd` check `\DLP\Watchdog` is idle:
+`(Get-ScheduledTask -TaskPath '\DLP\' -TaskName Watchdog).State -ne 'Running'`, and likewise that the
+dispatcher is not mid-pass once it exists.
 
 ## Open question for the reviewer
 

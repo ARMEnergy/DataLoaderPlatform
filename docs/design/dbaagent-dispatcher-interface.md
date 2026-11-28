@@ -16,7 +16,20 @@ EXEC core.usp_RequestLoaderRun @LoaderName = N'<Loader>', @Reason = N'<text>', @
 Errors (THROW numbers): 51001 pass exactly one of `@LoaderName`/`@LoaderId`; 51002 unknown loader (name compared
 exactly); 51003 the loader has no `core.LoaderSchedule` row; 51004 its schedule is disabled
 (`IsEnabled = 0`); 51005 it already has a Queued request. One OnDemand request per loader at a time. The dispatcher
-starts it on its next pass (within about 5 minutes), for loaders on source 1 or 2.
+starts it on its next pass (within about 5 minutes), for loaders on source 1 or 2. 51005 also covers "kept colliding
+with a queued request; try again".
+
+**Do NOT call `core.usp_RequestLoaderRun` inside a transaction** (`sql/Core/010`: SNAPSHOT isolation or an outer
+transaction breaks its duplicate-key retry). When `@ProposalId` is NULL the proc reads
+`SESSION_CONTEXT(N'DbaAgent.ProposalId')`, so DbaAgent may set that instead of passing the parameter.
+
+**Precondition reads** before proposing a rerun (spec B section 9), all read-only:
+
+- the schedule row is enabled: `core.LoaderSchedule.IsEnabled = 1` (else 51004);
+- no Queued request: no `core.LoaderRunRequest` row for the loader with `RunRequestStatusId = 1` (else 51005);
+- no open run: no `core.LoaderRun` row for it still open (`StartedAtUtc` is UTC);
+- the lock is free: `DECLARE @r BIT; EXEC core.usp_IsLoaderRunning @LoaderName = '<Loader>', @IsRunning = @r OUTPUT;`
+  (`@LoaderName VARCHAR(150)`, `@IsRunning BIT OUTPUT`; 1 = the loader's app lock is held, so it is running).
 
 Request status lifecycle (`core.LoaderRunRequest.RunRequestStatusId`): 1 Queued, then 2 Started (a launch is recorded
 in `LaunchRecordedAt`), or 3 Skipped, or 4 Failed. `Detail` says why for Skipped and Failed.
@@ -28,11 +41,15 @@ Every 5-10 minutes from DbaAgent's own schedule:
 ```sql
 USE DataLoaderPlatform;
 GO
-SELECT MAX(StartedAt) FROM core.DispatcherPass;
+SELECT CASE WHEN MAX(StartedAt) IS NULL OR DATEDIFF(MINUTE, MAX(StartedAt), SYSDATETIMEOFFSET()) > 15
+            THEN 1 ELSE 0 END AS Alert
+  FROM core.DispatcherPass;
 ```
 
-Alert if it is older than 15 minutes (or NULL). The dispatcher runs every 5 minutes. This is the first line of defence;
-the watchdog's `DISPATCHER_SILENT` is the second (spec A.8).
+`Alert = 1` when the newest pass is older than 15 minutes (or there is none). The dispatcher runs every 5 minutes.
+This is the first line of defence; the watchdog's `DISPATCHER_SILENT` is the second (spec A.8).
+`StartedAt` is a Central `datetimeoffset`: compare it only with `SYSDATETIMEOFFSET()`. `GETDATE()` or a `datetime`
+comparison would read it as +00:00 and be 5-6 hours off, so the check would never alert.
 
 ## 3. New watchdog signals
 

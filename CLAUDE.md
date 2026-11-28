@@ -17,7 +17,8 @@ one write is not approval for the next one.
   are still writes to production
 - `scripts\Release.ps1` (except `-DryRun`/`-SelfTest`), `scripts\Deploy-Release.ps1`,
   `scripts\Migrate-ToReleases.ps1`, `scripts\Switch-LoadersToDispatcher.ps1` (except
-  `-DryRun`/`-SelfTest`), `Register-ScheduledTask`, and the legacy `scripts\Publish-ToProd.ps1` /
+  `-DryRun`/`-SelfTest`), `Register-ScheduledTask`, `scripts\Generate-Launchers.ps1` against
+  the real platform root, `EXEC core.usp_RequestLoaderRun` (it starts a loader), and the legacy `scripts\Publish-ToProd.ps1` /
   `-p:DeployToProd=true` / `/publish-to-prod`
 - any SQL that is not a `SELECT`: `INSERT`/`UPDATE`/`DELETE`/`MERGE`, any DDL, and
   **`EXEC` of a proc that mutates** (a stored-procedure call is easy to mistake for a
@@ -231,6 +232,7 @@ C:\ETL_Tools\DataLoaderPlatform\
     scripts\          synced from the repo on every Release.ps1 run
     <Loader>.cmd      generated from scripts\templates\Launcher.cmd.template; reads current.txt
     Watchdog.cmd      the same template under another name (passes --watchdog)
+    Dispatcher.cmd    the same template under another name (passes --dispatch)
     Log\<Loader>.log  per-loader stdout, the ONLY place stack traces exist
     files\            ICE's download cache, shared across releases
     Loader\           LEGACY: no launcher uses it since the migration (fallback only)
@@ -263,6 +265,8 @@ Scheduled tasks live under **`\DLP\`** in Task Scheduler on `ARMH-OPSDB01`; the 
 env var set to `C:\ETL_Tools\DataLoaderPlatform`. The launcher resolves `current.txt`,
 refuses to run if it is missing or names a folder without the exe, then runs
 `cd /d Releases\<release>` and `.\DataLoader.Host.exe <LoaderName> >> Log\<LoaderName>.log 2>&1`.
+After the dispatcher cutover (`docs/runbooks/loader-dispatcher.md`) the per-loader `\DLP\` tasks
+are disabled and `\DLP\Dispatcher` launches `<Loader>.cmd` itself.
 There is **no SQL Agent job**; `msdb` has none. Each run passes ONE loader as argv, so a run
 row can name a single loader regardless of `Platform:EnabledLoaders`. Logging is
 console-only (`Program.cs`).

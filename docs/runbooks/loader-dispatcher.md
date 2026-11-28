@@ -17,13 +17,17 @@ Everything not so marked is a read.
   `core.LoaderScheduleCron` (a fixed Central wall clock) and the queue in `core.LoaderRunRequest`;
 - turns due cron slots of source-2 loaders into requests (types Scheduled and CatchUp) and picks up OnDemand requests
   (`core.usp_RequestLoaderRun`) for loaders of either source;
-- starts each loader as its own process (`DataLoader.Host.exe <Loader>`, through the loader's own launcher), with
-  `DLP_SCHEDULED_AT` (the slot) and `DLP_REQUEST_ID` in its environment;
-- kills a run at its `KillAfterAt`, which is the run deadline plus `Platform:Dispatcher:KillGraceMinutes` (15);
+- starts each **source-2** loader as its own process (`DataLoader.Host.exe <Loader>`, through the loader's own
+  launcher), with `DLP_SCHEDULED_AT` (the slot) and `DLP_REQUEST_ID` in its environment;
+- kills a source-2 run at its `KillAfterAt`, which is the run deadline plus `Platform:Dispatcher:KillGraceMinutes`
+  (15). The process launch, the `DLP_*` variables, the process id and the kill apply to source 2 ONLY: an OnDemand
+  request for a **source-1** loader is started by running its `\DLP\<Loader>` task (`DispatcherRunner.cs`), with no
+  variables, no process id and no kill;
 - records itself in `core.DispatcherPass` (the heartbeat).
 
 It never loads data and never takes a loader lock: the loader's own SQL app lock still prevents two runs of one
-loader. Exit codes: 0 pass completed, 1 error, 2 cancelled. Settings: `Platform:Dispatcher` in `appsettings.json`
+loader. Exit codes: 0 pass completed (also when the dispatcher is disabled or another pass holds the lock), 1 error
+(also when any request Failed), 2 cancelled. Settings: `Platform:Dispatcher` in `appsettings.json`
 (`Enabled`, `OnTimeToleranceMinutes` 10, `MaxStartsPerPass` 10, `PassRetentionDays` 30, `KillGraceMinutes` 15,
 `TaskStartConfirmSeconds` 30).
 
@@ -33,10 +37,23 @@ OnDemand requests. After the cutover the dispatcher starts the loaders and the `
 ## 2. Deploy order (owner)
 
 1. SQL `sql/Core/007`, `010`, `011`: **DONE on PROD 2026-11-27 (verified).**
-2. Release with the dispatcher: `.\scripts\Release.ps1 -DryRun`, then `.\scripts\Release.ps1` (owner only).
-3. On the server (owner only): `.\scripts\Generate-Launchers.ps1 -PlatformRoot C:\ETL_Tools\DataLoaderPlatform`. A
-   release does NOT regenerate launchers, so this is the only way `Dispatcher.cmd` appears. Then check that
-   `C:\ETL_Tools\DataLoaderPlatform\Dispatcher.cmd` exists (a read).
+2. Release with the dispatcher, from the repo on a dev machine, after the PR (`feature/loader-dispatcher` into
+   `integration/all-loaders`) is merged to master and pushed (`Release.ps1` runs only from a pushed master):
+   `& C:\<repo>\scripts\Release.ps1 -DryRun`, then `& C:\<repo>\scripts\Release.ps1` (owner only).
+3. On the server (owner only), while `\DLP\Watchdog` is not running
+   (`(Get-ScheduledTask -TaskPath '\DLP\' -TaskName Watchdog).State -ne 'Running'`):
+
+   ```powershell
+   & C:\ETL_Tools\DataLoaderPlatform\scripts\Generate-Launchers.ps1 -PlatformRoot C:\ETL_Tools\DataLoaderPlatform -LoaderNames Dispatcher
+   ```
+
+   A release does NOT regenerate launchers, so this is the only way `Dispatcher.cmd` appears. With
+   `-LoaderNames Dispatcher` it writes `Dispatcher.cmd` and `Watchdog.cmd` only (`scripts\lib\LauncherGeneration.ps1`
+   force-includes both). The loader launchers need no regeneration: their behaviour is unchanged. 🔒 Do NOT run it
+   without `-LoaderNames`: that rewrites EVERY `*.cmd`, the template changed in Plan 2 so every launcher's bytes
+   change, and `cmd.exe` re-reads a running batch file from its saved byte offset, so a loader running at that
+   moment would read the new file at the old offset (a broken fragment, or an unrequested second run). Then check
+   that `C:\ETL_Tools\DataLoaderPlatform\Dispatcher.cmd` exists (a read).
 4. Create the task (section 3), only after steps 2 and 3.
 5. Verify the first passes (section 4).
 
@@ -44,15 +61,15 @@ OnDemand requests. After the cutover the dispatcher starts the loaders and the `
 
 ```powershell
 $cred = Get-Credential 'ARM\sqltask_svc'
-$xml  = Get-Content -Raw -Encoding UTF8 '<repo>\scripts\templates\Dispatcher.task.xml'
+$xml  = Get-Content -Raw -Encoding UTF8 'C:\ETL_Tools\DataLoaderPlatform\scripts\templates\Dispatcher.task.xml'
 Register-ScheduledTask -TaskName 'Dispatcher' -TaskPath '\DLP\' -Xml $xml `
     -User $cred.UserName -Password $cred.GetNetworkCredential().Password
 ```
 
 - `-Encoding UTF8` is required: Windows PowerShell 5.1 reads a BOM-less UTF-8 file as ANSI otherwise.
 - **Register ONLY after the release and `Dispatcher.cmd` exist.** The XML's `StartBoundary` is in the past
-  (2026-11-27) and `StartWhenAvailable` is on, so the first run happens right after registration, not at the next
-  5-minute mark.
+  (2026-11-27) and `StartWhenAvailable` is on, so the first run happens immediately or at the next 5-minute mark.
+  The file is on the server because `Release.ps1` syncs the whole `scripts\` folder, templates included.
 - Before PROD, the owner may register the XML once on a non-production box under a throwaway name (for example
   `-TaskName 'DispatcherXmlTest' -TaskPath '\DLP-Test\'`) to prove it registers, then delete it. Do not leave a second
   dispatcher running anywhere that reaches the PROD database.
@@ -85,8 +102,10 @@ GO
 EXEC core.usp_RequestLoaderRun @LoaderName = N'OPIS', @Reason = N'dispatcher smoke test';
 ```
 
-Within one pass the request is Started with `LaunchRecordedAt` set, and a `core.LoaderRun_Summary` row follows for
-OPIS. Allow at least one clean day of passes before the canary.
+OPIS is still on source 1, so this tests the **task path only**: within one pass the request is Started with
+`LaunchRecordedAt` set and Detail "task accepted: \DLP\OPIS" (`ProcessId` and `KillAfterAt` are NULL; "task busy" if
+the OPIS task is running at that moment), and a `core.LoaderRun_Summary` row follows. The process launch is first
+exercised by the canary. Allow at least one clean day of passes before the canary.
 
 ## 5. Canary (owner only)
 
@@ -97,9 +116,13 @@ without the password (it is expected to; if it does not, the script fails on tha
 `Disable-ScheduledTask -TaskName 'OPIS' -TaskPath '\DLP\' -CimSession ARMH-OPSDB01`, by hand).
 
 ```powershell
-.\scripts\Switch-LoadersToDispatcher.ps1 -DryRun -Loader OPIS      # read-only, safe anywhere
-.\scripts\Switch-LoadersToDispatcher.ps1 -Apply  -Loader OPIS      # owner only
+& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -DryRun -Loader OPIS      # read-only, safe anywhere
+& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -Apply  -Loader OPIS      # owner only
 ```
+
+`Switch-LoadersToDispatcher.ps1` runs from any machine with SQL access and `schtasks /s` rights on the server;
+`-SqlServer` and `-TaskHost` both default to `ARMH-OPSDB01`. `<repo>` is the path of a checkout (the script also sits
+in `C:\ETL_Tools\DataLoaderPlatform\scripts\` on the server).
 
 `-DryRun` (the default) prints the plan, the held-back loaders and whether the `-Apply` preflight would pass.
 `-Apply` first runs that preflight and refuses unless `\DLP\Dispatcher` exists and is enabled AND a
@@ -107,19 +130,22 @@ without the password (it is expected to; if it does not, the script fails on tha
 requires the word `APPLY` typed exactly (`-Force` skips this too).
 
 After the next two OPIS slots, confirm: the requests are Started with `LaunchRecordedAt`; `Log\OPIS.log` shows the
-run was started "for request ..., slot ... Central"; each run has a `core.LoaderRun_Summary` row. To undo:
-`.\scripts\Switch-LoadersToDispatcher.ps1 -Rollback -Loader OPIS` (owner only).
+run was started (search the log for "is for request": `Run <id> is for request <n>, slot <date time> Central
+(DLP_SCHEDULED_AT), started <n> min after the slot`); each run has a `core.LoaderRun_Summary` row. To undo:
+`& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -Rollback -Loader OPIS` (owner only). A Queued slot request left
+for a loader just rolled back, still inside its grace window, is started through its task by the next pass: one
+extra run.
 
 ## 6. Cutover (owner only)
 
-Pick a quiet window: not before the morning loads, for example 22:00 Central on a weekday, after IHSPointLogic's odd
-hour.
+Pick a quiet window on a weekday, for example 22:05-22:25 Central. Around it EvolutionMarkets (22:00), EIA (22:30),
+IHSPointLogic (23:00) and ICE (21:30) may be running; a double start is harmless (the loader lock).
 
-1. `.\scripts\Switch-LoadersToDispatcher.ps1 -DryRun` and read it: expect 23 loaders flipped (OPIS already switched
-   if the canary stayed), none held back, and a note for `\DLP\Storm Vista` (its action also redirects output to
+1. `& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -DryRun` and read it: expect 22 loaders flipped (OPIS listed
+   under "already switched" after the canary), none held back, and a note for `\DLP\Storm Vista` (its action also redirects output to
    `task_output.log`; the dispatcher does not write that file, and `StormVista.cmd` already logs to
    `Log\StormVista.log`, so it is not held back). Anything held back is listed with its reason (rules below).
-2. `.\scripts\Switch-LoadersToDispatcher.ps1 -Apply` (owner only), type `APPLY`.
+2. `& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -Apply` (owner only), type `APPLY`.
 3. Watch the next passes and the first slots, then run the daily check (section 7) every day for a week.
 
 **Why flip-then-disable (spec A.3).** For each loader the script first flips `ScheduleSourceId` 1 to 2, then disables
@@ -148,7 +174,8 @@ in the file's comments; in short:
 2. Source-2 loaders with no request at all. Healthy only if their cron has no slot in the window (a weekday loader on
    a Sunday); compare with set 5.
 3. Everything not Started cleanly: Skipped, Failed, killed, launch not recorded, or **Queued for more than 15
-   minutes**. Healthy: Skipped as "already running", "superseded" or "covered by request" only.
+   minutes**. Healthy: Skipped as "already running", "superseded" or "covered by request" only, and Started with
+   Detail "task accepted" or "task busy" (a source-1 OnDemand request).
 4. Started requests with no `core.LoaderRun_Summary` row starting within 20 minutes. The summary row is written
    when a run begins its FIRST work unit, so a still-running loader is not flagged, but a run that has nothing to do
    writes none: check `Log\<Loader>.log` before calling it a failure. Killed runs are in set 3.
@@ -158,8 +185,8 @@ in the file's comments; in short:
 ## 8. Rollback (owner only)
 
 ```powershell
-.\scripts\Switch-LoadersToDispatcher.ps1 -Rollback               # every loader on the dispatcher
-.\scripts\Switch-LoadersToDispatcher.ps1 -Rollback -Loader OPIS  # one loader
+& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -Rollback               # every loader on the dispatcher
+& C:\<repo>\scripts\Switch-LoadersToDispatcher.ps1 -Rollback -Loader OPIS  # one loader
 ```
 
 It prints the plan and requires `ROLLBACK` typed exactly (`-Force` skips it). What it does in each state, per loader:
@@ -175,10 +202,30 @@ Held-back loaders stay where they are, on their current source. Enable-then-unfl
 (the loader lock prevents overlap), never a missed slot. A `-Rollback` plan cannot be previewed with `-DryRun`
 (which shows the Apply plan): read the plan `-Rollback` prints and answer anything but `ROLLBACK`.
 
-Requests left Queued are harmless: a source-1 loader gets no new slot requests, and an OnDemand request is still
-started by the dispatcher. To stop the dispatcher entirely (owner only): disable `\DLP\Dispatcher` AFTER `-Rollback`,
-or set `Platform:Dispatcher:Enabled=false` in the release config. Disabling it first leaves source-2 loaders with
-nothing to start them.
+A source-1 loader gets no new slot requests, and an OnDemand request is still started by the dispatcher while it runs.
+
+**Stopping the dispatcher (owner only).** Always `-Rollback` first: disabling it first leaves source-2 loaders with
+nothing to start them. Then consider what disabling `\DLP\Dispatcher` alone does while
+`Platform:Dispatcher:Enabled` is still true:
+
+- passes exist, so the watchdog signals stay active: `DISPATCHER_SILENT` emails on every watchdog pass, and the
+  DbaAgent heartbeat alerts;
+- any Queued OnDemand request stays Queued, and later `core.usp_RequestLoaderRun` calls for that loader fail with 51005;
+- `Enabled=false` takes a release (commit, merge to master, push, `Release.ps1`).
+
+For a permanent stop, set `Enabled=false` through a release, and pause the DbaAgent heartbeat check. To disable the
+task only temporarily, pause the heartbeat check too and expect the `DISPATCHER_SILENT` emails. Whether to clear a
+stuck Queued request is an owner SQL decision; find them with a read:
+
+```sql
+USE DataLoaderPlatform;
+GO
+SELECT r.RequestId, li.Name AS LoaderName, r.RequestedAt, r.Reason, r.RequestedBy
+  FROM core.LoaderRunRequest AS r
+  JOIN core.LoaderInfo       AS li ON li.Id = r.LoaderId
+ WHERE r.RunRequestStatusId = 1
+ ORDER BY r.RequestedAt;
+```
 
 ## 9. Changing a schedule (owner only, SQL)
 
@@ -207,9 +254,10 @@ GO
 EXEC core.usp_RequestLoaderRun @LoaderName = N'<Loader>', @Reason = N'<why>', @ProposalId = NULL;
 ```
 
-Owner only (it starts a loader). At most one Queued request per loader. Errors: 51001 pass exactly one of
+Owner only (it starts a loader). Do not call it inside a transaction (SNAPSHOT or an outer transaction breaks its
+duplicate-key retry). At most one Queued request per loader. Errors: 51001 pass exactly one of
 `@LoaderName`/`@LoaderId`; 51002 unknown loader; 51003 the loader has no schedule row; 51004 its schedule is disabled;
-51005 it already has a Queued request. The request lifecycle is Queued, then Started (launching, then launch recorded),
+51005 it already has a Queued request, or "kept colliding with a queued request; try again". The request lifecycle is Queued, then Started (launching, then launch recorded),
 Skipped or Failed.
 
 ## 11. Run deadlines
@@ -221,7 +269,11 @@ Skipped or Failed.
   (`core.LoaderRunRequest.KillAfterAt`); a config change does not affect a run in flight.
 - It applies to EVERY run of the host from the release that ships it, Task Scheduler and manual runs included. For a
   long manual backfill (EIA, OilX, NUCORE) lift it in that console only:
-  `set DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` (0 or less = no deadline).
+  `set DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` (cmd) or, in PowerShell,
+  `$env:DATALOADER_Platform__RunDeadlineMinutes__EIA = '0'` (0 or less = no deadline).
+- The post-run hook (`core.AdditionalProcesses`) is NOT under the run deadline: `PlatformHost.cs` runs it on the
+  operator token. For a source-2 run only the kill at deadline + 15 minutes bounds it, and that can stop the chain
+  mid-way.
 - That override works only for a console run you start yourself. Dispatcher-started runs (scheduled, CatchUp, OnDemand,
   DbaAgent `RERUN_LOADER`) read the release config, so a large catch-up (OilX, NUCORE, EIA) is cut at its deadline and
   resumes on later slots. To change a deadline for them, change the config and release.
@@ -241,8 +293,17 @@ Skipped or Failed.
 ## 13. Failure playbook
 
 - **Dispatcher silent.** `DISPATCHER_SILENT`, or the daily check's set 5. Check the `\DLP\Dispatcher` task (disabled?
-  last result?), `Log\Dispatcher.log`, and `SELECT TOP (10) * FROM core.DispatcherPass ORDER BY PassId DESC`. Slots
-  missed during an outage are caught up within each loader's `CatchUpMinutes`, otherwise recorded as Skipped "missed".
+  last result?), `Log\Dispatcher.log`, and the latest passes:
+
+  ```sql
+  USE DataLoaderPlatform;
+  GO
+  SELECT TOP (10) * FROM core.DispatcherPass ORDER BY PassId DESC;
+  ```
+
+  After an outage only the LATEST missed slot per loader is recorded; earlier ones fold into it
+  (`SlotPlanner.cs`). It is a CatchUp run if within the loader's `CatchUpMinutes` (120), otherwise one Skipped
+  "missed..." row.
 - **A loader did not start.** Look at its `core.LoaderRunRequest` rows (`Status`, `Detail`, `LaunchRecordedAt`) and for
   `DISPATCH_FAILED` findings; the kinds (`Killed`, `RequestFailed`, `SlotMissed`, `LaunchLost`, `NoProcessStartTime`,
   `PassUnfinished`, `PassError`) and what to do for each are in `docs/runbooks/watchdog-findings.md`. A `LaunchLost`

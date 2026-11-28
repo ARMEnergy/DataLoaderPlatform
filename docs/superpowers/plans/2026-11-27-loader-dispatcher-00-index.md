@@ -6,7 +6,7 @@
 
 | # | Plan | Delivers | Depends on | Status |
 |---|---|---|---|---|
-| 1 | `2026-11-27-loader-dispatcher-01-sql.md` | 009 prod baseline, 005 guard, 007/008 signals, 010 dispatcher objects + rollback-only tests, 011 seed, C# SQL pins | — | Done 2026-11-27 (reviewed; awaiting the owner's DEV run) |
+| 1 | `2026-11-27-loader-dispatcher-01-sql.md` | 009 prod baseline, 005 guard, 007/008 signals, 010 dispatcher objects + rollback-only tests, 011 seed, C# SQL pins | — | Done 2026-11-27 (reviewed; deployed to PROD 2026-11-27 (007, 010, 011)) |
 | 2 | `2026-11-27-loader-dispatcher-02-dispatcher.md` | `--dispatch` mode: settings, Cronos slot planner (DST rules A.7), SQL store, process launcher (`DLP_SCHEDULED_AT`), Task Scheduler source (A.6), run-deadline kill (A.4), `Dispatcher.cmd` template branch, `Generate-Launchers.ps1`, acceptance test 1 procedure | 1 | Done 2026-11-27 (reviewed; final-review fixes A-K applied) |
 | 3 | `2026-11-27-loader-dispatcher-03-watchdog.md` | `DISPATCHER_SILENT` / `DISPATCH_FAILED`: repository reads, evaluator, mapper keys + `SelfHealed`/`AgedOutUnresolved` hints, opt-in gating (Enabled AND ≥1 pass), degraded code | 1 | Done 2026-11-27 (reviewed) |
 | 4 | `2026-11-27-loader-dispatcher-04-scheduled-time.md` | Host reads `DLP_SCHEDULED_AT` into `LoaderRunContext` (ignored unless `DLP_REQUEST_ID` is also set, and at most 26 h old); the slot clock drives the ICE full version check, IHS `RunHoursCST`, and every loader's `RunHour`/`RunDate` hot token (A.5) | 2 | Done 2026-11-27 (reviewed) |
