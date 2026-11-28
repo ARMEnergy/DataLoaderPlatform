@@ -1,3 +1,4 @@
+using DataLoader.Core.Dispatcher;
 using DataLoader.Core.Notifications;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -33,17 +34,39 @@ public sealed class WatchdogRunner
     private readonly WatchdogSettings _settings;
     private readonly ILogger<WatchdogRunner> _logger;
 
+    private readonly IDispatcherWatchRepository? _dispatcherRepository;
+    private readonly DispatcherSettings? _dispatcherSettings;
+
+    /// <summary>Without the dispatcher signals (they need both dispatcher arguments of the other constructor).</summary>
     public WatchdogRunner(
         IWatchdogRepository repository,
         IFailureNotifier notifier,
         IWatchdogFindingSink findingSink,
         IOptions<WatchdogSettings> settings,
         ILogger<WatchdogRunner> logger)
+        : this(repository, notifier, findingSink, settings, null, null, logger)
+    {
+    }
+
+    /// <summary>
+    /// The one DI uses (the longest it can satisfy). With either dispatcher argument null the dispatcher signals
+    /// are never active, exactly as with the five-argument constructor.
+    /// </summary>
+    public WatchdogRunner(
+        IWatchdogRepository repository,
+        IFailureNotifier notifier,
+        IWatchdogFindingSink findingSink,
+        IOptions<WatchdogSettings> settings,
+        IDispatcherWatchRepository? dispatcherRepository,
+        IOptions<DispatcherSettings>? dispatcherSettings,
+        ILogger<WatchdogRunner> logger)
     {
         _repository = repository;
         _notifier = notifier;
         _findingSink = findingSink;
         _settings = settings.Value;
+        _dispatcherRepository = dispatcherRepository;
+        _dispatcherSettings = dispatcherSettings?.Value;
         _logger = logger;
     }
 
@@ -206,6 +229,7 @@ public sealed class WatchdogRunner
         var (volumeInScope, volume) = await CheckDataVolumeAsync(nowCentral, degraded, cancellationToken)
             .ConfigureAwait(false);
         var notifyVolume = volumeInScope && _settings.DataVolume.Notify;
+        var dispatcher = await CheckDispatcherAsync(degraded, cancellationToken).ConfigureAwait(false);
 
         // ⚠ With Notify off, a VOLUME_QUERY degradation is persisted (DEGRADED|VOLUME_QUERY,
         // pass Degraded) but kept OUT of the email — "persisted, not emailed" has to hold
@@ -222,6 +246,9 @@ public sealed class WatchdogRunner
         if (notifyVolume && volume is { Anomalies.Count: > 0 })
             report = report.WithVolumeAnomalies(volume.Anomalies);
 
+        if (dispatcher.Result is { } dispatched && (dispatched.Silent is not null || dispatched.Failures.Count > 0))
+            report = report.WithDispatcher(dispatched);
+
         _logger.LogInformation(
             "Watchdog: {Overdue} overdue, {Stuck} stuck, {Failures} recent failures, " +
             "{Suppressed} suppressed as resolved, {Misconfigured} misconfigured, {Degraded} degraded",
@@ -237,7 +264,7 @@ public sealed class WatchdogRunner
             () =>
             {
                 var (signalsChecked, signalsDegraded) =
-                    WatchdogFindingMapper.ComputeSignals(degraded.Select(d => d.Code), volumeInScope);
+                    WatchdogFindingMapper.ComputeSignals(degraded.Select(d => d.Code), volumeInScope, dispatcher.InScope);
                 return new WatchdogPassRecord(
                     startedAtUtc,
                     Environment.MachineName,
@@ -245,10 +272,12 @@ public sealed class WatchdogRunner
                     signalsChecked,
                     signalsDegraded,
                     WatchdogFindingMapper.BuildFindings(
-                        reportForPersistence, failuresResult.Suppressed, degraded, _settings, volume?.Anomalies),
+                        reportForPersistence, failuresResult.Suppressed, degraded, _settings, volume?.Anomalies,
+                        dispatcher.Result),
                     WatchdogFindingMapper.AppVersionFromBaseDirectory(AppContext.BaseDirectory))
                 {
-                    Volume = volume
+                    Volume = volume,
+                    DispatcherSwitchedOff = dispatcher.SwitchedOff
                 };
             },
             _settings.PersistTimeoutSeconds,
@@ -321,6 +350,66 @@ public sealed class WatchdogRunner
             // the watchdog instead of returning the exit code that already
             // says "nobody was told".
             _logger.LogError(notifyEx, "Watchdog's fallback notification threw; treating the alert as undelivered");
+        }
+    }
+
+    /// <summary>Whether the dispatcher signals ran this pass, and what they found.</summary>
+    private readonly record struct DispatcherCheck(bool InScope, bool SwitchedOff, WatchdogDispatcherResult? Result)
+    {
+        public static readonly DispatcherCheck Inactive = new(false, false, null);
+        public static readonly DispatcherCheck Off = new(false, true, null);
+    }
+
+    /// <summary>
+    /// The dispatcher signals (spec B section 5). Active only with <c>Platform:Dispatcher:Enabled</c> AND at least one
+    /// <c>core.DispatcherPass</c> row: the release ships before <c>\DLP\Dispatcher</c> exists, and creating the
+    /// task is what switches the signals on.
+    /// <list type="bullet">
+    /// <item>No dispatcher wiring: inactive, no query.</item>
+    /// <item>Enabled = false: inactive, no query, <c>SwitchedOff</c> (the sink closes leftovers).</item>
+    /// <item>No passes yet (or no tables): inactive; nothing opens, nothing closes.</item>
+    /// <item>A read or the evaluation throws: <c>DISPATCHER_QUERY</c>, both signals degraded.</item>
+    /// </list>
+    /// </summary>
+    private async Task<DispatcherCheck> CheckDispatcherAsync(List<DegradedCheck> degraded, CancellationToken cancellationToken)
+    {
+        if (_dispatcherRepository is null || _dispatcherSettings is null) return DispatcherCheck.Inactive;
+        if (!_dispatcherSettings.Enabled) return DispatcherCheck.Off;
+
+        var settings = _settings.Dispatcher ?? new WatchdogDispatcherSettings();
+        try
+        {
+            var snapshot = await _dispatcherRepository.GetSnapshotAsync(settings, cancellationToken).ConfigureAwait(false);
+            if (!snapshot.HasPasses)
+            {
+                if (snapshot.TablesMissing)
+                    _logger.LogWarning(
+                        "Platform:Dispatcher:Enabled is true but core.DispatcherPass / core.LoaderRunRequest (with LaunchRecordedAt) " +
+                        "are not visible to the watchdog: sql/Core/010 is not deployed or the login lacks permission; " +
+                        "DISPATCHER_SILENT and DISPATCH_FAILED are off");
+                else
+                    _logger.LogInformation(
+                        "Watchdog: no dispatcher pass recorded yet; DISPATCHER_SILENT and DISPATCH_FAILED are not active");
+                return DispatcherCheck.Inactive;
+            }
+
+            // Inside the catch, like the volume check: an evaluation bug degrades only these two signals.
+            var result = WatchdogDispatcherEvaluator.Evaluate(snapshot, settings);
+
+            foreach (var h in result.Healed)
+                _logger.LogInformation("Watchdog: dispatch event already healed - {Line}", WatchdogReport.DispatchLine(h));
+
+            _logger.LogInformation(
+                "Watchdog: dispatcher {Silent}, {Failures} dispatch failure(s), {Healed} healed",
+                result.Silent is null ? "healthy" : "SILENT", result.Failures.Count, result.Healed.Count);
+
+            return new DispatcherCheck(true, false, result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Watchdog could not check the dispatcher; continuing with the rest of the pass");
+            degraded.Add(DegradedReason(WatchdogDegradedCodes.DispatcherQuery, "dispatcher", ex));
+            return new DispatcherCheck(true, false, null);
         }
     }
 
