@@ -22,6 +22,28 @@ public sealed class WorkUnitTests
     }
 
     [Fact]
+    public async Task Hot_run_token_follows_the_scheduled_slot_but_the_window_keeps_the_start_time()
+    {
+        // Start 05:10Z on 11-28 is 00:10 EST 11-28; the slot 22:30-06:00 (04:30Z) is still EST 11-27.
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = new DateTime(2026, 11, 28, 5, 10, 0, DateTimeKind.Utc),
+            ScheduledAt = DateTimeOffset.Parse("2026-11-27T22:30:00-06:00"),
+            CancellationToken = CancellationToken.None
+        };
+        var provider = new MisoWorkUnitProvider(
+            MisoFeeds.LoadHourly, Samples.Settings(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+        var units = await provider.GetWorkUnitsAsync(context);
+
+        Assert.Equal(Samples.D(2026, 11, 27), units.First().MarketDate);   // window: start's EST day - 1
+        var hot = units.Where(u => u.Zone == MisoZone.Hot).ToList();
+        Assert.NotEmpty(hot);
+        Assert.All(hot, u => Assert.EndsWith($"|run={MisoTime.Format(Samples.D(2026, 11, 27))}", u.Key)); // token: slot
+    }
+
+    [Fact]
     public void Day_feed_defaults_clamp_to_MaxLookbackDays_and_end_yesterday()
     {
         var units = Build(MisoFeeds.ZonalLoadHourly);

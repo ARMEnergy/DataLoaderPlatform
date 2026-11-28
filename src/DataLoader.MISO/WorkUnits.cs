@@ -62,7 +62,7 @@ public sealed class MisoWorkUnitProvider : IWorkUnitProvider<MisoWorkUnit>
 
     public Task<IReadOnlyList<MisoWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context)
     {
-        var units = Build(_feed, _settings, context.StartedAtUtc);
+        var units = Build(_feed, _settings, context.StartedAtUtc, context.ScheduleClockUtc);
         _logger.LogInformation("[MISO {Feed}] {Count} unit(s): {Hot} hot, {Settled} settled",
             _feed.Id, units.Count, units.Count(u => u.Zone == MisoZone.Hot), units.Count(u => u.Zone == MisoZone.Settled));
         return Task.FromResult<IReadOnlyList<MisoWorkUnit>>(units);
@@ -84,11 +84,16 @@ public sealed class MisoWorkUnitProvider : IWorkUnitProvider<MisoWorkUnit>
         return (start, end, today);
     }
 
-    internal static List<MisoWorkUnit> Build(MisoFeed feed, MisoSettings settings, DateTime startedAtUtc)
+    /// <param name="clockUtc">
+    /// The scheduled slot (else the start time); only the hot <c>|run=</c> token uses it. The window,
+    /// ages and zones stay on <paramref name="startedAtUtc"/>. Null = same as the start time.
+    /// </param>
+    internal static List<MisoWorkUnit> Build(
+        MisoFeed feed, MisoSettings settings, DateTime startedAtUtc, DateTime? clockUtc = null)
     {
         var (start, end, today) = Range(settings, startedAtUtc);
         var units = new List<MisoWorkUnit>();
-        var run = MisoTime.Format(today);
+        var run = MisoTime.Format(MisoTime.TodayEst(clockUtc ?? startedAtUtc));
 
         // Newest first: a partial run lands the freshest data first.
         for (var d = end; d >= start; d = d.AddDays(-1))
