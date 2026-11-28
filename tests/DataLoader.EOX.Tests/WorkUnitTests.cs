@@ -287,6 +287,25 @@ public sealed class WorkUnitTests
         Assert.Equal(expected, provider.HotToken(TestHelpers.Context(new DateTime(2026, 9, 4, 18, 30, 0, DateTimeKind.Utc))));
     }
 
+    [Theory]
+    [InlineData(EoxHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(EoxHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void The_hot_token_follows_the_scheduled_slot_not_the_start_time(
+        EoxHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var settings = TestHelpers.Settings(s => s.HotKeyStrategy = strategy);
+        var provider = Provider(EoxDescriptors.CrudeOil, new FakeEoxFtp(), settings);
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, provider.HotToken(context));
+    }
+
     [Fact]
     public void RunId_strategy_makes_every_invocation_re_pull()
     {

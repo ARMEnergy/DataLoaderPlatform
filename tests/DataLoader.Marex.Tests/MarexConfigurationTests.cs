@@ -73,6 +73,23 @@ public class MarexConfigurationTests
         Assert.NotEqual(first, nextHour);
     }
 
+    [Theory]
+    [InlineData(MarexResumeKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(MarexResumeKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void ResumeToken_FollowsTheScheduledSlot_NotTheStartTime(
+        MarexResumeKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, MarexSnapshotWorkUnitProvider.ResumeToken(strategy, context));
+    }
+
     [Fact]
     public void ResumeToken_IsStampedInUtc_NotLocalTime()
     {

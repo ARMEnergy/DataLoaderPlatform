@@ -209,8 +209,8 @@ public sealed class CriterionWorkUnitProvider : IWorkUnitProvider<CriterionWorkU
     /// </summary>
     internal string HotToken(LoaderRunContext context) => _settings.HotKeyStrategy switch
     {
-        CriterionHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", CriterionTime.Inv),
+        CriterionHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", CriterionTime.Inv),
         CriterionHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMdd", CriterionTime.Inv)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMdd", CriterionTime.Inv)
     };
 }

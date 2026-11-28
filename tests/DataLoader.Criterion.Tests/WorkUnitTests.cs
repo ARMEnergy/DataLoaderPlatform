@@ -185,6 +185,25 @@ public sealed class WorkUnitTests
         Assert.Equal("2026110107", second);
     }
 
+    [Theory]
+    [InlineData(CriterionHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(CriterionHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void Hot_token_follows_the_scheduled_slot_not_the_start_time(
+        CriterionHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var settings = TestHelpers.Settings(s => s.HotKeyStrategy = strategy);
+        var provider = Provider(Feed(CriterionFeed.PipelinesNominationPoint), settings);
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, provider.HotToken(context));
+    }
+
     [Fact]
     public void RunId_strategy_forces_a_repull_every_invocation()
     {

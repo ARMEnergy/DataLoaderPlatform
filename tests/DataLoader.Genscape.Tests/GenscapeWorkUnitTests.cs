@@ -167,6 +167,24 @@ public sealed class GenscapeWorkUnitTests
         Assert.EndsWith(expected, Assert.Single(units).Key);
     }
 
+    [Theory]
+    [InlineData(GenscapeHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(GenscapeHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void The_hot_token_follows_the_scheduled_slot_not_the_start_time(
+        GenscapeHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var provider = Provider(s => s.HotKeyStrategy = strategy);
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, provider.HotToken(context));
+    }
+
     [Fact]
     public async Task RunId_strategy_re_pulls_on_every_invocation()
     {

@@ -696,6 +696,10 @@ internal sealed class EiaWorkUnitProvider : IWorkUnitProvider<EiaWorkUnit>
             _ => throw new NotSupportedException($"Unmapped EiaHotKeyStrategy '{strategy}'.")
         };
 
+    /// <summary>The hot token follows the scheduled slot (else the start time); see <see cref="LoaderRunContext.ScheduleClockUtc"/>.</summary>
+    internal static string BuildHotToken(EiaHotKeyStrategy strategy, LoaderRunContext context) =>
+        BuildHotToken(strategy, context.ScheduleClockUtc, context.RunId);
+
     private string BuildHotToken(LoaderRunContext context) =>
-        BuildHotToken(_settings.HotKeyStrategy, context.StartedAtUtc, context.RunId);
+        BuildHotToken(_settings.HotKeyStrategy, context);
 }

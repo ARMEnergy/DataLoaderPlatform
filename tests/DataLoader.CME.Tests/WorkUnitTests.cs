@@ -114,6 +114,28 @@ public class WorkUnitTests
         Assert.Equal(expected, provider.HotToken(context));
     }
 
+    [Theory]
+    [InlineData(CmeHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(CmeHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void HotTokenFollowsTheScheduledSlotNotTheStartTime(
+        CmeHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var provider = new CmeWorkUnitProvider(
+            discovery: null!,
+            new CmeSettings { HotKeyStrategy = strategy },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, provider.HotToken(context));
+    }
+
     [Fact]
     public void RunIdStrategyVariesEveryRun()
     {

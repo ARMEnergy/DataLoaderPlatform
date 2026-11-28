@@ -120,8 +120,8 @@ internal static class ModComTime
     /// </summary>
     public static string HotToken(ModComHotKeyStrategy strategy, LoaderRunContext context) => strategy switch
     {
-        ModComHotKeyStrategy.RunDate => DateOnly.FromDateTime(context.StartedAtUtc).ToString("yyyyMMdd", Inv),
+        ModComHotKeyStrategy.RunDate => DateOnly.FromDateTime(context.ScheduleClockUtc).ToString("yyyyMMdd", Inv),
         ModComHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMddHH", Inv),   // RunHour (default)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMddHH", Inv),   // RunHour (default)
     };
 }

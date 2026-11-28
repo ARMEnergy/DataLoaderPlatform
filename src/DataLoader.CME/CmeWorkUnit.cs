@@ -389,8 +389,8 @@ public sealed class CmeWorkUnitProvider : IWorkUnitProvider<CmeWorkUnit>
     /// </summary>
     internal string HotToken(LoaderRunContext context) => _settings.HotKeyStrategy switch
     {
-        CmeHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", CmeTime.Inv),
+        CmeHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", CmeTime.Inv),
         CmeHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMdd", CmeTime.Inv)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMdd", CmeTime.Inv)
     };
 }

@@ -194,8 +194,8 @@ public sealed class GenscapeWorkUnitProvider : IWorkUnitProvider<GenscapeWorkUni
     /// </summary>
     internal string HotToken(LoaderRunContext context) => _settings.HotKeyStrategy switch
     {
-        GenscapeHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", GenscapeTime.Inv),
+        GenscapeHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", GenscapeTime.Inv),
         GenscapeHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMdd", GenscapeTime.Inv)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMdd", GenscapeTime.Inv)
     };
 }

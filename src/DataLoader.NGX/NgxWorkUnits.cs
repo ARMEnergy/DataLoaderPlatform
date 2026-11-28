@@ -143,9 +143,9 @@ internal static class NgxWindow
     /// </summary>
     internal static string HotToken(NgxSettings settings, LoaderRunContext context) => settings.HotKeyStrategy switch
     {
-        NgxHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", NgxTime.Inv),
+        NgxHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", NgxTime.Inv),
         NgxHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => NgxTime.Today(context.StartedAtUtc).ToString("yyyyMMdd", NgxTime.Inv)
+        _ => NgxTime.Today(context.ScheduleClockUtc).ToString("yyyyMMdd", NgxTime.Inv)
     };
 }
 

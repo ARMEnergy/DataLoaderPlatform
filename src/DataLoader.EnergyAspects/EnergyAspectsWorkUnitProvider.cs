@@ -137,15 +137,19 @@ public sealed class EnergyAspectsWorkUnitProvider : IWorkUnitProvider<EnergyAspe
     /// </para>
     /// </summary>
     private string BuildHotToken(LoaderRunContext context) =>
-        _settings.HotKeyStrategy switch
+        BuildHotToken(_settings.HotKeyStrategy, context);
+
+    /// <summary>Follows the scheduled slot (else the start time); the date window above stays on the start time.</summary>
+    internal static string BuildHotToken(EnergyAspectsHotKeyStrategy strategy, LoaderRunContext context) =>
+        strategy switch
         {
             EnergyAspectsHotKeyStrategy.RunDate =>
-                context.StartedAtUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                context.ScheduleClockUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
             EnergyAspectsHotKeyStrategy.RunHour =>
-                context.StartedAtUtc.ToString("yyyyMMddHH", CultureInfo.InvariantCulture),
+                context.ScheduleClockUtc.ToString("yyyyMMddHH", CultureInfo.InvariantCulture),
             EnergyAspectsHotKeyStrategy.RunId =>
                 context.RunId.ToString("N"),
             _ => throw new NotSupportedException(
-                $"Unmapped EnergyAspectsHotKeyStrategy '{_settings.HotKeyStrategy}'.")
+                $"Unmapped EnergyAspectsHotKeyStrategy '{strategy}'.")
         };
 }

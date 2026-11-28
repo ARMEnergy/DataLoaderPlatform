@@ -213,8 +213,8 @@ public sealed class EoxWorkUnitProvider : IWorkUnitProvider<EoxWorkUnit>
     /// </summary>
     internal string HotToken(LoaderRunContext context) => _settings.HotKeyStrategy switch
     {
-        EoxHotKeyStrategy.RunHour => context.StartedAtUtc.ToString("yyyyMMddHH", EoxTime.Inv),
+        EoxHotKeyStrategy.RunHour => context.ScheduleClockUtc.ToString("yyyyMMddHH", EoxTime.Inv),
         EoxHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMdd", EoxTime.Inv)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMdd", EoxTime.Inv)
     };
 }

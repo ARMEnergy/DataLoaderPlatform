@@ -213,6 +213,25 @@ public class NgxWorkUnitTests
         Assert.Equal(a.Select(u => u.Key), b.Select(u => u.Key));
     }
 
+    [Theory]
+    [InlineData(NgxHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    // 08:00Z is already 28 Nov in Central; the 23:30Z slot is still 27 Nov.
+    [InlineData(NgxHotKeyStrategy.RunDate, "2026-11-28T08:00:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void HotToken_FollowsTheScheduledSlot_NotTheStartTime(
+        NgxHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var settings = TestHelpers.Settings(s => s.HotKeyStrategy = strategy);
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, NgxWindow.HotToken(settings, context));
+    }
+
     /// <summary>
     /// RunHour must be stamped in UTC. 01:00 local occurs twice on a fall-back night, so
     /// a local token would repeat and suppress a legitimate re-pull.

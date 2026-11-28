@@ -69,8 +69,8 @@ internal sealed class MarexSnapshotWorkUnitProvider : IWorkUnitProvider<MarexSna
     internal static string ResumeToken(MarexResumeKeyStrategy strategy, LoaderRunContext context) =>
         strategy switch
         {
-            MarexResumeKeyStrategy.RunDate => context.StartedAtUtc.ToUniversalTime().ToString("yyyyMMdd"),
+            MarexResumeKeyStrategy.RunDate => context.ScheduleClockUtc.ToUniversalTime().ToString("yyyyMMdd"),
             MarexResumeKeyStrategy.RunId => context.RunId.ToString("N"),
-            _ => context.StartedAtUtc.ToUniversalTime().ToString("yyyyMMddHH")
+            _ => context.ScheduleClockUtc.ToUniversalTime().ToString("yyyyMMddHH")
         };
 }

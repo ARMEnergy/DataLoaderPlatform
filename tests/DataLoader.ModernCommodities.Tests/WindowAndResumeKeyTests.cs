@@ -363,6 +363,23 @@ public class WindowAndResumeKeyTests
         Assert.EndsWith(":run=2026082414", fourteen.Key);
     }
 
+    [Theory]
+    [InlineData(ModComHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(ModComHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public void HotTokenFollowsTheScheduledSlot_NotTheStartTime(
+        ModComHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var context = new LoaderRunContext
+        {
+            RunId = FixedRunId,
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        Assert.Equal(expected, ModComTime.HotToken(strategy, context));
+    }
+
     [Fact]
     public void RunHourIsTheDefaultStrategy_AndTheTokenIsUtcYyyyMMddHH()
     {
