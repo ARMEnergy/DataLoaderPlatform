@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | 1 | `2026-11-27-loader-dispatcher-01-sql.md` | 009 prod baseline, 005 guard, 007/008 signals, 010 dispatcher objects + rollback-only tests, 011 seed, C# SQL pins | — | Done 2026-11-27 (reviewed; awaiting the owner's DEV run) |
 | 2 | `2026-11-27-loader-dispatcher-02-dispatcher.md` | `--dispatch` mode: settings, Cronos slot planner (DST rules A.7), SQL store, process launcher (`DLP_SCHEDULED_AT`), Task Scheduler source (A.6), run-deadline kill (A.4), `Dispatcher.cmd` template branch, `Generate-Launchers.ps1`, acceptance test 1 procedure | 1 | Done 2026-11-27 (reviewed; final-review fixes A-K applied) |
-| 3 | `2026-11-27-loader-dispatcher-03-watchdog.md` | `DISPATCHER_SILENT` / `DISPATCH_FAILED`: repository reads, evaluator, mapper keys + `SelfHealed`/`AgedOutUnresolved` hints, opt-in gating (Enabled AND ≥1 pass), degraded code | 1 | Written 2026-11-27 |
+| 3 | `2026-11-27-loader-dispatcher-03-watchdog.md` | `DISPATCHER_SILENT` / `DISPATCH_FAILED`: repository reads, evaluator, mapper keys + `SelfHealed`/`AgedOutUnresolved` hints, opt-in gating (Enabled AND ≥1 pass), degraded code | 1 | Done 2026-11-27 (reviewed) |
 | 4 | `2026-11-27-loader-dispatcher-04-scheduled-time.md` | Host reads `DLP_SCHEDULED_AT` into `LoaderRunContext`; ICE `FullVersionCheckHoursCentral`, IHS `RunHoursCST` and `RunHour` hot keys use it (A.5) | 2 | To write |
 | 5 | `2026-11-27-loader-dispatcher-05-cutover.md` | `Platform:RunDeadlineMinutes` for all 23 loaders (from 90-day run history, read-only), `Switch-LoadersToDispatcher.ps1` (flip-then-disable, A.3) with `-SelfTest`, `\DLP\Dispatcher` task XML (restart-on-failure, A.8), `sql/Core/checks/dispatcher_slots_last_24h.sql`, `docs/runbooks/loader-dispatcher.md`, CLAUDE.md updates, DbaAgent interface note (column renames, heartbeat check) | 1-4 | To write |
 
@@ -51,7 +51,10 @@ A throwaway harness called the real `LoaderProcessLauncher` from a scheduled tas
 - `usp_IsLoaderRunning @LoaderName`: app-lock names compare binary — pass exactly the string the host gives `usp_TryAcquireLoaderLock` and check it equals `LoaderInfo.Name` for all 23. It reports 0 for a lock held by the CALLING session, so the dispatcher must never take a loader lock.
 - Errors: 51001-51005 `usp_RequestLoaderRun`; 51010 RecordSlot type; 51011/51012 CompleteRequest; 51013 trigger (dooms the caller's transaction); 51014 RecordLaunch on a row that is not claimed-and-unrecorded (not claimed, already recorded, or killed); 51015 RecordLaunch with `@Succeeded` NULL; 51090 seed.
 - No caller transaction around RecordSlot / RequestLoaderRun (spec A.14). Never put `LoaderId` in an UPDATE's SET list on `core.LoaderSchedule` (trigger refuses it) — matters for Plan 5's switch script.
+- Watchdog (Plan 3) reads core.DispatcherPass / core.LoaderRunRequest with inline SELECTs (SqlDispatcherWatchRepository): status ids 1-4, RunRequestType.Code, LoaderInfo.Name, SlotPlanner.MissedDetail as a parameter. A rename in 010 must update SqlDispatcherWatchRepositoryContractTests.
 
-## Follow-ups found during Plan 1 (not in this PR)
+## Follow-ups (not in this PR)
 
 - `sql/Core/002` uses `IF EXISTS DROP` + `CREATE` for `core.usp_BeginLoaderRun` / `usp_BeginLoadLog` / `usp_CompleteLoaderRun`, but production's versions differ (they write `core.LoaderRun_Summary`). Re-running 002 on prod would replace them and blind the watchdog with nothing failing. Capture prod's bodies (read-only) and guard 002 the way 005 is now guarded.
+- `scripts\Test-SqlParses.ps1 -Path <folder>` throws ("property 'Count' cannot be found") when the folder holds exactly one .sql file (strict mode, single object); wrap the file list in @().
+- core.LoaderRunRequest is never purged and the watchdog's snapshot query scans it each pass (no unfiltered index on StartedAt/KilledAt); fine at ~40k rows/year, add an index or a retention purge later.

@@ -811,6 +811,15 @@ byte-for-byte unchanged; it is deliberately absent from `WatchdogSignals.All`. F
   COMPLETION, and runs start up to 23:00 and last up to 126 min, so a 00:05 pass would read a
   partial day as Low.
 
+**`DISPATCHER_SILENT` / `DISPATCH_FAILED` (added 2026-11-27)** watch `--dispatch` and are active only with
+`Platform:Dispatcher:Enabled` AND at least one `core.DispatcherPass` row. They read through
+`SqlDispatcherWatchRepository` (inline, read-only SELECTs); a healed event is suppressed like FAILED. Four traps:
+- ⚠ Zero passes is NOT "switched off": nothing opens or closes before the dispatcher's first pass (tables invisible = Warning, signals stay off).
+- ⚠ A `LaunchLost` request is never retried, by design, so the finding is the only signal.
+- ⚠ `SlotMissed` is matched (`CHARINDEX`) on `SlotPlanner.MissedDetail`; changing that text without the contract test breaks detection.
+- ⚠ `NoProcessStartTime` means the run-deadline kill is off for that run.
+Runbook: `docs/runbooks/watchdog-findings.md`.
+
 See `docs/superpowers/specs/2026-10-24-failure-notifications-design.md`.
 
 ## Log rotation

@@ -61,8 +61,9 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
   - `OVERDUE|<Loader>` or `MISCONFIGURED|<Loader>`: the loader name uses the config spelling.
   - `STUCK|<RunId>` or `FAILED|<RunId>`.
   - `DATA_VOLUME|<Loader>|<yyyy-MM-dd>` (see [DATA_VOLUME](#data_volume-a-loader-ran-successfully-but-wrote-an-unusual-number-of-rows)).
+  - `DISPATCHER_SILENT`, `DISPATCH_FAILED|<RequestId>` or `DISPATCH_FAILED|pass:<PassId>` (see [DISPATCHER_SILENT and DISPATCH_FAILED](#dispatcher_silent-and-dispatch_failed)).
   - `DEGRADED|<code>`, where the code is `HISTORY_QUERY`, `STUCK_QUERY`, `FAILURES_QUERY`,
-    `NO_LOADERS_CONFIGURED`, `FAILURE_RESOLUTION` or `VOLUME_QUERY`.
+    `NO_LOADERS_CONFIGURED`, `FAILURE_RESOLUTION`, `VOLUME_QUERY`, `DISPATCHER_QUERY` or `DISPATCH_RESOLUTION`.
 
   There is one open row per key. A key that clears and comes back later opens a new row.
 - **A degraded check never resolves anything.** If a query could not run, its signal is
@@ -257,6 +258,140 @@ FAILURES (one line per anomaly, the same text as `Summary`), the subject gains
    SELECT TOP (3) StartedAtUtc, Status, SignalsChecked, SignalsDegraded
    FROM core.WatchdogPass ORDER BY StartedAtUtc DESC;   -- expect DATA_VOLUME in SignalsChecked
    ```
+
+## DISPATCHER_SILENT and DISPATCH_FAILED
+
+Added 2026-11-27 (plan: `docs/superpowers/plans/2026-11-27-loader-dispatcher-03-watchdog.md`;
+SQL: `sql/Core/010`). They watch `DataLoader.Host.exe --dispatch` (the `\DLP\Dispatcher` task),
+which starts loaders from `core.LoaderRunRequest`. Reads are inline, read-only SELECTs over
+`core.DispatcherPass` and `core.LoaderRunRequest` (`SqlDispatcherWatchRepository`); no SQL object is added.
+Like `DATA_VOLUME`, neither signal is in `WatchdogSignals.All`.
+
+### When they are active
+
+Only when **both** are true: `Platform:Dispatcher:Enabled = true` **and** `core.DispatcherPass` holds at
+least one row. Creating `\DLP\Dispatcher` is what switches them on; no release is needed.
+
+| State | What the pass does |
+|---|---|
+| `Enabled = false` | No query. Neither signal is checked or degraded. If dispatcher findings are still open, the sink declares both signals checked so they close (see below). |
+| Enabled, tables / `LaunchRecordedAt` / `core.RunRequestType` not visible (010 not deployed, or the login lacks permission) | The watchdog logs a **Warning** (`... are not visible to the watchdog ...`). The signals stay off: neither checked nor degraded. |
+| Enabled, no pass row yet | Information log. Same: signals off. Zero passes is **not** "switched off", so nothing opens and nothing closes before the dispatcher's first pass. |
+| Enabled, at least one pass | Both signals are checked. |
+| The read or the evaluation throws | `DEGRADED\|DISPATCHER_QUERY`, both signals degraded, emailed under COULD NOT CHECK. Nothing closes. |
+
+### DISPATCHER_SILENT
+
+One finding, key `DISPATCHER_SILENT`, Warning, `RunId` NULL. It is raised when any of these holds
+(the `Summary` lists every reason that applies):
+
+1. No dispatcher pass has ever completed (`CompletedAt` is NULL on every row).
+2. The last completed pass is more than `SilentAfterMinutes` (15) old.
+3. The oldest `Queued` request is more than `QueuedTooLongMinutes` (15) old (the `Summary` names it and the queue depth).
+
+It closes `NotDetected` when none of them holds. The DbaAgent heartbeat
+(`MAX(core.DispatcherPass.StartedAt)`) is the first line of defence; this finding is the second (spec A.8).
+
+### DISPATCH_FAILED
+
+One finding per request (key `DISPATCH_FAILED|<RequestId>`) or per pass (key `DISPATCH_FAILED|pass:<PassId>`),
+`RunId` NULL. Only events from the last `ReportWindowHours` (2) are reported. The seven kinds are
+disjoint (one request is at most one event):
+
+| Kind | What it means | What to do |
+|---|---|---|
+| `Killed` | The run-deadline kill stopped the loader (`KilledAt` set). | Find out why the run overran (`Log\<Loader>.log`, `core.LoaderRun`). Raise `Platform:RunDeadlineMinutes` only if the run is legitimately that long. |
+| `RequestFailed` | The request was decided Failed (status 4) before any launch, for example no schedule row. `Detail` says why. | Fix the cause in `Detail`, then request the run again. |
+| `SlotMissed` | A scheduled slot was skipped as "missed, outside the grace window" (status 3). The dispatcher was down or behind past `CatchUpMinutes`. Matched with `CHARINDEX` on `SlotPlanner.MissedDetail`, because `Detail` is appended to (for example after a fold note). | Check `DISPATCHER_SILENT` and `Log\Dispatcher.log` for the outage. Run the loader by hand if the slot mattered. |
+| `LaunchLost` | The request was claimed (status 2) more than `LaunchLostAfterMinutes` (10) ago but `LaunchRecordedAt` is still NULL: the dispatcher claimed it, then lost the handle before recording the launch. It is **never retried**, by design (a retry could start the loader twice). | Check whether the loader actually ran (`core.LoaderRun`, `Log\<Loader>.log`). Run it by hand if not. |
+| `NoProcessStartTime` | Launched with a pid but no `ProcessStartedAt`, so the run-deadline kill cannot act on that run. | The run is unprotected. Watch it, and check `Log\Dispatcher.log` for why the start time was unreadable. |
+| `PassUnfinished` | A pass started more than `SilentAfterMinutes` ago and never completed (killed or crashed). | `Log\Dispatcher.log`, the `\DLP\Dispatcher` task history. |
+| `PassError` | A pass completed with `ErrorText`. | Read `ErrorText` (`SELECT ... FROM core.DispatcherPass`) and fix the cause. |
+
+`LoaderName` is set for request events and NULL for pass events. `DetailJson` carries `kind`, `requestId`,
+`passId`, `requestType`, `atCentral`, `detail` and `healed`.
+
+**Healed events.** A request event is healed when a **later** request for the same loader was `Started`, with its
+launch recorded, not killed, and (if it has a pid) a process start time. A pass event is healed when a later pass
+completed without `ErrorText`. A healed event is not emailed: it is persisted as `Info`, inserted already
+`SelfHealed`, or it closes the open finding as `SelfHealed` (the same way FAILED is handled).
+
+**Leaving the window.** When an open `DISPATCH_FAILED` finding is no longer detected, the sink asks the repository,
+with no time window, whether it healed: `SelfHealed` if yes, otherwise `AgedOutUnresolved`. An unparseable key
+closes `AgedOutUnresolved`. The FAILED and DISPATCH_FAILED resolutions share **one** deadline per pass, half of
+`PersistTimeoutSeconds`. If the read fails, or no time is left for it, `DISPATCH_FAILED` is degraded for the pass
+(`DEGRADED|DISPATCH_RESOLUTION`) and nothing closes.
+
+**Caveats an operator will hit**
+
+- A failed launch whose `RecordLaunch` write also failed appears **twice**: `LaunchLost` for the request and
+  `PassError` for the pass.
+- For a loader still on Task Scheduler (schedule source 1), a failed OnDemand request heals only through a **later
+  OnDemand request**, because task-trigger runs write no request row. It therefore usually closes
+  `AgedOutUnresolved`.
+- A task start recorded as `task run requested ... (confirmation failed ...)` counts as a **successful launch**
+  for healing.
+- A pass error that repeats every pass (for example an invalid cron line) opens a **new finding every 5 minutes**
+  until it is fixed, one per pass. The email groups pass errors with identical text into one line.
+
+### Email
+
+A `DISPATCHER` section after OVERDUE; the subject gains `dispatcher silent` and `N dispatch failure(s)`. There is
+no `Notify` switch: when the signals are active they are emailed. Details:
+
+- `Detail` text is redacted, cut to 1,000 characters and collapsed onto one line.
+- Pass errors with identical cleaned text become one line, with the ids as a range (`101-118`) or a list. Only the
+  email is grouped; persistence stays one finding per pass.
+- Healed events are not emailed.
+
+### While the signals are unchecked
+
+When the signals are not checked this pass (a failed read, no passes, tables invisible) but not switched off, and a
+dispatcher finding is open, the sink carries `DEGRADED|DISPATCHER_QUERY` and `DEGRADED|DISPATCH_RESOLUTION`
+forward ("not re-attempted") instead of letting them close as fixed. They close when a later read and resolution
+succeed.
+
+### Switching off
+
+`Platform:Dispatcher:Enabled = false` with dispatcher findings still open: the sink declares both signals checked
+for that pass. `DISPATCHER_SILENT` closes `NotDetected`; `DISPATCH_FAILED` closes `SelfHealed` or
+`AgedOutUnresolved` as above. Carried `DEGRADED` codes are not kept.
+
+### Settings
+
+`Platform:Watchdog:Dispatcher`. Values are **clamped**, not validated: a typo can widen or narrow a threshold but
+never switches the signal off.
+
+| Setting | Default | Clamp | Meaning |
+|---|---|---|---|
+| `SilentAfterMinutes` | 15 | 10-1440 | Last completed pass older than this is SILENT; also the age at which an unfinished pass counts as dead. |
+| `QueuedTooLongMinutes` | 15 | 10-1440 | Oldest `Queued` request older than this is SILENT. |
+| `LaunchLostAfterMinutes` | 10 | 5-240 | A claimed request with no recorded launch after this long is `LaunchLost`. |
+| `ReportWindowHours` | 2 | 1-48 | How far back dispatch events are reported. |
+
+### Queries (read-only)
+
+Open dispatcher findings:
+
+```sql
+USE DataLoaderPlatform;
+GO
+SELECT Signal, LoaderName, Severity, Summary, DetailJson, OpenMinutes
+FROM core.vw_WatchdogFinding_Open
+WHERE Signal IN ('DISPATCHER_SILENT','DISPATCH_FAILED')
+ORDER BY Signal, OpenMinutes DESC;
+```
+
+The latest requests (newest first; look at the ones that are not `Started` cleanly):
+
+```sql
+USE DataLoaderPlatform;
+GO
+SELECT TOP (50) r.RequestId, li.Name, r.RunRequestStatusId, r.StartedAt, r.KilledAt, r.LaunchRecordedAt, r.Detail
+FROM core.LoaderRunRequest r
+JOIN core.LoaderInfo li ON li.Id = r.LoaderId
+ORDER BY r.RequestId DESC;
+```
 
 ## Retention
 
