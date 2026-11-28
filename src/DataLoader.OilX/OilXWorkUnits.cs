@@ -85,7 +85,7 @@ public sealed class OilXWorkUnitProvider : IWorkUnitProvider<OilXWorkUnit>
             if (!settled) hot++;
 
             var key = BuildKey(_feed, day, settled, _settings.HotKeyStrategy,
-                               context.StartedAtUtc, context.RunId);
+                               context.ScheduleClockUtc, context.RunId);
 
             units.Add(new OilXWorkUnit(_feed, day, settled, key));
         }
@@ -109,7 +109,8 @@ public sealed class OilXWorkUnitProvider : IWorkUnitProvider<OilXWorkUnit>
     /// </para>
     /// <para>
     /// A HOT day gets a run-varying suffix so new intraday snapshots are picked up.
-    /// Tokens are stamped from <paramref name="startedAtUtc"/>, which is UTC — see
+    /// Tokens are stamped from <paramref name="clockUtc"/> (the scheduled slot, else the start
+    /// time), which is UTC — see
     /// <see cref="OilXHotKeyStrategy"/> for why a local-zone hour token would go
     /// backwards once a year and suppress a legitimate re-pull.
     /// </para>
@@ -119,7 +120,7 @@ public sealed class OilXWorkUnitProvider : IWorkUnitProvider<OilXWorkUnit>
         DateOnly day,
         bool settled,
         OilXHotKeyStrategy strategy,
-        DateTime startedAtUtc,
+        DateTime clockUtc,
         Guid runId)
     {
         var baseKey = $"feed={feed.FeedId};day={OilXTime.DayToken(day)}";
@@ -130,8 +131,8 @@ public sealed class OilXWorkUnitProvider : IWorkUnitProvider<OilXWorkUnit>
         // snapshots the hot zone exists to catch.
         var token = strategy switch
         {
-            OilXHotKeyStrategy.RunDate => startedAtUtc.ToString("yyyyMMdd", OilXTime.Inv),
-            OilXHotKeyStrategy.RunHour => startedAtUtc.ToString("yyyyMMddHH", OilXTime.Inv),
+            OilXHotKeyStrategy.RunDate => clockUtc.ToString("yyyyMMdd", OilXTime.Inv),
+            OilXHotKeyStrategy.RunHour => clockUtc.ToString("yyyyMMddHH", OilXTime.Inv),
             OilXHotKeyStrategy.RunId => runId.ToString("N"),
             _ => throw new NotSupportedException($"Unmapped OilXHotKeyStrategy '{strategy}'.")
         };

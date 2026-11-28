@@ -210,6 +210,30 @@ public sealed class OilXWorkUnitTests
         Assert.All(units, u => Assert.False(u.Settled));
     }
 
+    [Theory]
+    [InlineData(OilXHotKeyStrategy.RunHour, "2026-11-28T04:05:00Z", "2026-11-27T21:30:00-06:00", "2026112803")]
+    [InlineData(OilXHotKeyStrategy.RunDate, "2026-11-28T00:10:00Z", "2026-11-27T23:30:00+00:00", "20261127")]
+    public async Task Hot_token_follows_the_scheduled_slot_but_the_window_keeps_the_start_time(
+        OilXHotKeyStrategy strategy, string started, string slot, string expected)
+    {
+        var provider = new OilXWorkUnitProvider(
+            Feed,
+            TestHelpers.Settings(s => { s.DaysBack = 2; s.SettledAfterDays = 2; s.HotKeyStrategy = strategy; }),
+            NullLogger.Instance);
+        var context = new DataLoader.Core.Abstractions.LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = DateTime.Parse(started, null, System.Globalization.DateTimeStyles.AdjustToUniversal),
+            ScheduledAt = DateTimeOffset.Parse(slot),
+            CancellationToken = CancellationToken.None
+        };
+
+        var units = await provider.GetWorkUnitsAsync(context);
+
+        Assert.All(units, u => Assert.EndsWith($";run={expected}", u.Key));
+        Assert.Equal(new DateOnly(2026, 11, 28), units.Max(u => u.Day)); // window: the start's UTC day
+    }
+
     [Fact]
     public void IsSettled_treats_a_future_day_as_hot()
     {
