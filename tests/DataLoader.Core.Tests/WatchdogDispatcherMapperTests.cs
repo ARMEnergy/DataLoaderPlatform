@@ -90,6 +90,12 @@ public class WatchdogDispatcherMapperTests
     [InlineData("DISPATCH_FAILED|-1")]
     [InlineData("DISPATCH_FAILED|0")]
     [InlineData("DISPATCH_FAILED|pass:")]
+    [InlineData("DISPATCH_FAILED| 42")]
+    [InlineData("DISPATCH_FAILED|+42")]
+    [InlineData("DISPATCH_FAILED|9223372036854775808")]
+    [InlineData("DISPATCH_FAILED|pass:0")]
+    [InlineData("DISPATCH_FAILED|pass:-1")]
+    [InlineData("DISPATCH_FAILED|pass: 7")]
     public void UnparseableKeys_AreNull(string? key) =>
         Assert.Null(WatchdogFindingMapper.ParseDispatchFailedKey(key));
 
@@ -232,6 +238,25 @@ public class WatchdogDispatcherMapperTests
         Assert.Equal("SelfHealed", hints["DISPATCH_FAILED|pass:7"]);
         Assert.Equal("AgedOutUnresolved", hints["DISPATCH_FAILED|garbage"]);
         Assert.False(hints.ContainsKey("DISPATCHER_SILENT"));
+    }
+
+    [Fact]
+    public void Hints_HealedSuppressedRowInCurrent_StillMeansNoHint()
+    {
+        var healed = WatchdogFindingMapper.DispatchFailedRow(RequestEvent(42, healed: true), new WatchdogSettings());
+        Assert.True(healed.IsSuppressed);
+        var hints = WatchdogFindingMapper.BuildDispatchHints(
+            new[] { Open("DISPATCH_FAILED|42") }, new[] { healed }, null);
+        Assert.Empty(hints);
+    }
+
+    [Fact]
+    public void FailureRow_UtcInput_IsStoredAsCentralWallClock()
+    {
+        var utc = new DateTimeOffset(2026, 11, 27, 15, 30, 0, TimeSpan.Zero);
+        var e = new DispatchEvent(DispatchEventKind.RequestFailed, 42, null, "ngx", "Scheduled", utc, "x", false);
+        var row = WatchdogFindingMapper.DispatchFailedRow(e, SettingsWithNgx());
+        Assert.Contains("\"atCentral\":\"2026-11-27T09:30:00-06:00\"", row.DetailJson);
     }
 
     [Fact]

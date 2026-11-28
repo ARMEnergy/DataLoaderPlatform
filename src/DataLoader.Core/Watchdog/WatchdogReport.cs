@@ -208,7 +208,13 @@ public sealed class WatchdogReport : INotificationPayload
         var at = WatchdogDispatcherEvaluator.Central(e.At);
         var who = e.LoaderName ?? "Unknown loader";
         var type = e.RequestType ?? "request";
-        var detail = string.IsNullOrWhiteSpace(e.Detail) ? string.Empty : $": {e.Detail}";
+        // Redacted and cut like the persisted detail, and on ONE line: a multi-line pass ErrorText must not
+        // break the email's two-space list.
+        var cleaned = string.IsNullOrWhiteSpace(e.Detail)
+            ? string.Empty
+            : System.Text.RegularExpressions.Regex.Replace(
+                ErrorTextRedactor.Clean(e.Detail, WatchdogFindingMapper.MaxDispatchDetailChars), @"\s*[\r\n]+\s*", " ").Trim();
+        var detail = cleaned.Length == 0 ? string.Empty : $": {cleaned}";
         return e.Kind switch
         {
             DispatchEventKind.Killed =>
@@ -216,7 +222,7 @@ public sealed class WatchdogReport : INotificationPayload
             DispatchEventKind.RequestFailed =>
                 $"{who}: {type} request {e.RequestId} failed at {at}{detail}",
             DispatchEventKind.SlotMissed =>
-                $"{who}: {type} slot (request {e.RequestId}) was not run{detail}",
+                $"{who}: {type} slot (request {e.RequestId}) was not run at {at}{detail}",
             DispatchEventKind.LaunchLost =>
                 $"{who}: {type} request {e.RequestId} was claimed at {at} but its launch was never recorded; " +
                 @"it will not be retried (see Log\Dispatcher.log)",

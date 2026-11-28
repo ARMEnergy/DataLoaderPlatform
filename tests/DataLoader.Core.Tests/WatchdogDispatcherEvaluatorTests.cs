@@ -18,6 +18,17 @@ public class WatchdogDispatcherEvaluatorTests
         new(kind, requestId, requestId is null ? 7 : null, requestId is null ? null : "NGX",
             requestId is null ? null : "Scheduled", Now.AddMinutes(-minutesAgo), "detail", healed);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EventWithNeitherOrBothIds_Throws(bool both)
+    {
+        var bad = new DispatchEvent(DispatchEventKind.Killed, both ? 1 : null, both ? 2 : null, "NGX", "Scheduled", Now, null, false);
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            WatchdogDispatcherEvaluator.Evaluate(Snap(Now.AddMinutes(-1), events: bad), Settings));
+        Assert.Contains("Killed", ex.Message);
+    }
+
     [Fact]
     public void RecentPass_EmptyQueue_NoEvents_IsQuiet()
     {

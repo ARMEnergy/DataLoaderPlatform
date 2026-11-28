@@ -13,6 +13,14 @@ public static class WatchdogDispatcherEvaluator
         if (!snapshot.HasPasses)
             return new WatchdogDispatcherResult(null, Array.Empty<DispatchEvent>(), Array.Empty<DispatchEvent>());
 
+        // Exactly one of RequestId / PassId identifies an event (it becomes the finding key). The runner catches
+        // this and degrades the dispatcher signals rather than losing the whole pass's persistence.
+        foreach (var e in snapshot.Events)
+            if ((e.RequestId is null) == (e.PassId is null))
+                throw new InvalidOperationException(
+                    $"Dispatch event {e.Kind} must carry exactly one of RequestId and PassId " +
+                    $"(RequestId={e.RequestId?.ToString() ?? "null"}, PassId={e.PassId?.ToString() ?? "null"}).");
+
         var silentAfter = settings.EffectiveSilentAfterMinutes;
         var queuedTooLong = settings.EffectiveQueuedTooLongMinutes;
         var reasons = new List<string>();

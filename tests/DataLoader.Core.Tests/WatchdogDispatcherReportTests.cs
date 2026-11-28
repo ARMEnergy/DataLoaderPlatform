@@ -12,8 +12,11 @@ public class WatchdogDispatcherReportTests
         failures,
         Array.Empty<DispatchEvent>());
 
-    private static DispatchEvent Failed(long id) =>
-        new(DispatchEventKind.RequestFailed, id, null, "NGX", "Scheduled", At, "task is disabled", false);
+    private static DispatchEvent Failed(long id, DateTimeOffset? at = null) =>
+        new(DispatchEventKind.RequestFailed, id, null, "NGX", "Scheduled", at ?? At, "task is disabled", false);
+
+    private static string BodyOf(DispatchEvent e) =>
+        new WatchdogReport().WithDispatcher(Result(false, e)).BuildMessage().Body;
 
     [Fact]
     public void EmptyReport_StillHasNothingToSay()
@@ -38,10 +41,39 @@ public class WatchdogDispatcherReportTests
     [Fact]
     public void Failures_CountInTheSubject_AndListOldestFirst()
     {
-        var r = new WatchdogReport().WithDispatcher(Result(false, Failed(5), Failed(6)));
+        var r = new WatchdogReport().WithDispatcher(
+            Result(false, Failed(6, At.AddMinutes(10)), Failed(5, At)));
         var m = r.BuildMessage();
         Assert.Equal("WATCHDOG: 2 dispatch failures", m.Subject);
         Assert.Contains("  NGX: Scheduled request 5 failed at 2026-11-27 09:30 Central: task is disabled", m.Body);
+        Assert.True(m.Body.IndexOf("request 5 failed", StringComparison.Ordinal) <
+                    m.Body.IndexOf("request 6 failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DispatchLine_CollapsesNewlines()
+    {
+        var e = new DispatchEvent(DispatchEventKind.PassError, null, 7, null, null, At, "a\r\nb\nc", false);
+        var line = WatchdogReport.DispatchLine(e);
+        Assert.DoesNotContain("\n", line);
+        Assert.DoesNotContain("\r", line);
+        Assert.Contains("a b c", line);
+        Assert.Single(BodyOf(e).Replace("\r\n", "\n").Split('\n'), l => l.Contains("recorded errors"));
+        Assert.DoesNotContain("\n  b", BodyOf(e).Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void DispatchLine_CutsALongDetail()
+    {
+        var e = new DispatchEvent(DispatchEventKind.RequestFailed, 1, null, "NGX", "Scheduled", At, new string('z', 3000), false);
+        Assert.True(WatchdogReport.DispatchLine(e).Length < 1300);
+    }
+
+    [Fact]
+    public void SlotMissed_NamesItsTime()
+    {
+        var e = new DispatchEvent(DispatchEventKind.SlotMissed, 9, null, "NGX", "Scheduled", At, null, false);
+        Assert.Contains("was not run at 2026-11-27 09:30 Central", WatchdogReport.DispatchLine(e));
     }
 
     [Fact]

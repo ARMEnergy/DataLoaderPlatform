@@ -670,7 +670,9 @@ public static class WatchdogFindingMapper
 
     /// <summary>Central <c>datetimeoffset</c> with its offset: <c>2026-11-27T09:30:00-06:00</c>.</summary>
     private static string? OffsetText(DateTimeOffset? value) =>
-        value?.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
+        value is { } v
+            ? DataLoader.Core.Dispatcher.CentralTime.ToCentral(v).ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>Central wall-clock time, no offset — the name (<c>*Central</c>) carries the zone.</summary>
     private static string? CentralText(DateTime? value) =>
