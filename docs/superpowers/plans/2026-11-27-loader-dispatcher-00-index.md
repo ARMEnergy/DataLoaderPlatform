@@ -10,16 +10,20 @@
 | 2 | `2026-11-27-loader-dispatcher-02-dispatcher.md` | `--dispatch` mode: settings, Cronos slot planner (DST rules A.7), SQL store, process launcher (`DLP_SCHEDULED_AT`), Task Scheduler source (A.6), run-deadline kill (A.4), `Dispatcher.cmd` template branch, `Generate-Launchers.ps1`, acceptance test 1 procedure | 1 | Done 2026-11-27 (reviewed; final-review fixes A-K applied) |
 | 3 | `2026-11-27-loader-dispatcher-03-watchdog.md` | `DISPATCHER_SILENT` / `DISPATCH_FAILED`: repository reads, evaluator, mapper keys + `SelfHealed`/`AgedOutUnresolved` hints, opt-in gating (Enabled AND ≥1 pass), degraded code | 1 | Done 2026-11-27 (reviewed) |
 | 4 | `2026-11-27-loader-dispatcher-04-scheduled-time.md` | Host reads `DLP_SCHEDULED_AT` into `LoaderRunContext` (ignored unless `DLP_REQUEST_ID` is also set, and at most 26 h old); the slot clock drives the ICE full version check, IHS `RunHoursCST`, and every loader's `RunHour`/`RunDate` hot token (A.5) | 2 | Done 2026-11-27 (reviewed) |
-| 5 | `2026-11-27-loader-dispatcher-05-cutover.md` | `Platform:RunDeadlineMinutes` for all 23 loaders (from 90-day run history, read-only), `Switch-LoadersToDispatcher.ps1` (flip-then-disable, A.3) with `-SelfTest`, `\DLP\Dispatcher` task XML (restart-on-failure, A.8), `sql/Core/checks/dispatcher_slots_last_24h.sql`, `docs/runbooks/loader-dispatcher.md`, CLAUDE.md updates, DbaAgent interface note (column renames, heartbeat check); runbook must state that folded or "already running"-skipped slots do not run hour-gated work (IHS endpoints of the earlier hours, an ICE full check folded into a later slot), same as Task Scheduler today | 1-4 | Written 2026-11-27 |
+| 5 | `2026-11-27-loader-dispatcher-05-cutover.md` | `Platform:RunDeadlineMinutes` for all 23 loaders (from 90-day run history, read-only), `Switch-LoadersToDispatcher.ps1` (flip-then-disable, A.3) with `-SelfTest`, `\DLP\Dispatcher` task XML (restart-on-failure, A.8), `sql/Core/checks/dispatcher_slots_last_24h.sql`, `docs/runbooks/loader-dispatcher.md`, CLAUDE.md updates, DbaAgent interface note (column renames, heartbeat check); runbook must state that folded or "already running"-skipped slots do not run hour-gated work (IHS endpoints of the earlier hours, an ICE full check folded into a later slot), same as Task Scheduler today | 1-4 | Done 2026-11-27 (reviewed) |
 
 Plans 2-5 are written in full (same format as Plan 1) before each is executed, against the code as it stands after the previous plan.
 
 ## Rollout (owner)
 1. SQL on DEV, tests pass; SQL on PROD (Plan 1, Task 9).
-2. Release with `--dispatch`, the watchdog signals, scheduled time, and run deadlines (`scripts\Release.ps1`).
-3. Create `\DLP\Dispatcher` from the repo XML. It handles OnDemand requests only while every source is 1.
-4. At least one clean day, then the cutover window: `Switch-LoadersToDispatcher.ps1 -DryRun`, review, `-Apply`.
-5. DbaAgent switches `RERUN_LOADER` to `core.usp_RequestLoaderRun`.
+   (007/010/011 are DONE on PROD 2026-11-27.) Then follow `docs/runbooks/loader-dispatcher.md`:
+2. Release with `--dispatch`, the watchdog signals, scheduled time, and run deadlines (`scripts\Release.ps1`), then
+   `Generate-Launchers.ps1` on the server for `Dispatcher.cmd`.
+3. Register `\DLP\Dispatcher` from the repo XML (only after step 2); verify the first passes. It handles OnDemand
+   requests only while every source is 1.
+4. At least one clean day, then the OPIS canary (`-DryRun`, `-Apply -Loader OPIS`, two slots), then the cutover window
+   (`-DryRun`, review, `-Apply`) and the daily check for a week.
+5. DbaAgent switches `RERUN_LOADER` to `core.usp_RequestLoaderRun` (`docs/design/dbaagent-dispatcher-interface.md`).
 
 ## Acceptance test 1 result (2026-11-27, developer workstation)
 A throwaway harness called the real `LoaderProcessLauncher` from a scheduled task (`\DLP-Test\ChildSurvives`,

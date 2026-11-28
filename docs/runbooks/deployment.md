@@ -201,6 +201,14 @@ disk (for inspection — see `Log\Watchdog.log`-style diagnostics printed
 inline in the failure message) and leaves production running the old release
 the whole time. There is no partial/broken state for a scheduled task to hit.
 
+### Loader dispatcher releases
+
+A release now carries `Platform:RunDeadlineMinutes` for all 23 loaders; they apply immediately, to Task Scheduler
+and manual runs too (lift one for a manual backfill with `DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` in
+that console). A release does not regenerate launchers, so `scripts\Generate-Launchers.ps1` must be re-run once on
+the server to create `Dispatcher.cmd` before `\DLP\Dispatcher` is registered. Order and cutover:
+`docs/runbooks/loader-dispatcher.md`.
+
 ## Rollback
 
 ```powershell

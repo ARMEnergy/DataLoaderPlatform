@@ -16,7 +16,8 @@ one write is not approval for the next one.
   `C:\ETL_Tools\DataLoaderPlatform\**` — including *backups and `.bak` copies*, which
   are still writes to production
 - `scripts\Release.ps1` (except `-DryRun`/`-SelfTest`), `scripts\Deploy-Release.ps1`,
-  `scripts\Migrate-ToReleases.ps1`, and the legacy `scripts\Publish-ToProd.ps1` /
+  `scripts\Migrate-ToReleases.ps1`, `scripts\Switch-LoadersToDispatcher.ps1` (except
+  `-DryRun`/`-SelfTest`), `Register-ScheduledTask`, and the legacy `scripts\Publish-ToProd.ps1` /
   `-p:DeployToProd=true` / `/publish-to-prod`
 - any SQL that is not a `SELECT`: `INSERT`/`UPDATE`/`DELETE`/`MERGE`, any DDL, and
   **`EXEC` of a proc that mutates** (a stored-procedure call is easy to mistake for a
@@ -265,6 +266,14 @@ refuses to run if it is missing or names a folder without the exe, then runs
 There is **no SQL Agent job**; `msdb` has none. Each run passes ONE loader as argv, so a run
 row can name a single loader regardless of `Platform:EnabledLoaders`. Logging is
 console-only (`Program.cs`).
+
+**Loader dispatcher (2026-11-27).** `\DLP\Dispatcher` runs `DataLoader.Host.exe --dispatch` every 5 min and starts
+loaders from `core.LoaderSchedule`/`core.LoaderScheduleCron`/`core.LoaderRunRequest`. `ScheduleSourceId` 1 = Task
+Scheduler, 2 = dispatcher. Until the cutover every loader is on source 1 and its `\DLP\<Loader>` task starts it
+(the dispatcher serves only OnDemand requests); after it the dispatcher starts loaders and those tasks are disabled.
+`scripts\Switch-LoadersToDispatcher.ps1` moves them: `-DryRun` (default) is a read, `-Apply`/`-Rollback` are PROD
+writes under the standing rule (owner only; hand over the command). Registering the task is a write too.
+Runbook: `docs/runbooks/loader-dispatcher.md`; daily check `sql/Core/checks/dispatcher_slots_last_24h.sql`.
 
 ## Workflows
 
