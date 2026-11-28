@@ -125,6 +125,26 @@ public static class WatchdogSignals
     /// </summary>
     public const string DataVolume = "DATA_VOLUME";
 
+    /// <summary>
+    /// The loader dispatcher (<c>--dispatch</c>) stopped: no completed <c>core.DispatcherPass</c> recently,
+    /// or a Queued request waiting too long. One finding at a time (key = the signal). Closes NotDetected.
+    /// </summary>
+    public const string DispatcherSilent = "DISPATCHER_SILENT";
+
+    /// <summary>
+    /// One dispatch that went wrong (failed, killed, lost, missed, unprotected, or a pass that failed).
+    /// Keyed per request or per pass; closes like FAILED (SelfHealed / AgedOutUnresolved).
+    /// </summary>
+    public const string DispatchFailed = "DISPATCH_FAILED";
+
+    /// <summary>
+    /// The dispatcher signals. NOT in <see cref="All"/>: active only when <c>Platform:Dispatcher:Enabled</c>
+    /// and at least one <c>core.DispatcherPass</c> row exists, so with the dispatcher off a pass is
+    /// byte-for-byte what it was before they existed. Opted in through
+    /// <c>WatchdogFindingMapper.ComputeSignals(IEnumerable&lt;string&gt;, bool, bool)</c>.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Dispatcher = new[] { DispatcherSilent, DispatchFailed };
+
     /// <summary>Every signal a normal pass evaluates, in the order they are listed.</summary>
     public static readonly IReadOnlyList<string> All = new[] { Overdue, Misconfigured, Stuck, Failed, Degraded };
 }
@@ -174,6 +194,15 @@ public static class WatchdogDegradedCodes
     /// </summary>
     public const string FailureResolution = "FAILURE_RESOLUTION";
 
+    /// <summary>The dispatcher snapshot read (or its evaluation) failed. Blinds both dispatcher signals.</summary>
+    public const string DispatcherQuery = "DISPATCHER_QUERY";
+
+    /// <summary>
+    /// Persistence-only: the sink could not tell whether an open DISPATCH_FAILED finding that left the window
+    /// healed. DISPATCH_FAILED is degraded for the pass, so nothing closes on a guess.
+    /// </summary>
+    public const string DispatchResolution = "DISPATCH_RESOLUTION";
+
     /// <summary>
     /// Which signals each code blinds. A code not listed here blinds nothing extra.
     ///
@@ -186,14 +215,21 @@ public static class WatchdogDegradedCodes
     /// HISTORY_QUERY blinds everything including DATA_VOLUME. Listing DATA_VOLUME here
     /// changes nothing for <see cref="WatchdogFindingMapper.ComputeSignals(IEnumerable{string})"/>,
     /// which only ever considers <see cref="WatchdogSignals.All"/>.</para>
+    ///
+    /// <para>NO_LOADERS_CONFIGURED does not blind the dispatcher signals: they read core.DispatcherPass, not Platform:Watchdog:Loaders.</para>
     /// </summary>
     public static IReadOnlyList<string> SignalsBlindedBy(string code) => code switch
     {
-        HistoryQuery => WatchdogSignals.All.Append(WatchdogSignals.DataVolume).ToArray(),
+        HistoryQuery => WatchdogSignals.All
+            .Append(WatchdogSignals.DataVolume)
+            .Concat(WatchdogSignals.Dispatcher)
+            .ToArray(),
         NoLoadersConfigured => new[] { WatchdogSignals.Overdue, WatchdogSignals.Misconfigured, WatchdogSignals.DataVolume },
         StuckQuery => new[] { WatchdogSignals.Stuck },
         FailuresQuery or FailureResolution => new[] { WatchdogSignals.Failed },
         VolumeQuery => new[] { WatchdogSignals.DataVolume },
+        DispatcherQuery => WatchdogSignals.Dispatcher.ToArray(),
+        DispatchResolution => new[] { WatchdogSignals.DispatchFailed },
         _ => Array.Empty<string>()
     };
 }
@@ -250,6 +286,13 @@ public sealed record WatchdogPassRecord(
     /// construction of this record compiles and behaves unchanged.</para>
     /// </summary>
     public WatchdogVolumeResult? Volume { get; init; }
+
+    /// <summary>
+    /// True when <c>Platform:Dispatcher:Enabled</c> is false (and the runner was given dispatcher settings).
+    /// The sink then closes any dispatcher finding still open. False when the dispatcher is merely not
+    /// running yet (no passes) — nothing closes then. Never persisted itself.
+    /// </summary>
+    public bool DispatcherSwitchedOff { get; init; }
 }
 
 // ------------------------------------------------------------------------------------

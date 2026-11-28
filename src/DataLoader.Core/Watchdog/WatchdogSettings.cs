@@ -118,6 +118,40 @@ public sealed class WatchdogSettings
     /// <c>docs/superpowers/specs/2026-11-20-watchdog-data-volume-design.md</c>.
     /// </summary>
     public WatchdogDataVolumeSettings DataVolume { get; set; } = new();
+
+    /// <summary>
+    /// Thresholds for <c>DISPATCHER_SILENT</c> / <c>DISPATCH_FAILED</c> (<c>Platform:Watchdog:Dispatcher</c>).
+    /// Whether the signals run at all is decided by <c>Platform:Dispatcher:Enabled</c> and the existence of a
+    /// dispatcher pass, not here.
+    /// </summary>
+    public WatchdogDispatcherSettings Dispatcher { get; set; } = new();
+}
+
+/// <summary>
+/// <c>Platform:Watchdog:Dispatcher</c>. Out-of-range values are CLAMPED, never rejected: a typo may move a
+/// threshold, but it must not switch the dispatcher alerts off.
+/// </summary>
+public sealed class WatchdogDispatcherSettings
+{
+    /// <summary>
+    /// <c>DISPATCHER_SILENT</c> when the last completed pass is older than this (clamped 10-1440). Also the age at
+    /// which a pass that never completed counts as dead (the task's PT10M limit ends any real pass first).
+    /// </summary>
+    public int SilentAfterMinutes { get; set; } = 15;
+
+    /// <summary><c>DISPATCHER_SILENT</c> when the oldest Queued request is older than this (clamped 10-1440).</summary>
+    public int QueuedTooLongMinutes { get; set; } = 15;
+
+    /// <summary>A claimed request with no recorded launch after this long is LaunchLost (clamped 5-240).</summary>
+    public int LaunchLostAfterMinutes { get; set; } = 10;
+
+    /// <summary>How far back dispatch events are reported, like ReportRecentFailureHours (clamped 1-48).</summary>
+    public int ReportWindowHours { get; set; } = 2;
+
+    internal int EffectiveSilentAfterMinutes => Math.Clamp(SilentAfterMinutes, 10, 1440);
+    internal int EffectiveQueuedTooLongMinutes => Math.Clamp(QueuedTooLongMinutes, 10, 1440);
+    internal int EffectiveLaunchLostAfterMinutes => Math.Clamp(LaunchLostAfterMinutes, 5, 240);
+    internal int EffectiveReportWindowHours => Math.Clamp(ReportWindowHours, 1, 48);
 }
 
 /// <summary>
