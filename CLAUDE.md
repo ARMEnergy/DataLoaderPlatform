@@ -814,7 +814,7 @@ byte-for-byte unchanged; it is deliberately absent from `WatchdogSignals.All`. F
 **`DISPATCHER_SILENT` / `DISPATCH_FAILED` (added 2026-11-27)** watch `--dispatch` and are active only with
 `Platform:Dispatcher:Enabled` AND at least one `core.DispatcherPass` row. They read through
 `SqlDispatcherWatchRepository` (inline, read-only SELECTs); a healed event is suppressed like FAILED. Four traps:
-- ⚠ Zero passes is NOT "switched off": nothing opens or closes before the dispatcher's first pass (tables invisible = Warning, signals stay off).
+- ⚠ Zero passes is NOT "switched off": nothing opens or closes before the dispatcher's first pass (tables present, no passes). Tables invisible -> `DEGRADED|DISPATCHER_QUERY`, emailed: with the documented deploy order (010 before the release) invisible tables mean a missing grant or a broken deploy.
 - ⚠ A `LaunchLost` request is never retried, by design, so the finding is the only signal.
 - ⚠ `SlotMissed` is matched (`CHARINDEX`) on `SlotPlanner.MissedDetail`; changing that text without the contract test breaks detection.
 - ⚠ `NoProcessStartTime` means the run-deadline kill is off for that run.

@@ -27,9 +27,14 @@ public static class WatchdogDispatcherEvaluator
 
         if (snapshot.LastCompletedPassAt is not { } lastDone)
         {
-            reasons.Add(snapshot.LastPassStartedAt is { } started
-                ? $"no dispatcher pass has ever completed (last pass started {Central(started)})"
-                : "no dispatcher pass has ever completed");
+            // The very first pass may still be running: only report once it has been going past the threshold.
+            if (snapshot.LastPassStartedAt is { } started)
+            {
+                if (Minutes(snapshot.DbNow - started) > silentAfter)
+                    reasons.Add($"no dispatcher pass has ever completed (last pass started {Central(started)})");
+            }
+            else
+                reasons.Add("no dispatcher pass has ever completed");
         }
         else if (Minutes(snapshot.DbNow - lastDone) > silentAfter)
         {

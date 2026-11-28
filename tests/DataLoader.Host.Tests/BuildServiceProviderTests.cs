@@ -166,7 +166,7 @@ public class BuildServiceProviderTests
         var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         var runnerType = typeof(DataLoader.Core.Watchdog.WatchdogRunner);
         Assert.NotNull(runnerType.GetField("_dispatcherRepository", flags)!.GetValue(runner));
-        Assert.NotNull(runnerType.GetField("_dispatcherSettings", flags)!.GetValue(runner));
+        Assert.NotNull(runnerType.GetField("_dispatcherOptions", flags)!.GetValue(runner));
         Assert.NotNull(sink.GetType().GetField("_dispatcherRepository", flags)!.GetValue(sink));
     }
 

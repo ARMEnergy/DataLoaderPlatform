@@ -225,12 +225,13 @@ public class WatchdogDispatcherRunnerTests
     }
 
     [Fact]
-    public async Task TablesMissing_LogsAWarning_StaysInactive_AndDegradesNothing()
+    public async Task TablesMissing_LogsAWarning_DegradesBoth_IsEmailed_ExitZero()
     {
         var repo = new DispatcherRepo { Snapshot = DispatcherSnapshot.NoPasses(Now) with { TablesMissing = true } };
         var sink = new Sink();
+        var notifier = new Notifier();
         var log = new CapturingLogger();
-        var runner = new WatchdogRunner(new Repo(), new Notifier(), sink, Options.Create(Settings()), repo,
+        var runner = new WatchdogRunner(new Repo(), notifier, sink, Options.Create(Settings()), repo,
             Options.Create(new DispatcherSettings { Enabled = true }), log);
 
         Assert.Equal(0, await runner.RunAsync(default));
@@ -238,8 +239,85 @@ public class WatchdogDispatcherRunnerTests
         Assert.Contains(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
             && e.Message.Contains("core.DispatcherPass / core.LoaderRunRequest (with LaunchRecordedAt) are not visible"));
         Assert.DoesNotContain("DISPATCHER_SILENT", sink.Pass!.SignalsChecked);
-        Assert.DoesNotContain(sink.Pass.SignalsDegraded, s => s.StartsWith("DISPATCH"));
-        Assert.Equal(WatchdogPassStatus.Complete, sink.Pass.Status);
+        Assert.Contains("DISPATCHER_SILENT", sink.Pass.SignalsDegraded);
+        Assert.Contains("DISPATCH_FAILED", sink.Pass.SignalsDegraded);
+        Assert.Contains(sink.Pass.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+        Assert.Equal(WatchdogPassStatus.Degraded, sink.Pass.Status);
+        Assert.Contains(notifier.Report!.Degraded, d => d.StartsWith("dispatcher ("));
         Assert.False(sink.Pass.DispatcherSwitchedOff);
+    }
+
+    private sealed class ThrowingOptions : IOptions<DispatcherSettings>
+    {
+        public DispatcherSettings Value => throw new InvalidOperationException("Platform:Dispatcher is not bindable");
+    }
+
+    [Fact]
+    public async Task NonBindableDispatcherOptions_DegradeAsDispatcherQuery_ExitZero()
+    {
+        var sink = new Sink();
+        var notifier = new Notifier();
+        var runner = new WatchdogRunner(new Repo(), notifier, sink, Options.Create(Settings()), new DispatcherRepo(),
+            new ThrowingOptions(), NullLogger<WatchdogRunner>.Instance);
+
+        Assert.Equal(0, await runner.RunAsync(default));
+
+        Assert.Equal(WatchdogPassStatus.Degraded, sink.Pass!.Status);
+        Assert.Contains("DISPATCHER_SILENT", sink.Pass.SignalsDegraded);
+        Assert.Contains("DISPATCH_FAILED", sink.Pass.SignalsDegraded);
+        Assert.Contains(sink.Pass.Findings, f => f.FindingKey == "DEGRADED|DISPATCHER_QUERY");
+    }
+
+    [Fact]
+    public async Task DisabledSevenArgRunner_IsIdenticalToTheFiveArgRunner()
+    {
+        // An overdue loader so there is an email to compare.
+        static IWatchdogRepository OverdueRepo() => new OverdueWatchdogRepo();
+
+        var sinkA = new Sink();
+        var notifierA = new Notifier();
+        var five = new WatchdogRunner(OverdueRepo(), notifierA, sinkA, Options.Create(OverdueSettings()),
+            NullLogger<WatchdogRunner>.Instance);
+        var sinkB = new Sink();
+        var notifierB = new Notifier();
+        var seven = new WatchdogRunner(OverdueRepo(), notifierB, sinkB, Options.Create(OverdueSettings()),
+            new DispatcherRepo(), Options.Create(new DispatcherSettings { Enabled = false }),
+            NullLogger<WatchdogRunner>.Instance);
+
+        var exitA = await five.RunAsync(default);
+        var exitB = await seven.RunAsync(default);
+
+        Assert.Equal(exitA, exitB);
+        Assert.Equal(sinkA.Pass!.SignalsChecked, sinkB.Pass!.SignalsChecked);
+        Assert.Equal(sinkA.Pass.SignalsDegraded, sinkB.Pass.SignalsDegraded);
+        Assert.Equal(sinkA.Pass.Findings.Select(f => f.FindingKey), sinkB.Pass.Findings.Select(f => f.FindingKey));
+        Assert.True(notifierA.Report!.ShouldNotify);
+        Assert.Equal(notifierA.Report.ShouldNotify, notifierB.Report!.ShouldNotify);
+        var a = notifierA.Report.BuildMessage();
+        var b = notifierB.Report.BuildMessage();
+        Assert.Equal(a.Subject, b.Subject);
+        Assert.Equal(a.Body, b.Body);
+    }
+
+    private static WatchdogSettings OverdueSettings() => new()
+    {
+        Loaders = new(StringComparer.OrdinalIgnoreCase) { ["NGX"] = new WatchdogLoaderSettings { MaxGapHours = 1 } }
+    };
+
+    private sealed class OverdueWatchdogRepo : IWatchdogRepository
+    {
+        private readonly Repo _inner = new();
+        public Task<IReadOnlyList<LoaderLastRun>> GetLastRunsAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<LoaderLastRun>>(new[] { new LoaderLastRun("NGX", new DateTime(2020, 1, 1)) });
+        public Task<IReadOnlyList<StuckRun>> GetStuckRunsAsync(int h, int d, string? host, CancellationToken ct) =>
+            _inner.GetStuckRunsAsync(h, d, host, ct);
+        public Task<RecentFailuresResult> GetRecentFailuresAsync(int h, DateTime n, bool s, CancellationToken ct) =>
+            _inner.GetRecentFailuresAsync(h, n, s, ct);
+        public Task<RecentFailuresResult> ResolveFailuresByRunIdAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+            _inner.ResolveFailuresByRunIdAsync(ids, ct);
+        public Task<IReadOnlyList<DailyVolume>> GetDailyVolumesAsync(DateOnly f, DateOnly t, CancellationToken ct) =>
+            _inner.GetDailyVolumesAsync(f, t, ct);
+        public Task<IReadOnlyList<VolumeLoaderDay>> GetVolumeExcludedDaysAsync(DateOnly f, DateOnly t, CancellationToken ct) =>
+            _inner.GetVolumeExcludedDaysAsync(f, t, ct);
     }
 }

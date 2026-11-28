@@ -106,6 +106,13 @@ public class SqlDispatcherWatchRepositoryContractTests
     }
 
     [Fact]
+    public void RequestHealedExists_DoesNotRequireTheLaterRequestToBeUnkilled()
+    {
+        // A later kill is its own Killed event; requiring KilledAt IS NULL let a healed event un-heal in the window.
+        Assert.DoesNotContain("KilledAt", SqlDispatcherWatchRepository.RequestHealedExists("e"));
+    }
+
+    [Fact]
     public void Resolve_HasOneParameterPerId_AndAlwaysTwoResultSets()
     {
         var sql = SqlDispatcherWatchRepository.BuildResolveSql(3, 2);

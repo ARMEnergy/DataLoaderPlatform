@@ -30,14 +30,14 @@ SELECT CASE WHEN OBJECT_ID(N'core.DispatcherPass', N'U') IS NOT NULL
             THEN 1 ELSE 0 END;";
 
     /// <summary>
-    /// A request event healed: a LATER request for the same loader started, its launch recorded, not killed,
-    /// and (when it has a pid) with a process start time. <paramref name="outer"/> is the alias carrying
+    /// A request event healed: a LATER request for the same loader started with its launch recorded
+    /// (a later kill is its own Killed event), and (when it has a pid) with a process start time. <paramref name="outer"/> is the alias carrying
     /// <c>LoaderId</c> and <c>RequestId</c>.
     /// </summary>
     internal static string RequestHealedExists(string outer) =>
         "EXISTS (SELECT 1 FROM core.LoaderRunRequest AS r2" +
         $" WHERE r2.LoaderId = {outer}.LoaderId AND r2.RequestId > {outer}.RequestId" +
-        " AND r2.RunRequestStatusId = 2 AND r2.LaunchRecordedAt IS NOT NULL AND r2.KilledAt IS NULL" +
+        " AND r2.RunRequestStatusId = 2 AND r2.LaunchRecordedAt IS NOT NULL" +
         " AND (r2.ProcessId IS NULL OR r2.ProcessStartedAt IS NOT NULL))";
 
     /// <summary>A pass event healed: a LATER pass completed without errors.</summary>

@@ -275,10 +275,12 @@ least one row. Creating `\DLP\Dispatcher` is what switches them on; no release i
 | State | What the pass does |
 |---|---|
 | `Enabled = false` | No query. Neither signal is checked or degraded. If dispatcher findings are still open, the sink declares both signals checked so they close (see below). |
-| Enabled, tables / `LaunchRecordedAt` / `core.RunRequestType` not visible (010 not deployed, or the login lacks permission) | The watchdog logs a **Warning** (`... are not visible to the watchdog ...`). The signals stay off: neither checked nor degraded. |
-| Enabled, no pass row yet | Information log. Same: signals off. Zero passes is **not** "switched off", so nothing opens and nothing closes before the dispatcher's first pass. |
+| Enabled, tables / `LaunchRecordedAt` / `core.RunRequestType` not visible (010 not deployed, or the login lacks permission) | The watchdog logs a **Warning** (`... are not visible to the watchdog ...`) and records `DEGRADED\|DISPATCHER_QUERY`: both signals degraded, emailed under COULD NOT CHECK, exit 0. With the documented deploy order (010 before the release) invisible tables mean a missing grant or a broken deploy. |
+| Enabled, tables present, no pass row yet | Information log. Signals off: neither checked nor degraded. Zero passes is **not** "switched off", so nothing opens and nothing closes before the dispatcher's first pass. |
 | Enabled, at least one pass | Both signals are checked. |
-| The read or the evaluation throws | `DEGRADED\|DISPATCHER_QUERY`, both signals degraded, emailed under COULD NOT CHECK. Nothing closes. |
+| The read or the evaluation throws, or `Platform:Dispatcher` does not bind | `DEGRADED\|DISPATCHER_QUERY`, both signals degraded, emailed under COULD NOT CHECK. Nothing closes. |
+
+A `HISTORY_QUERY` pass (run history unreadable) records neither dispatcher signal: nothing is checked, so nothing closes.
 
 ### DISPATCHER_SILENT
 
@@ -301,9 +303,9 @@ disjoint (one request is at most one event):
 | Kind | What it means | What to do |
 |---|---|---|
 | `Killed` | The run-deadline kill stopped the loader (`KilledAt` set). | Find out why the run overran (`Log\<Loader>.log`, `core.LoaderRun`). Raise `Platform:RunDeadlineMinutes` only if the run is legitimately that long. |
-| `RequestFailed` | The request was decided Failed (status 4) before any launch, for example no schedule row. `Detail` says why. | Fix the cause in `Detail`, then request the run again. |
+| `RequestFailed` | Failed (status 4): no schedule row, a bad or busy task, or a launch that failed; `Detail` says which. | Fix the cause in `Detail`, then request the run again. |
 | `SlotMissed` | A scheduled slot was skipped as "missed, outside the grace window" (status 3). The dispatcher was down or behind past `CatchUpMinutes`. Matched with `CHARINDEX` on `SlotPlanner.MissedDetail`, because `Detail` is appended to (for example after a fold note). | Check `DISPATCHER_SILENT` and `Log\Dispatcher.log` for the outage. Run the loader by hand if the slot mattered. |
-| `LaunchLost` | The request was claimed (status 2) more than `LaunchLostAfterMinutes` (10) ago but `LaunchRecordedAt` is still NULL: the dispatcher claimed it, then lost the handle before recording the launch. It is **never retried**, by design (a retry could start the loader twice). | Check whether the loader actually ran (`core.LoaderRun`, `Log\<Loader>.log`). Run it by hand if not. |
+| `LaunchLost` | The request was claimed (status 2) more than `LaunchLostAfterMinutes` (10) ago but `LaunchRecordedAt` is still NULL: the dispatcher claimed it, then lost the handle before recording the launch. It is **never retried**, by design (a retry could start the loader twice). If the loader did start, it also has no run-deadline kill (`usp_DispatcherGetLaunched` lists only rows with `LaunchRecordedAt` set). | Check whether the loader actually ran (`core.LoaderRun`, `Log\<Loader>.log`). Run it by hand if not. |
 | `NoProcessStartTime` | Launched with a pid but no `ProcessStartedAt`, so the run-deadline kill cannot act on that run. | The run is unprotected. Watch it, and check `Log\Dispatcher.log` for why the start time was unreadable. |
 | `PassUnfinished` | A pass started more than `SilentAfterMinutes` ago and never completed (killed or crashed). | `Log\Dispatcher.log`, the `\DLP\Dispatcher` task history. |
 | `PassError` | A pass completed with `ErrorText`. | Read `ErrorText` (`SELECT ... FROM core.DispatcherPass`) and fix the cause. |
@@ -311,8 +313,9 @@ disjoint (one request is at most one event):
 `LoaderName` is set for request events and NULL for pass events. `DetailJson` carries `kind`, `requestId`,
 `passId`, `requestType`, `atCentral`, `detail` and `healed`.
 
-**Healed events.** A request event is healed when a **later** request for the same loader was `Started`, with its
-launch recorded, not killed, and (if it has a pid) a process start time. A pass event is healed when a later pass
+**Healed events.** A request event is healed when a **later** request for the same loader was `Started` with its
+launch recorded and (if it has a pid) a process start time. A later kill does not un-heal it: that kill is its own
+`Killed` event. A pass event is healed when a later pass
 completed without `ErrorText`. A healed event is not emailed: it is persisted as `Info`, inserted already
 `SelfHealed`, or it closes the open finding as `SelfHealed` (the same way FAILED is handled).
 
@@ -346,9 +349,9 @@ no `Notify` switch: when the signals are active they are emailed. Details:
 
 ### While the signals are unchecked
 
-When the signals are not checked this pass (a failed read, no passes, tables invisible) but not switched off, and a
-dispatcher finding is open, the sink carries `DEGRADED|DISPATCHER_QUERY` and `DEGRADED|DISPATCH_RESOLUTION`
-forward ("not re-attempted") instead of letting them close as fixed. They close when a later read and resolution
+When the signals are not checked this pass but not switched off, the sink only keeps an **already-open**
+`DISPATCHER_QUERY` / `DISPATCH_RESOLUTION` finding open (it never raises one) instead of letting it close as fixed.
+Invisible tables now raise `DISPATCHER_QUERY` through the runner. They close when a later read and resolution
 succeed.
 
 ### Switching off
@@ -356,6 +359,25 @@ succeed.
 `Platform:Dispatcher:Enabled = false` with dispatcher findings still open: the sink declares both signals checked
 for that pass. `DISPATCHER_SILENT` closes `NotDetected`; `DISPATCH_FAILED` closes `SelfHealed` or
 `AgedOutUnresolved` as above. Carried `DEGRADED` codes are not kept.
+
+### Deploying
+
+Commands for the operator to run; an agent never runs them. Order matters:
+
+1. **007 (re-run).** In SSMS on `ARMH-OPSDB01`, run `sql/Core/007_*.sql`. It widens `CK_WatchdogFinding_Signal` to
+   allow `DISPATCHER_SILENT` / `DISPATCH_FAILED`. Without it the first dispatch finding fails the CHECK and rolls
+   back the whole `usp_RecordWatchdogPass` transaction, losing the `core.WatchdogPass` heartbeat every pass.
+2. **010** (and **011**) from `sql/Core/`.
+3. **The release:** `.\scripts\Release.ps1 -DryRun`, then `.\scripts\Release.ps1`.
+4. **Create the `\DLP\Dispatcher` task.** That switches the signals on.
+
+Read-only check after step 1; the result must contain `DISPATCH_FAILED`:
+
+```sql
+USE DataLoaderPlatform;
+GO
+SELECT definition FROM sys.check_constraints WHERE name = 'CK_WatchdogFinding_Signal';
+```
 
 ### Settings
 

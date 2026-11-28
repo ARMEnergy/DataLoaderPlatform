@@ -35,7 +35,8 @@ public sealed class WatchdogRunner
     private readonly ILogger<WatchdogRunner> _logger;
 
     private readonly IDispatcherWatchRepository? _dispatcherRepository;
-    private readonly DispatcherSettings? _dispatcherSettings;
+    // The IOptions itself: .Value binds the section and can throw, so it is read inside CheckDispatcherAsync's try.
+    private readonly IOptions<DispatcherSettings>? _dispatcherOptions;
 
     /// <summary>Without the dispatcher signals (they need both dispatcher arguments of the other constructor).</summary>
     public WatchdogRunner(
@@ -66,7 +67,7 @@ public sealed class WatchdogRunner
         _findingSink = findingSink;
         _settings = settings.Value;
         _dispatcherRepository = dispatcherRepository;
-        _dispatcherSettings = dispatcherSettings?.Value;
+        _dispatcherOptions = dispatcherSettings;
         _logger = logger;
     }
 
@@ -367,29 +368,37 @@ public sealed class WatchdogRunner
     /// <list type="bullet">
     /// <item>No dispatcher wiring: inactive, no query.</item>
     /// <item>Enabled = false: inactive, no query, <c>SwitchedOff</c> (the sink closes leftovers).</item>
-    /// <item>No passes yet (or no tables): inactive; nothing opens, nothing closes.</item>
-    /// <item>A read or the evaluation throws: <c>DISPATCHER_QUERY</c>, both signals degraded.</item>
+    /// <item>No passes yet (tables present): inactive; nothing opens, nothing closes.</item>
+    /// <item>Tables invisible, a read or the evaluation throws, or the options do not bind:
+    /// <c>DISPATCHER_QUERY</c>, both signals degraded.</item>
     /// </list>
     /// </summary>
     private async Task<DispatcherCheck> CheckDispatcherAsync(List<DegradedCheck> degraded, CancellationToken cancellationToken)
     {
-        if (_dispatcherRepository is null || _dispatcherSettings is null) return DispatcherCheck.Inactive;
-        if (!_dispatcherSettings.Enabled) return DispatcherCheck.Off;
+        if (_dispatcherRepository is null || _dispatcherOptions is null) return DispatcherCheck.Inactive;
 
         var settings = _settings.Dispatcher ?? new WatchdogDispatcherSettings();
         try
         {
+            if (!_dispatcherOptions.Value.Enabled) return DispatcherCheck.Off;
+
             var snapshot = await _dispatcherRepository.GetSnapshotAsync(settings, cancellationToken).ConfigureAwait(false);
             if (!snapshot.HasPasses)
             {
                 if (snapshot.TablesMissing)
-                    _logger.LogWarning(
+                {
+                    const string text =
                         "Platform:Dispatcher:Enabled is true but core.DispatcherPass / core.LoaderRunRequest (with LaunchRecordedAt) " +
                         "are not visible to the watchdog: sql/Core/010 is not deployed or the login lacks permission; " +
-                        "DISPATCHER_SILENT and DISPATCH_FAILED are off");
-                else
-                    _logger.LogInformation(
-                        "Watchdog: no dispatcher pass recorded yet; DISPATCHER_SILENT and DISPATCH_FAILED are not active");
+                        "DISPATCHER_SILENT and DISPATCH_FAILED cannot be checked";
+                    _logger.LogWarning(text);
+                    degraded.Add(DegradedReason(WatchdogDegradedCodes.DispatcherQuery, "dispatcher",
+                        new InvalidOperationException(text)));
+                    return new DispatcherCheck(true, false, null);
+                }
+
+                _logger.LogInformation(
+                    "Watchdog: no dispatcher pass recorded yet; DISPATCHER_SILENT and DISPATCH_FAILED are not active");
                 return DispatcherCheck.Inactive;
             }
 

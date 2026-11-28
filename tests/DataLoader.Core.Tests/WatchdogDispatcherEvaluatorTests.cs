@@ -58,8 +58,15 @@ public class WatchdogDispatcherEvaluatorTests
     [Fact]
     public void NoPassEverCompleted_IsSilent()
     {
+        var r = WatchdogDispatcherEvaluator.Evaluate(Snap(null, Now.AddMinutes(-20)), Settings);
+        Assert.Contains("no dispatcher pass has ever completed (last pass started 2026-11-27 09:40 Central)", r.Silent!.Line);
+    }
+
+    [Fact]
+    public void FirstPassStillRunning_IsNotSilent()
+    {
         var r = WatchdogDispatcherEvaluator.Evaluate(Snap(null, Now.AddMinutes(-2)), Settings);
-        Assert.Contains("no dispatcher pass has ever completed (last pass started 2026-11-27 09:58 Central)", r.Silent!.Line);
+        Assert.Null(r.Silent);
     }
 
     [Fact]
