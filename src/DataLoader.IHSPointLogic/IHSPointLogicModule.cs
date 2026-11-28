@@ -259,11 +259,11 @@ public sealed class IHSPointLogicModule : ILoaderModule
                 // the UTC run-start to Central). A gated-off pipeline enumerates no work units and makes no
                 // HTTP call — it is logged and skipped, and is NOT counted as a failure (no synthetic
                 // failing result is fabricated).
-                if (!await schedule.ShouldRunAsync(pipeline.EndpointId, context.StartedAtUtc, context.CancellationToken).ConfigureAwait(false))
+                if (!await schedule.ShouldRunAsync(pipeline.EndpointId, context.ScheduleClockUtc, context.CancellationToken).ConfigureAwait(false))
                 {
                     logger.LogInformation(
-                        "IHSPointLogic endpoint {Endpoint} skipped — not scheduled at run start {Hour:00}Z (schedule is US Central)",
-                        pipeline.EndpointId, context.StartedAtUtc.Hour);
+                        "IHSPointLogic endpoint {Endpoint} skipped — not scheduled for {Hour:00}Z (schedule is US Central)",
+                        pipeline.EndpointId, context.ScheduleClockUtc.Hour);
                     scheduleSkipped++;
                     continue;
                 }

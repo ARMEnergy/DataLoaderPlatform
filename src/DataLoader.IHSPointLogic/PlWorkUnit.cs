@@ -68,9 +68,9 @@ internal static class PlResumeKey
 
     public static string HotToken(PlHotKeyStrategy strategy, LoaderRunContext context) => strategy switch
     {
-        PlHotKeyStrategy.RunDate => DateOnly.FromDateTime(context.StartedAtUtc).ToString("yyyyMMdd", Inv),
+        PlHotKeyStrategy.RunDate => DateOnly.FromDateTime(context.ScheduleClockUtc).ToString("yyyyMMdd", Inv),
         PlHotKeyStrategy.RunId => context.RunId.ToString("N"),
-        _ => context.StartedAtUtc.ToString("yyyyMMddHH", Inv), // RunHour (default)
+        _ => context.ScheduleClockUtc.ToString("yyyyMMddHH", Inv), // RunHour (default)
     };
 }
 
