@@ -43,6 +43,8 @@
     dispatcher and its task able to start it, prints "State now", and exits 1. A SQL step
     that throws (rather than affecting 0 rows) is reported as outcome unknown.
 
+    Any task read problem stops the whole run; -Rollback -Loader <X> is the per-loader workaround.
+
     schtasks /change /disable on a password-logon task is expected to work without the
     password; the OPIS canary proves it, and the fallback is Disable-ScheduledTask
     -CimSession.
@@ -131,7 +133,10 @@ $script:FlipSql = 'UPDATE core.LoaderSchedule SET ScheduleSourceId = @To WHERE L
 
 $script:ScheduleSql = 'SELECT li.Name AS LoaderName, s.LoaderId, s.ScheduleSourceId, s.TaskName, s.IsEnabled FROM core.LoaderSchedule AS s JOIN core.LoaderInfo AS li ON li.Id = s.LoaderId ORDER BY li.Name;'
 
-$script:RecentPassSql = 'SELECT CASE WHEN MAX(CompletedAt) >= DATEADD(MINUTE, -15, SYSDATETIMEOFFSET()) THEN 1 ELSE 0 END AS Recent FROM core.DispatcherPass;'
+# Re-read right before a Disable-only step: the plan was read before the confirmation prompt.
+$script:SourceSql = 'SELECT ScheduleSourceId FROM core.LoaderSchedule WHERE LoaderId = @LoaderId;'
+
+$script:RecentPassSql ='SELECT CASE WHEN MAX(CompletedAt) >= DATEADD(MINUTE, -15, SYSDATETIMEOFFSET()) THEN 1 ELSE 0 END AS Recent FROM core.DispatcherPass;'
 
 # Platform tasks with no schedule row of their own; no step may ever target them.
 $script:ReservedTaskNames = @('\DLP\Watchdog', '\DLP\Dispatcher')
@@ -227,7 +232,7 @@ function Get-TaskState {
     $root = $xml.DocumentElement
     # Validate the root BEFORE any default applies: every XPath below would silently match
     # nothing on a foreign document, and "nothing" reads as enabled with no actions.
-    if ($null -eq $root -or $root.LocalName -ne 'Task' -or $root.NamespaceURI -ne $taskNs) {
+    if ($null -eq $root -or $root.LocalName -cne 'Task' -or $root.NamespaceURI -cne $taskNs) {   # XML names are case-sensitive
         $rootText = '(none)'; if ($null -ne $root) { $rootText = '<{0} xmlns="{1}">' -f $root.LocalName, $root.NamespaceURI }
         throw ("schtasks /query for '{0}' returned XML that is not a Task Scheduler <Task> (root {1}); refusing to guess its state" -f $TaskName, $rootText)
     }
@@ -318,11 +323,15 @@ function New-SqlStep {
     }
 }
 
+#   InitialEnabled: what the task read as when the plan was made (half-switch naming needs
+#   it for a loader the run never reached). RequireSource2: re-read the row's source right
+#   before this step and refuse unless it is still 2 (a Disable with no Flip before it).
 function New-TaskStep {
-    param([string] $Kind, $Row)
+    param([string] $Kind, $Row, [bool] $InitialEnabled, [switch] $RequireSource2)
     $flag = '/disable'; if ($Kind -eq 'Enable') { $flag = '/enable' }
     @{
         Loader = [string]$Row.LoaderName; LoaderId = [int]$Row.LoaderId; TaskName = [string]$Row.TaskName; Kind = $Kind
+        InitialEnabled = $InitialEnabled; RequireSource2 = [bool]$RequireSource2
         Description = ('{0} task {1}' -f $Kind, $Row.TaskName)
         Sql = $null; Parameters = $null
         Arguments = @('/change', '/s', $TaskHost, '/tn', [string]$Row.TaskName, $flag)
@@ -370,12 +379,24 @@ function Get-SwitchPlan {
                 $unchanged.Add(@{ Loader = $name; Reason = $why })
                 continue
             }
+            # From here on a source-2 loader's task exists and is enabled: if it is held back,
+            # both can start it, and the operator must hear that.
+            $bothNote = "$name is on source 2 AND its task is enabled today"
+            if (-not $task) {
+                $heldBack.Add(@{ Loader = $name; Reason = 'no TaskName in core.LoaderSchedule' })
+                continue
+            }
             if (-not [bool]$row.IsEnabled) {
                 $heldBack.Add(@{ Loader = $name; Reason = 'schedule row is disabled (IsEnabled = 0): the dispatcher would not run it; enable the row first or move it by hand' })
+                if ($src -eq 2) { $notes.Add($bothNote) }
                 continue
             }
             $reason = Get-HoldBackReason -LoaderName $name -TaskState $state
-            if ($reason) { $heldBack.Add(@{ Loader = $name; Reason = $reason }); continue }
+            if ($reason) {
+                $heldBack.Add(@{ Loader = $name; Reason = $reason })
+                if ($src -eq 2) { $notes.Add($bothNote) }
+                continue
+            }
             if ($src -eq 1 -and -not $state.Enabled) {
                 # Flipping a paused loader would silently un-pause it on the dispatcher.
                 $heldBack.Add(@{ Loader = $name; Reason = 'task is disabled today (paused?): enable it first or move it by hand' })
@@ -383,8 +404,13 @@ function Get-SwitchPlan {
             }
             $note = Get-ActionNote -LoaderName $name -TaskState $state
             if ($note) { $notes.Add("${name}: $note") }
-            if ($src -eq 1) { $steps.Add((New-SqlStep -Kind 'Flip' -Row $row -From 1 -To 2)) }
-            $steps.Add((New-TaskStep -Kind 'Disable' -Row $row))   # the task is enabled here
+            # The task is enabled here.
+            if ($src -eq 1) {
+                $steps.Add((New-SqlStep -Kind 'Flip' -Row $row -From 1 -To 2))
+                $steps.Add((New-TaskStep -Kind 'Disable' -Row $row -InitialEnabled $true))
+            } else {
+                $steps.Add((New-TaskStep -Kind 'Disable' -Row $row -InitialEnabled $true -RequireSource2))
+            }
         } else {
             # Rollback restores what Apply changed, so the Apply hold-back rules do not apply.
             if (-not [bool]$row.IsEnabled) { $notes.Add($isEnabledNote) }
@@ -405,7 +431,7 @@ function Get-SwitchPlan {
             }
             # Always Enable (idempotent), whatever the task reads as now: the rollback must not
             # depend on the XML parser, and the post-step read-back verifies the result.
-            $steps.Add((New-TaskStep -Kind 'Enable' -Row $row))
+            $steps.Add((New-TaskStep -Kind 'Enable' -Row $row -InitialEnabled ([bool]$state.Enabled)))
             $steps.Add((New-SqlStep -Kind 'Unflip' -Row $row -From 2 -To 1))
         }
     }
@@ -470,12 +496,15 @@ function Show-SwitchPlan {
 }
 
 # 7. Run the steps in order; stop at the first failure.
-#    Returns @{ Success; Done = @(display); Failed; Error; HalfDone = @(loader); Messages = @(string) }
+#    Returns @{ Success; Done = @(display); Failed; Error; HalfDone = @(loader, definitely on both);
+#               Possible = @(loader, step threw so maybe on both); Messages = @(string) }
 function Invoke-SwitchPlan {
     param([object[]] $Steps, [string] $Mode)
     $done = New-Object System.Collections.Generic.List[object]
     foreach ($step in @($Steps)) {
         $err = $null
+        $unknown = $false        # the step threw: we do not know whether it took effect
+        $sourceMoved = $false    # the pre-step re-read found the row no longer on source 2
         try {
             if ($step.Kind -eq 'Flip' -or $step.Kind -eq 'Unflip') {
                 $n = $null
@@ -484,15 +513,34 @@ function Invoke-SwitchPlan {
                 } catch {
                     # A throw is not "0 rows": the UPDATE may have committed before the
                     # connection dropped. Say so, and point at the re-read printed below.
+                    $unknown = $true
                     throw ("the outcome of this step is unknown (the UPDATE may or may not have committed): {0} -- state unknown; see State now below" -f $_.Exception.Message)
                 }
                 $n = [int](@($n)[-1])
                 if ($n -ne 1) { throw "expected 1 row affected, got $n (changed elsewhere?)" }
             } else {
-                $r = & $script:InvokeSchtasks $step.Arguments
+                if ($step.RequireSource2) {
+                    # Nothing has been done for this loader yet, so a failed read is definite.
+                    $res = & $script:InvokeSqlQuery $script:SourceSql @{ '@LoaderId' = [int]$step.LoaderId }
+                    $srcRows = @($res)
+                    $srcNow = '(no row)'; if ($srcRows.Count -gt 0) { $srcNow = [string]$srcRows[0].ScheduleSourceId }
+                    if ($srcNow -ne '2') {
+                        $sourceMoved = $true
+                        throw ("{0} is no longer on source 2 (reads {1}; changed since the plan was read?); its task was NOT disabled" -f $step.Loader, $srcNow)
+                    }
+                }
+                $r = $null
+                try { $r = & $script:InvokeSchtasks $step.Arguments } catch {
+                    $unknown = $true
+                    throw ("the outcome of this step is unknown (schtasks threw): {0} -- state unknown; see State now below" -f $_.Exception.Message)
+                }
                 if ($r.ExitCode -ne 0) { throw ("schtasks exited {0}: {1}" -f $r.ExitCode, ([string]$r.Output).Trim()) }
                 $want = ($step.Kind -eq 'Enable')
-                $after = Get-TaskState -TaskName $step.TaskName
+                $after = $null
+                try { $after = Get-TaskState -TaskName $step.TaskName } catch {
+                    $unknown = $true
+                    throw ("the outcome of this step is unknown (schtasks exited 0 but the read-back failed): {0} -- state unknown; see State now below" -f $_.Exception.Message)
+                }
                 $wantText = 'disabled'; if ($want) { $wantText = 'enabled' }
                 $gotText = 'missing'; if ($after.Exists) { $gotText = 'still disabled'; if ($after.Enabled) { $gotText = 'still enabled' } }
                 if (-not $after.Exists -or [bool]$after.Enabled -ne $want) {
@@ -505,11 +553,14 @@ function Invoke-SwitchPlan {
         if ($null -ne $err) {
             $messages = New-Object System.Collections.Generic.List[string]
             $halfDone = New-Object System.Collections.Generic.List[string]
+            $possible = New-Object System.Collections.Generic.List[string]
             # Judge every loader in the plan by its END state, not by what this run touched: a
             # loader planned only a Disable (already on source 2) is half-switched whether or
             # not its turn came. The planner only plans a Disable for an enabled task, and
-            # an Unflip only for a source-2 loader.
+            # an Unflip only for a source-2 loader (always paired with an Enable that records
+            # what the task read as at plan time).
             foreach ($l in @($Steps | ForEach-Object { $_.Loader } | Select-Object -Unique)) {
+                if ($sourceMoved -and $l -eq $step.Loader) { continue }   # re-read says source 1: not half-switched
                 $doneKinds = @($done | Where-Object { $_.Loader -eq $l } | ForEach-Object { $_.Kind })
                 $planKinds = @($Steps | Where-Object { $_.Loader -eq $l } | ForEach-Object { $_.Kind })
                 $both = $false; $finish = ''
@@ -518,13 +569,22 @@ function Invoke-SwitchPlan {
                     if ($onSource2) { $both = $true; $finish = "Re-run -Apply to finish, or -Rollback -Loader $l." }
                 }
                 if ($planKinds -contains 'Unflip' -and $doneKinds -notcontains 'Unflip') {
-                    $taskEnabled = ($doneKinds -contains 'Enable') -or ($planKinds -notcontains 'Enable')
+                    $enableStep = @($Steps | Where-Object { $_.Loader -eq $l -and $_.Kind -eq 'Enable' })
+                    $initialEnabled = $true   # no Enable planned: nothing would have disabled it
+                    if ($enableStep.Count -gt 0) { $initialEnabled = [bool]$enableStep[0].InitialEnabled }
+                    $taskEnabled = ($doneKinds -contains 'Enable') -or $initialEnabled
                     if ($taskEnabled) { $both = $true; $finish = "Re-run -Rollback to finish, or -Apply -Loader $l." }
                 }
                 if ($both) {
                     $halfDone.Add($l)
                     $messages.Add("$l is on the dispatcher AND its task is still enabled; both may start it, the loader lock prevents a double run. $finish")
                 }
+            }
+            # A step that threw may or may not have taken effect (a Flip that committed before
+            # the connection dropped; an Enable whose read-back failed).
+            if ($unknown -and -not $halfDone.Contains([string]$step.Loader)) {
+                $possible.Add([string]$step.Loader)
+                $messages.Add("$($step.Loader) is possibly on both the dispatcher and its task; see State now.")
             }
             Write-Host ''
             Write-Host 'Done so far:' -ForegroundColor White
@@ -536,13 +596,13 @@ function Invoke-SwitchPlan {
             foreach ($m in $messages) { Write-Warn2 $m }
             return [pscustomobject]@{
                 Success = $false; Done = @($done | ForEach-Object { $_.Display }); Failed = $step.Display; Error = $err
-                HalfDone = $halfDone.ToArray(); Messages = $messages.ToArray()
+                HalfDone = $halfDone.ToArray(); Possible = $possible.ToArray(); Messages = $messages.ToArray()
             }
         }
         $done.Add($step)
         Write-Ok ('done  {0,-20} {1,-8} {2}' -f $step.Loader, $step.Kind, $step.Display)
     }
-    [pscustomobject]@{ Success = $true; Done = @($done | ForEach-Object { $_.Display }); Failed = $null; Error = $null; HalfDone = @(); Messages = @() }
+    [pscustomobject]@{ Success = $true; Done = @($done | ForEach-Object { $_.Display }); Failed = $null; Error = $null; HalfDone = @(); Possible = @(); Messages = @() }
 }
 
 function Get-TaskStates {
@@ -724,6 +784,7 @@ function Initialize-FakeWorld {
         ZeroRowsFor    = $null     # LoaderId whose UPDATE affects 0 rows
         ThrowSqlFor    = $null     # LoaderId whose UPDATE throws (connection lost: outcome unknown)
         ConfirmWith    = $null     # what the fake operator types
+        OnConfirm      = $null     # scriptblock run at the prompt: the world changing between plan and run
         Prompts        = New-Object System.Collections.Generic.List[string]
         SchtasksArgs   = New-Object System.Collections.Generic.List[object]   # every schtasks argument list, verbatim
     }
@@ -737,6 +798,11 @@ function Initialize-FakeWorld {
                 $out.Add([pscustomobject]@{ LoaderName = $r.LoaderName; LoaderId = $r.LoaderId; ScheduleSourceId = [byte]$r.ScheduleSourceId; TaskName = $r.TaskName; IsEnabled = $r.IsEnabled })
             }
             return ,$out.ToArray()
+        }
+        if ((Test-Path variable:script:SourceSql) -and $Sql -ceq $script:SourceSql) {
+            $script:Fake.Calls.Add(('READ sql ScheduleSourceId {0}' -f $Parameters['@LoaderId']))
+            $out = @($script:Fake.Rows | Where-Object { $_.LoaderId -eq $Parameters['@LoaderId'] } | ForEach-Object { [pscustomobject]@{ ScheduleSourceId = [byte]$_.ScheduleSourceId } })
+            return ,$out
         }
         if ($Sql -ceq $script:RecentPassSql) {
             $script:Fake.Calls.Add('READ sql DispatcherPass')
@@ -782,6 +848,7 @@ function Initialize-FakeWorld {
     $script:ReadConfirmation = {
         param([string] $Prompt)
         $script:Fake.Calls.Add('CONFIRM')
+        if ($null -ne $script:Fake.OnConfirm) { & $script:Fake.OnConfirm }
         $script:Fake.Prompts.Add([string]$Prompt)
         return $script:Fake.ConfirmWith
     }
@@ -824,6 +891,15 @@ function Assert-Throws {
 }
 
 function Get-HeldBackText { param($Plan) (@($Plan.HeldBack) | ForEach-Object { '{0}={1}' -f $_.Loader, $_.Reason }) -join ';' }
+
+# The comment-based help block only (everything up to the first "#>"), so a test that
+# looks for a phrase cannot match its own source further down the file.
+function Get-ScriptHelpText {
+    $all = [System.IO.File]::ReadAllText($PSCommandPath)
+    $end = $all.IndexOf('#>')
+    if ($end -lt 0) { throw 'no comment-based help block found' }
+    $all.Substring(0, $end)
+}
 
 function Get-StepText { param($Plan) (@($Plan.Steps) | ForEach-Object { '{0}.{1}' -f $_.Loader, $_.Kind }) -join ',' }
 
@@ -1272,7 +1348,7 @@ function Invoke-SelfTest {
         Assert-Equal 'Alpha=already switched (source 2, task not found)' $u 'unchanged'
         $phrase = 'held back loaders stay where they are (on their current source)'
         if (-not (@($r.Shown) | Where-Object { $_.Contains($phrase) })) { throw 'plan does not say where held back loaders stay' }
-        $help = [System.IO.File]::ReadAllText($PSCommandPath)
+        $help = Get-ScriptHelpText
         if (-not $help.Contains($phrase)) { throw 'help does not say where held back loaders stay' }
     }
 
@@ -1296,6 +1372,91 @@ function Invoke-SelfTest {
         Assert-Equal 'Alpha=task not found: left on the dispatcher; recreate the task first' (Get-HeldBackText $r.Plan) 'held back'
         Assert-Equal 0 @(Get-FakeWrites).Count 'writes'
         Assert-Equal 2 (Get-FakeRow 'Alpha').ScheduleSourceId 'Alpha source'
+    }
+
+    Invoke-Case '31 rollback fails early: an UNREACHED source-2 loader whose task was enabled at the start is named' {
+        Initialize-FakeWorld -Loaders @(
+            @{ Name = 'Alpha'; Id = 1; Source = 2; TaskName = '\DLP\Alpha'; Task = @{ Enabled = $false; Actions = @((New-FakeAction 'Alpha')) } },
+            @{ Name = 'Bravo'; Id = 2; Source = 2; TaskName = '\DLP\Bravo'; Task = @{ Enabled = $true;  Actions = @((New-FakeAction 'Bravo')) } }
+        )
+        $script:Fake.ConfirmWith = 'ROLLBACK'
+        $script:Fake.FailChangeFor = '\DLP\Alpha'
+        $r = Invoke-Switch -Mode Rollback
+        Assert-Equal 1 $r.ExitCode 'exit code'
+        Assert-Equal 'Bravo' (@($r.Run.HalfDone) -join ',') 'half-done loaders'
+    }
+
+    Invoke-Case '32 a Disable-only step re-reads the source first: flipped back to 1 since the plan, the Disable is not run' {
+        Initialize-FakeWorld -Loaders @(
+            @{ Name = 'Alpha'; Id = 1; Source = 2; TaskName = '\DLP\Alpha'; Task = @{ Enabled = $true; Actions = @((New-FakeAction 'Alpha')) } }
+        )
+        $script:Fake.ConfirmWith = 'APPLY'
+        $script:Fake.OnConfirm = { (Get-FakeRow 'Alpha').ScheduleSourceId = 1 }
+        $r = Invoke-Switch -Mode Apply
+        Assert-Equal 1 $r.ExitCode 'exit code'
+        Assert-Equal 'Alpha.Disable' (Get-StepText $r.Plan) 'planned steps'
+        if ($script:Fake.Calls -contains 'WRITE schtasks /disable \DLP\Alpha') { throw 'disabled a loader that is back on source 1' }
+        if ($r.Run.Error -notmatch 'Alpha.*no longer on source 2') { throw "unexpected error: $($r.Run.Error)" }
+        Assert-Equal 0 @($r.Run.HalfDone).Count 'half-done loaders'
+        Assert-Equal $true $script:Fake.Tasks['\DLP\Alpha'].Enabled 'Alpha task enabled'
+    }
+
+    Invoke-Case '33 a step that THREW (outcome unknown) names its loader as possibly on both' {
+        Initialize-StandardWorld
+        $script:Fake.ConfirmWith = 'APPLY'
+        $script:Fake.ThrowSqlFor = 2
+        $r = Invoke-Switch -Mode Apply
+        Assert-Equal 1 $r.ExitCode 'flip: exit code'
+        Assert-Equal 'Bravo' (@($r.Run.Possible) -join ',') 'flip: possibly-both loaders'
+        if ((@($r.Run.Messages) -join "`n") -notmatch 'Bravo is possibly on both the dispatcher and its task; see State now') { throw "flip: Bravo not named: $(@($r.Run.Messages) -join ' ')" }
+        Assert-Equal 0 @($r.Run.HalfDone).Count 'flip: half-done loaders'
+
+        Initialize-FakeWorld -Loaders @(
+            @{ Name = 'Alpha'; Id = 1; Source = 2; TaskName = '\DLP\Alpha'; Task = @{ Enabled = $false; Actions = @((New-FakeAction 'Alpha')) } }
+        )
+        $script:Fake.ConfirmWith = 'ROLLBACK'
+        $script:Fake.OnConfirm = { $script:Fake.QueryErrorFor = '\DLP\Alpha' }   # the read-back after /enable throws
+        $r2 = Invoke-Switch -Mode Rollback
+        Assert-Equal 1 $r2.ExitCode 'enable: exit code'
+        Assert-Equal 'Alpha' (@($r2.Run.Possible) -join ',') 'enable: possibly-both loaders'
+        Assert-Equal 0 @(Get-FakeWrites | Where-Object { $_ -like 'WRITE sql*' }).Count 'enable: SQL writes'
+    }
+
+    Invoke-Case '34 the task root check is case-sensitive (name and namespace)' {
+        foreach ($raw in @(
+                '<?xml version="1.0"?><task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Settings><Enabled>false</Enabled></Settings></task>',
+                '<?xml version="1.0"?><Task xmlns="HTTP://SCHEMAS.MICROSOFT.COM/WINDOWS/2004/02/MIT/TASK"><Settings><Enabled>false</Enabled></Settings></Task>')) {
+            Initialize-FakeWorld -Loaders @(
+                @{ Name = 'Alpha'; Id = 1; Source = 2; TaskName = '\DLP\Alpha'; Task = @{ Enabled = $false; RawXml = $raw; Actions = @() } }
+            )
+            Assert-Throws { Invoke-Switch -Mode DryRun } 'Alpha.*not a Task Scheduler' "root $raw"
+        }
+    }
+
+    Invoke-Case '35 Apply: a held-back loader on source 2 whose task is still enabled gets the "on source 2 AND enabled" note' {
+        Initialize-FakeWorld -Loaders @(
+            @{ Name = 'Alpha'; Id = 1; Source = 2; IsEnabled = $false; TaskName = '\DLP\Alpha'; Task = @{ Enabled = $true; Actions = @((New-FakeAction 'Alpha')) } },
+            @{ Name = 'Bravo'; Id = 2; Source = 2; TaskName = '\DLP\Bravo'; Task = @{ Enabled = $true; Actions = @(@{ Command = 'cmd.exe'; Arguments = '/C "D:\Other\Bravo.cmd"' }) } },
+            @{ Name = 'Charlie'; Id = 3; Source = 1; IsEnabled = $false; TaskName = '\DLP\Charlie'; Task = @{ Enabled = $true; Actions = @((New-FakeAction 'Charlie')) } }
+        )
+        $r = Invoke-Switch -Mode DryRun
+        Assert-Equal 3 @($r.Plan.HeldBack).Count 'held back'
+        $notes = @($r.Plan.Notes) -join "`n"
+        foreach ($l in 'Alpha', 'Bravo') { if (-not $notes.Contains("$l is on source 2 AND its task is enabled today")) { throw "no note for ${l}: $notes" } }
+        if ($notes.Contains('Charlie is on source 2')) { throw 'source-1 Charlie wrongly noted' }
+    }
+
+    Invoke-Case '36 Apply: a source-1 row with no TaskName is held back with that reason' {
+        Initialize-FakeWorld -Loaders @(
+            @{ Name = 'Alpha'; Id = 1; Source = 1; TaskName = ''; Task = $null }
+        )
+        $r = Invoke-Switch -Mode DryRun
+        Assert-Equal 'Alpha=no TaskName in core.LoaderSchedule' (Get-HeldBackText $r.Plan) 'held back'
+    }
+
+    Invoke-Case '37 help: a task read problem stops the whole run; -Rollback -Loader <X> is the workaround' {
+        $help = Get-ScriptHelpText
+        if (-not $help.Contains('-Rollback -Loader <X> is the per-loader workaround')) { throw 'help line missing' }
     }
 
     Write-Host ''
