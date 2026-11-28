@@ -820,6 +820,12 @@ byte-for-byte unchanged; it is deliberately absent from `WatchdogSignals.All`. F
 - ⚠ `NoProcessStartTime` means the run-deadline kill is off for that run.
 Runbook: `docs/runbooks/watchdog-findings.md`.
 
+**Scheduled time (`DLP_SCHEDULED_AT`, 2026-11-27).** A dispatcher-started run gets the slot time;
+`LoaderRunContext.ScheduleClockUtc` is the slot (else the start) — rule: **`ScheduleClockUtc` only for slot
+decisions** (ICE full check, IHS `RunHoursCST`, every loader's `RunHour`/`RunDate` hot token; not IIR/Vulcan,
+Platts, IHS archetype-B date segment, Argus `force=`). Windows, "today" and data stamps stay on
+`StartedAtUtc`; a bad value is ignored with a Warning.
+
 See `docs/superpowers/specs/2026-10-24-failure-notifications-design.md`.
 
 ## Log rotation

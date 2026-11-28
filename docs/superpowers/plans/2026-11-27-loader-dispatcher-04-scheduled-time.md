@@ -30,7 +30,8 @@
 | What uses it | ICE `FullVersionCheckHoursCentral` (and `VersionCheckDays`, which follows it); IHSPointLogic `RunHoursCST` gate; every `RunHour` hot key; every `RunDate` hot key. |
 | `RunDate` too | A.5 names `RunHour`; `RunDate` has the same flaw (a 23:30 slot started at 00:10 would key today, and the real 23:30 slot later today would find its hot units already done), so it is included. |
 | What does NOT use it | Date windows (`DaysBack`), "today", settled/hot boundaries, validators, data stamps (IIR `RunDate`, IHS run dates written to rows), EIA `asOfUtc`. Those describe what data exists now, and now is the real start time. |
-| Logging | One Information line per run when a scheduled time is used: `Run {RunId} is for the slot {Slot} Central (DLP_SCHEDULED_AT), started {Late} min late`. |
+| Logging | One Information line per run when a scheduled time is used: `Run {RunId} is for the slot {Slot} Central (DLP_SCHEDULED_AT), started {Late} min after the slot` (`{Late}` is signed whole minutes). |
+| Scope extended (owner decision 2026-11-27) | The run-clock hot-key tokens of AGSI, NGI, OilX, CWG, EvolutionMarkets, MISO, PJM, StormVista and NUCORE (NUCORE used `DateTime.UtcNow`) also follow the slot. Where the same date fed the window or data stamps (AGSI, NGI, CWG, EvolutionMarkets, PJM, StormVista) only the token moved. Not changed: IIR and Vulcan (the run date is part of the data identity), Platts (its run token is the RunId), IHSPointLogic archetype-B key date segment (the snapshot's data date; the slot is in `run=`), Argus `force=` (manual reprocess marker). |
 
 ## File structure
 
