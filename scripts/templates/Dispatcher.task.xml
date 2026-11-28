@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- \DLP\Dispatcher: runs DataLoader.Host.exe in dispatch mode every 5 minutes (spec B §7, A.8).
+     Create it with the command in docs/runbooks/loader-dispatcher.md ("Create the task"); the
+     credential prompt supplies ARM\sqltask_svc's password, which is never stored in the repo.
+     StartBoundary is deliberately in the past, so the task starts at the next 5-minute mark
+     after it is registered and nobody has to edit the file. -->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>ARM</Author>
+    <Description>Loader dispatcher: starts loaders from core.LoaderSchedule / core.LoaderRunRequest. See docs/runbooks/loader-dispatcher.md.</Description>
+    <URI>\DLP\Dispatcher</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>ARM\sqltask_svc</UserId>
+      <LogonType>Password</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <Enabled>true</Enabled>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+  </Settings>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2026-11-27T00:00:00-06:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Actions Context="Author">
+    <Exec>
+      <Command>cmd.exe</Command>
+      <Arguments>/C "%DataLoaderPlatform%\Dispatcher.cmd"</Arguments>
+    </Exec>
+  </Actions>
+</Task>
