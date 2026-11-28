@@ -119,7 +119,8 @@ public sealed class EvoMarketDataWorkUnitProvider : IWorkUnitProvider<EvoMarketD
     {
         // Single source of truth for the window — shared with EvolutionMarketsLoadValidator (design §3.2).
         var window = EvoTime.ResolveWindow(context.StartedAtUtc, _settings.DaysBack);
-        var hot = EvoTime.HotToken(_settings.HotZoneKeyStrategy, window.RunDate, context.RunId);
+        // Token: the slot's Central date (else the start's); the window and ages stay on the start time.
+        var hot = EvoTime.HotToken(_settings.HotZoneKeyStrategy, EvoTime.CentralToday(context.ScheduleClockUtc), context.RunId);
 
         // ⚠ CLAMPED, like DaysBack is inside ResolveWindow. A negative SettledAfterDays would make
         // `age > SettledAfterDays` true for EVERY date — the whole window settles on a stable key, and

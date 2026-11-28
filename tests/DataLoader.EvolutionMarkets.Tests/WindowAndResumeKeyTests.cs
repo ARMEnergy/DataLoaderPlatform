@@ -220,6 +220,25 @@ public class WindowAndResumeKeyTests
     }
 
     [Fact]
+    public async Task HotTokenFollowsTheScheduledSlotButTheWindowKeepsTheStartTime()
+    {
+        // Start 06:10Z on 11-28 is 00:10 Central 11-28; the slot 23:30-06:00 is still Central 11-27.
+        var context = new LoaderRunContext
+        {
+            RunId = Guid.NewGuid(),
+            StartedAtUtc = new DateTime(2026, 11, 28, 6, 10, 0, DateTimeKind.Utc),
+            ScheduledAt = DateTimeOffset.Parse("2026-11-27T23:30:00-06:00"),
+            CancellationToken = CancellationToken.None
+        };
+
+        var units = await UnitsAsync(ReaderHarness.Settings(daysBack: 1, hotKey: EvoHotKeyStrategy.RunDate), context);
+
+        var u = Assert.Single(units);
+        Assert.Equal(new DateOnly(2026, 11, 28), u.BusinessDate);                        // window: start
+        Assert.Equal("evolutionmarkets:marketdata:20261128:run=20261127", u.Key);        // token: slot
+    }
+
+    [Fact]
     public async Task RunDateStrategy_ProducesTheSameKeyTwiceInOneDay_SoASecondRunSkips()
     {
         var settings = ReaderHarness.Settings(hotKey: EvoHotKeyStrategy.RunDate);
