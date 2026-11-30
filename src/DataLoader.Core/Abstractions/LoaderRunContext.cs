@@ -69,7 +69,15 @@ public sealed class LoaderRunContext
     /// loader that runs its pipelines under its own linked token. Use it rather than copying the properties by
     /// hand, so a property added later is never dropped.
     /// </summary>
-    public LoaderRunContext WithCancellationToken(CancellationToken cancellationToken) => new()
+    public LoaderRunContext WithCancellationToken(CancellationToken cancellationToken) =>
+        With(cancellationToken, RunDeadlineToken);
+
+    /// <summary>
+    /// A copy of this context with both <see cref="CancellationToken"/> and <see cref="RunDeadlineToken"/> replaced
+    /// and every other property kept (the host builds each module's context this way). Every property is listed here,
+    /// and a reflection test fails if one is added and not copied.
+    /// </summary>
+    public LoaderRunContext With(CancellationToken cancellationToken, CancellationToken runDeadlineToken) => new()
     {
         RunId = RunId,
         StartedAtUtc = StartedAtUtc,
@@ -77,7 +85,7 @@ public sealed class LoaderRunContext
         IsOnDemandRequest = IsOnDemandRequest,
         DateFrom = DateFrom,
         DateTo = DateTo,
-        RunDeadlineToken = RunDeadlineToken,
+        RunDeadlineToken = runDeadlineToken,
         CancellationToken = cancellationToken,
     };
 }

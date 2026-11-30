@@ -153,6 +153,34 @@ public sealed class ProcessInspectorTests
         Assert.Equal((4321, ProcessInspector.QueryAccess), Assert.Single(opener.Calls));
     }
 
+    private sealed class LevelLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public readonly List<(Microsoft.Extensions.Logging.LogLevel Level, string Text)> Entries = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    // Access denied on the identity-check open means a run launched under another account cannot be killed
+    // (or the pid was reused): that is a Warning naming the pid and the request, not Information.
+    [Fact]
+    public void AccessDeniedOnTheQueryOpen_LogsAWarning_NamingPidAndRequest()
+    {
+        var log = new LevelLogger();
+        var opener = new FakeOpener((_, _) => (null, 5));
+        var inspector = new ProcessInspector(opener.Open, log);
+
+        inspector.KillTreeIfStartedAt(4321, DateTimeOffset.Now, new OrphanSnapshotCache(), 777);
+
+        var entry = Assert.Single(log.Entries);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, entry.Level);
+        Assert.Contains("4321", entry.Text);
+        Assert.Contains("777", entry.Text);
+        Assert.Contains("another account", entry.Text);
+    }
+
     // The identity check opens with PROCESS_QUERY_LIMITED_INFORMATION only; a different creation time stops there.
     [Fact]
     public void DifferentStartOnTheQueryOpen_IsAMismatch_WithoutAskingForTerminate()

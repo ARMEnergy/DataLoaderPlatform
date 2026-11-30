@@ -286,7 +286,7 @@ public sealed class DispatcherRunnerTests
         public readonly List<OrphanSnapshotCache> Caches = new();
         public Exception? Throw;
 
-        public KillOutcome KillTreeIfStartedAt(int pid, DateTimeOffset expected, OrphanSnapshotCache orphanSnapshot)
+        public KillOutcome KillTreeIfStartedAt(int pid, DateTimeOffset expected, OrphanSnapshotCache orphanSnapshot, long? requestId = null)
         {
             Calls.Add((pid, expected));
             Caches.Add(orphanSnapshot);
@@ -1092,11 +1092,11 @@ public sealed class DispatcherRunnerTests
     [Theory]
     [InlineData(null, 0, 48)]
     [InlineData(60.0, 1800, 48)]
-    [InlineData(4000.0, 0, 68)]          // ceil((4000 + 15) / 60) + 1
-    [InlineData(4000.0, -60, 68)]        // a negative chain budget counts as 0
-    [InlineData(4000.0, 1800, 69)]       // ceil((4000 + 30 + 15) / 60) + 1
-    [InlineData(10080.0, 0, 170)]        // the 7-day maximum: ceil(10095 / 60) + 1
-    [InlineData(10080.0, 7200, 172)]     // ceil((10080 + 120 + 15) / 60) + 1
+    [InlineData(4000.0, 0, 70)]          // ceil((4000 + 15) / 60) + 1
+    [InlineData(4000.0, -60, 70)]        // a negative chain budget counts as 0
+    [InlineData(4000.0, 1800, 71)]       // ceil((4000 + 30 + 15) / 60) + 1
+    [InlineData(10080.0, 0, 172)]        // the 7-day maximum: ceil(10095 / 60) + 1
+    [InlineData(10080.0, 7200, 174)]     // ceil((10080 + 120 + 15) / 60) + 1
     public async Task KillLookback_IsAtLeast48h_AndCoversTheLargestDeadlinePlusChainPlusGrace(double? deadline, int chainSeconds, int expected)
     {
         var rig = new Rig();
@@ -1107,6 +1107,50 @@ public sealed class DispatcherRunnerTests
         await rig.RunAsync();
 
         Assert.Equal(expected, rig.Session.LookbackAsked);
+    }
+
+    // A launched row is still retried for KillRetryWindow after its kill time, so the lookback must reach that far back.
+    [Fact]
+    public async Task KillLookback_ExceedingTheFloor_IncludesTheRetryWindow()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 3000;   // ceil(3015 / 60) = 51, + 2 h retry + 1 = 54
+        rig.Platform.AdditionalProcessesTimeoutSeconds = 0;
+        rig.Settings.KillGraceMinutes = 15;
+
+        await rig.RunAsync();
+
+        Assert.Equal(54, rig.Session.LookbackAsked);
+    }
+
+    // The chain budget counts only when the post-run chain actually runs.
+    [Fact]
+    public async Task Launch_KillTime_OmitsTheChainBudget_WhenAdditionalProcessesAreOff()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 60;
+        rig.Platform.RunAdditionalProcesses = false;
+        rig.Platform.AdditionalProcessesTimeoutSeconds = 1800;
+        rig.Settings.KillGraceMinutes = 15;
+        rig.Dispatcher(1, "OilX", "0 6 * * *");
+
+        await rig.RunAsync();
+
+        Assert.Equal(FakeLauncher.Started.AddMinutes(60 + 15), Assert.Single(rig.Session.Requests).KillAfterAt);
+    }
+
+    [Fact]
+    public async Task KillLookback_OmitsTheChainBudget_WhenAdditionalProcessesAreOff()
+    {
+        var rig = new Rig();
+        rig.Platform.RunDeadlineMinutes["OilX"] = 3000;
+        rig.Platform.RunAdditionalProcesses = false;
+        rig.Platform.AdditionalProcessesTimeoutSeconds = 21600;
+        rig.Settings.KillGraceMinutes = 15;
+
+        await rig.RunAsync();
+
+        Assert.Equal(54, rig.Session.LookbackAsked);
     }
 
     // Fix C: a bad deadline never overflows the lookback or crashes a launch; it is ignored with a warning naming the key.

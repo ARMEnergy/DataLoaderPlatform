@@ -77,20 +77,50 @@ public class WatchdogDispatcherReportTests
     }
 
     [Fact]
-    public void IdenticalPassErrors_AreOneLine_SubjectStillCountsEvents()
+    public void IdenticalPassErrors_AreOneLine_SubjectCountsGroups()
     {
         DispatchEvent Pass(long id, int min, string detail) =>
             new(DispatchEventKind.PassError, null, id, null, null, At.AddMinutes(min), detail, false);
         var r = new WatchdogReport().WithDispatcher(Result(false,
             Pass(1, 0, "boom"), Pass(2, 10, "boom"), Pass(3, 20, "boom"), Pass(4, 30, "other")));
         var m = r.BuildMessage();
-        Assert.Equal("WATCHDOG: 4 dispatch failures", m.Subject);
+        Assert.Equal("WATCHDOG: 2 dispatch failures", m.Subject);
         var lines = m.Body.Replace("\r\n", "\n").Split('\n').Where(l => l.Contains("Dispatcher pass")).ToList();
         Assert.Equal(2, lines.Count);
         Assert.Contains(lines, l => l.Contains("Dispatcher passes 1-3 (3 passes, 2026-11-27 09:30 Central to 2026-11-27 09:50 Central) recorded the same errors: boom"));
         Assert.Contains(lines, l => l.Contains("Dispatcher pass 4 at") && l.Contains("other"));
     }
 
+
+    // The email lists whole groups that are NOT healed (newest pass healed = the group is healed), exactly the lines
+    // that are persisted; an older unhealed pass of a healed group is not emailed.
+    [Fact]
+    public void HealedPassErrorGroup_IsNotEmailed_EvenWithAnOlderUnhealedPass()
+    {
+        DispatchEvent Pass(long id, int min, bool healed) =>
+            new(DispatchEventKind.PassError, null, id, null, null, At.AddMinutes(min), "boom", healed);
+        var result = new WatchdogDispatcherResult(null,
+            new[] { Pass(1, 0, false) }, new[] { Pass(2, 10, true) });
+
+        var r = new WatchdogReport().WithDispatcher(result);
+
+        Assert.False(r.ShouldNotify);
+        Assert.Empty(r.DispatchFailures);
+    }
+
+    [Fact]
+    public void UnhealedPassErrorGroup_EmailsTheWholeGroup_IncludingItsHealedPasses()
+    {
+        DispatchEvent Pass(long id, int min, bool healed) =>
+            new(DispatchEventKind.PassError, null, id, null, null, At.AddMinutes(min), "boom", healed);
+        var result = new WatchdogDispatcherResult(null,
+            new[] { Pass(2, 10, false) }, new[] { Pass(1, 0, true) });
+
+        var m = new WatchdogReport().WithDispatcher(result).BuildMessage();
+
+        Assert.Equal("WATCHDOG: 1 dispatch failure", m.Subject);
+        Assert.Contains("Dispatcher passes 1-2 (2 passes,", m.Body);
+    }
     [Fact]
     public void NonConsecutivePassErrors_ListTheIds()
     {

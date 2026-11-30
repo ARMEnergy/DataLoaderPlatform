@@ -95,8 +95,9 @@ public sealed record WatchdogDispatcherResult(
 }
 
 /// <summary>
-/// Pass errors with the same cleaned text (<see cref="CleanedDetail"/>), oldest first. <see cref="ErrorHash"/> is the
-/// first 12 lowercase hex chars of SHA-256 over that text (UTF-8), so the finding key is stable across passes.
+/// Pass errors with the same cleaned text once the varying trailing notes ("(+N more)", the truncation marker) are
+/// dropped, oldest first; <see cref="CleanedDetail"/> is the newest pass's own text. <see cref="ErrorHash"/> is the
+/// first 12 lowercase hex chars of SHA-256 over the text without those notes (UTF-8), so the key is stable across passes.
 /// The group is healed only when its NEWEST pass is: an older healed pass followed by the same error means it is back.
 /// </summary>
 public sealed record PassErrorGroup(string ErrorHash, string CleanedDetail, IReadOnlyList<DispatchEvent> Events)

@@ -20,9 +20,14 @@ public sealed class DispatcherSettings
     /// <summary>
     /// A loader the dispatcher started is killed once it has run longer than its
     /// <c>Platform:RunDeadlineMinutes</c> plus <c>Platform:AdditionalProcessesTimeoutSeconds</c> (the post-run
-    /// chain, which runs after the deadline; ≤ 0 counts as 0) plus this grace (spec A.4). The deadline lets the
+    /// chain, which runs after the deadline; ≤ 0 counts as 0, and it counts only when
+    /// <c>Platform:RunAdditionalProcesses</c> is true) plus this grace (spec A.4). The deadline lets the
     /// loader close its own run first; the kill is the backstop for one that cannot. The kill time is fixed at
     /// launch (<c>core.LoaderRunRequest.KillAfterAt</c>), so changing any of these settings affects later runs only.
+    /// The grace must also absorb everything outside those two budgets: the gap between process creation and the
+    /// host's own start (the deadline counts from the host's start), the in-flight unit's unwind after the
+    /// deadline fires, the chain's connection retries, <c>CompleteRunAsync</c> and the failure email. That is
+    /// about 10 minutes in the worst case, so keep the grace above that.
     /// </summary>
     public int KillGraceMinutes { get; set; } = 15;
 

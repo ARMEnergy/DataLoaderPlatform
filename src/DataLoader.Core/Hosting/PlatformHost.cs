@@ -270,17 +270,9 @@ public sealed class PlatformHost
             else deadlineCts.CancelAfter(remaining);
         }
 
-        var ctx = new LoaderRunContext
-        {
-            RunId = runId,
-            StartedAtUtc = startedAt,
-            ScheduledAt = runContext.ScheduledAt,
-            IsOnDemandRequest = runContext.IsOnDemandRequest,
-            DateFrom = runContext.DateFrom,
-            DateTo = runContext.DateTo,
-            CancellationToken = loaderCts.Token,
-            RunDeadlineToken = deadline is null ? CancellationToken.None : deadlineCts.Token
-        };
+        // Copies every other property (RunId and StartedAtUtc are runId/startedAt, set when the context was built).
+        var ctx = runContext.With(
+            loaderCts.Token, deadline is null ? CancellationToken.None : deadlineCts.Token);
 
         LoaderRunResult result;
         try

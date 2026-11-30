@@ -79,13 +79,31 @@ public static class WatchdogDispatcherEvaluator
     public static IReadOnlyList<PassErrorGroup> GroupPassErrors(IEnumerable<DispatchEvent> events) =>
         events
             .Where(e => e.Kind == DispatchEventKind.PassError)
-            .GroupBy(e => CleanDetail(e.Detail), StringComparer.Ordinal)
-            .Select(g => new PassErrorGroup(
-                ErrorHash(g.Key), g.Key,
-                g.OrderBy(e => e.At).ThenBy(e => e.PassId ?? 0).ToList()))
+            .GroupBy(e => StripVolatileSuffixes(CleanDetail(e.Detail)), StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var ordered = g.OrderBy(e => e.At).ThenBy(e => e.PassId ?? 0).ToList();
+                // Shown text: the newest pass's own cleaned text (with its current "(+N more)" / truncation note);
+                // the key hashes only the stable part.
+                return new PassErrorGroup(ErrorHash(g.Key), CleanDetail(ordered[^1].Detail), ordered);
+            })
             .OrderBy(g => g.Oldest.At)
             .ThenBy(g => g.Oldest.PassId ?? 0)
             .ToList();
+
+    private static readonly Regex TruncationMarker =
+        new(@"\s*… \[truncated, \d+ chars total\]\s*$", RegexOptions.Compiled);
+
+    private static readonly Regex MoreSuffix =
+        new(@"\s*… \(\+\d+ more\)\s*$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// <paramref name="cleaned"/> without the two trailing notes that vary run to run for the same error:
+    /// <see cref="ErrorTextRedactor"/>'s <c>… [truncated, N chars total]</c> and the dispatcher's <c> … (+N more)</c>.
+    /// The grouping and the finding key use this, so the same error never opens a second finding.
+    /// </summary>
+    internal static string StripVolatileSuffixes(string cleaned) =>
+        MoreSuffix.Replace(TruncationMarker.Replace(cleaned, string.Empty), string.Empty);
 
     /// <summary>
     /// A dispatch event's detail as shown and grouped: redacted, cut like the persisted detail

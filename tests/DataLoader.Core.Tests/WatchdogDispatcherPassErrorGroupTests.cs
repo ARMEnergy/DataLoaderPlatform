@@ -112,6 +112,33 @@ public class WatchdogDispatcherPassErrorGroupTests
         Assert.Contains("\"healed\":true", healed.DetailJson);
     }
 
+
+    // The dispatcher appends " … (+N more)" and ErrorTextRedactor appends "… [truncated, N chars total]"; both
+    // vary run to run for the same underlying error, so neither may change the key.
+    [Fact]
+    public void ErrorsDifferingOnlyInTheVolatileSuffix_ShareOneGroupAndKey()
+    {
+        var r = Evaluate(
+            PassError(1, 30, "OilX: could not kill pid 5 | NGX: boom … (+2 more)"),
+            PassError(2, 25, "OilX: could not kill pid 5 | NGX: boom … (+3 more)"),
+            PassError(3, 20, "OilX: could not kill pid 5 | NGX: boom"));
+
+        var g = Assert.Single(r.PassErrorGroups);
+        Assert.Equal(3, g.Events.Count);
+        Assert.Equal(ExpectedHash("OilX: could not kill pid 5 | NGX: boom"), g.ErrorHash);
+        Assert.Single(Rows(r));
+    }
+
+    [Fact]
+    public void TruncationMarker_IsStrippedBeforeHashing()
+    {
+        var a = WatchdogDispatcherEvaluator.CleanDetail(new string('x', 3000));
+        Assert.Contains("[truncated, 3000 chars total]", a);
+        var b = a.Replace("3000", "3500");
+        Assert.Equal(
+            WatchdogDispatcherEvaluator.ErrorHash(WatchdogDispatcherEvaluator.StripVolatileSuffixes(a)),
+            WatchdogDispatcherEvaluator.ErrorHash(WatchdogDispatcherEvaluator.StripVolatileSuffixes(b)));
+    }
     [Fact]
     public void PassUnfinished_KeepsThePerPassKey()
     {

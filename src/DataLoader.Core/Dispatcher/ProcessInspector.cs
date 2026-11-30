@@ -30,8 +30,9 @@ public interface IProcessInspector
     /// creation time MATCHES but the process cannot be opened or terminated, so that failure surfaces as a pass
     /// error rather than "gone".
     /// <paramref name="orphanSnapshot"/>: one per pass, shared by every call in it.
+    /// <paramref name="requestId"/>: the dispatcher request, named in log lines only.
     /// </summary>
-    KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot);
+    KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot, long? requestId = null);
 }
 
 /// <summary>
@@ -98,7 +99,7 @@ public sealed class ProcessInspector : IProcessInspector
     // ⚠ An EXITED launcher stays openable while anything holds a handle to it -- in practice the conhost its
     // console children (the loader) still use. Such a root still matches on creation time, so its living
     // descendants are killed through it (Killed). The orphan search below runs only once the pid is truly gone.
-    public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot)
+    public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot, long? requestId = null)
     {
         var expectedFileTime = expectedStart.UtcDateTime.ToFileTimeUtc();
         using var probe = _openRoot(processId, QueryAccess, out var probeError);
@@ -106,9 +107,9 @@ public sealed class ProcessInspector : IProcessInspector
         {
             if (probeError == Native.ErrorAccessDenied)
             {
-                _logger.LogInformation(
-                    "pid {Pid} cannot be opened even to read its start time (access denied): not the launcher the dispatcher started, so the pid was reused; nothing killed",
-                    processId);
+                _logger.LogWarning(
+                    "pid {Pid} (request {RequestId}) cannot be opened even to read its start time (access denied): either the pid was reused by another account's process, or the run was launched under another account, which this dispatcher cannot kill. Nothing killed",
+                    processId, requestId);
                 return KillOutcome.Mismatch;
             }
             if (probeError != Native.ErrorInvalidParameter)

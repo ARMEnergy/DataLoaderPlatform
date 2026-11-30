@@ -67,13 +67,24 @@ public sealed class WatchdogReport : INotificationPayload
     /// </summary>
     public DispatcherSilence? DispatcherSilent { get; init; }
 
-    /// <summary>Unhealed dispatch events to email. Healed ones are persisted only.</summary>
+    /// <summary>
+    /// Unhealed dispatch events to email, PassError events excluded (those are in
+    /// <see cref="DispatchPassErrorGroups"/>). Healed ones are persisted only.
+    /// </summary>
     public IReadOnlyList<DispatchEvent> DispatchFailures { get; init; } = Array.Empty<DispatchEvent>();
+
+    /// <summary>
+    /// PassError groups that are NOT healed (<see cref="PassErrorGroup.Healed"/>: the newest pass is not), whole,
+    /// with their healed passes too: the same groups, and the same lines, as the persisted findings.
+    /// </summary>
+    public IReadOnlyList<PassErrorGroup> DispatchPassErrorGroups { get; init; } = Array.Empty<PassErrorGroup>();
+
+    private int DispatchFailureCount => DispatchFailures.Count + DispatchPassErrorGroups.Count;
 
     public bool ShouldNotify =>
         Overdue.Count > 0 || Stuck.Count > 0 || RecentFailures.Count > 0 ||
         Misconfigured.Count > 0 || Degraded.Count > 0 || VolumeAnomalies.Count > 0 ||
-        DispatcherSilent is not null || DispatchFailures.Count > 0;
+        DispatcherSilent is not null || DispatchFailureCount > 0;
 
     /// <summary>
     /// Throws if nothing is worth reporting, matching
@@ -98,8 +109,8 @@ public sealed class WatchdogReport : INotificationPayload
         var parts = new List<string>();
         if (Overdue.Count > 0) parts.Add($"{Overdue.Count} loader{(Overdue.Count == 1 ? "" : "s")} overdue");
         if (DispatcherSilent is not null) parts.Add("dispatcher silent");
-        if (DispatchFailures.Count > 0)
-            parts.Add($"{DispatchFailures.Count} dispatch failure{(DispatchFailures.Count == 1 ? "" : "s")}");
+        if (DispatchFailureCount > 0)
+            parts.Add($"{DispatchFailureCount} dispatch failure{(DispatchFailureCount == 1 ? "" : "s")}");
         if (Stuck.Count > 0) parts.Add($"{Stuck.Count} run{(Stuck.Count == 1 ? "" : "s")} stuck");
         if (RecentFailures.Count > 0) parts.Add($"{RecentFailures.Count} recent failure{(RecentFailures.Count == 1 ? "" : "s")}");
         if (VolumeAnomalies.Count > 0) parts.Add($"{VolumeAnomalies.Count} row-volume anomal{(VolumeAnomalies.Count == 1 ? "y" : "ies")}");
@@ -123,13 +134,13 @@ public sealed class WatchdogReport : INotificationPayload
             sb.AppendLine();
         }
 
-        if (DispatcherSilent is not null || DispatchFailures.Count > 0)
+        if (DispatcherSilent is not null || DispatchFailureCount > 0)
         {
             sb.AppendLine(@"DISPATCHER — loaders are started by DataLoader.Host.exe --dispatch (\DLP\Dispatcher)");
             sb.AppendLine(new string('-', 60));
             if (DispatcherSilent is not null)
                 sb.AppendLine($"  {DispatcherSilent.Line}");
-            foreach (var line in DispatchEmailLines(DispatchFailures))
+            foreach (var line in DispatchEmailLines(DispatchFailures, DispatchPassErrorGroups))
                 sb.AppendLine($"  {line}");
             sb.AppendLine();
         }
@@ -205,31 +216,16 @@ public sealed class WatchdogReport : INotificationPayload
     private static string CleanDetail(string? detail) => WatchdogDispatcherEvaluator.CleanDetail(detail);
 
     /// <summary>
-    /// The email's dispatch lines, oldest first. PassError events with identical cleaned text collapse into one
-    /// line (an all-day outage would otherwise list one per pass), grouped exactly as persistence groups them
-    /// (<see cref="WatchdogDispatcherEvaluator.GroupPassErrors"/>, one finding per group).
+    /// The email's dispatch lines, oldest first: one per unhealed non-PassError event and one per unhealed PassError
+    /// group (an all-day outage would otherwise list one line per pass), the group line being exactly the persisted
+    /// finding's Summary (<see cref="PassErrorGroupLine"/>).
     /// </summary>
-    internal static IEnumerable<string> DispatchEmailLines(IReadOnlyList<DispatchEvent> events)
-    {
-        var ordered = events.OrderBy(e => e.At).ToList();
-        var groups = WatchdogDispatcherEvaluator.GroupPassErrors(ordered)
-            .ToDictionary(g => g.CleanedDetail, StringComparer.Ordinal);
-        var emitted = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var e in ordered)
-        {
-            if (e.Kind == DispatchEventKind.PassError)
-            {
-                var cleaned = CleanDetail(e.Detail);
-                if (emitted.Add(cleaned))
-                    yield return PassErrorGroupLine(groups[cleaned]);
-            }
-            else
-            {
-                yield return DispatchLine(e);
-            }
-        }
-    }
+    internal static IEnumerable<string> DispatchEmailLines(
+        IReadOnlyList<DispatchEvent> events, IReadOnlyList<PassErrorGroup> passErrorGroups) =>
+        events.Select(e => (e.At, Line: DispatchLine(e)))
+            .Concat(passErrorGroups.Select(g => (g.Oldest.At, Line: PassErrorGroupLine(g))))
+            .OrderBy(x => x.At)
+            .Select(x => x.Line);
 
     /// <summary>
     /// One PassError group — the email line and the persisted Summary. A single pass reads as
@@ -353,7 +349,7 @@ public sealed class WatchdogReport : INotificationPayload
     /// warning is only known after the evaluator built it.
     /// </summary>
     public WatchdogReport WithPersistenceWarning(string? warning) =>
-        Copy(warning, VolumeAnomalies, DispatcherSilent, DispatchFailures);
+        Copy(warning, VolumeAnomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups);
 
     /// <summary>
     /// A copy carrying <paramref name="anomalies"/> as <see cref="VolumeAnomalies"/>. Only
@@ -362,21 +358,24 @@ public sealed class WatchdogReport : INotificationPayload
     /// every existing report stay as they were.
     /// </summary>
     public WatchdogReport WithVolumeAnomalies(IReadOnlyList<VolumeAnomaly> anomalies) =>
-        Copy(PersistenceWarning, anomalies, DispatcherSilent, DispatchFailures);
+        Copy(PersistenceWarning, anomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups);
 
     /// <summary>
     /// A copy carrying the dispatcher's silence and unhealed events. The dispatcher check runs beside
     /// <see cref="WatchdogEvaluator.Evaluate"/>, not inside it, so its signature stays as it was.
     /// </summary>
     public WatchdogReport WithDispatcher(WatchdogDispatcherResult result) =>
-        Copy(PersistenceWarning, VolumeAnomalies, result.Silent, result.Failures);
+        Copy(PersistenceWarning, VolumeAnomalies, result.Silent,
+            result.Failures.Where(e => e.Kind != DispatchEventKind.PassError).ToList(),
+            result.PassErrorGroups.Where(g => !g.Healed).ToList());
 
     // ⚠ Every init-only member must be listed here, or one With* call silently drops it.
     private WatchdogReport Copy(
         string? persistenceWarning,
         IReadOnlyList<VolumeAnomaly> volumeAnomalies,
         DispatcherSilence? dispatcherSilent,
-        IReadOnlyList<DispatchEvent> dispatchFailures) => new()
+        IReadOnlyList<DispatchEvent> dispatchFailures,
+        IReadOnlyList<PassErrorGroup> dispatchPassErrorGroups) => new()
     {
         HostName = HostName,
         GeneratedAtCentral = GeneratedAtCentral,
@@ -388,6 +387,7 @@ public sealed class WatchdogReport : INotificationPayload
         PersistenceWarning = persistenceWarning,
         VolumeAnomalies = volumeAnomalies,
         DispatcherSilent = dispatcherSilent,
-        DispatchFailures = dispatchFailures
+        DispatchFailures = dispatchFailures,
+        DispatchPassErrorGroups = dispatchPassErrorGroups
     };
 }

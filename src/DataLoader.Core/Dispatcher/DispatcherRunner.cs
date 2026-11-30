@@ -234,9 +234,10 @@ public sealed class DispatcherRunner
     /// The post-run chain's budget: <c>core.usp_RunAdditionalProcesses</c> runs AFTER a loader reaches its run
     /// deadline (on the operator token, not under the deadline), bounded by
     /// <c>Platform:AdditionalProcessesTimeoutSeconds</c>. The kill time includes it, so a kill never lands
-    /// mid-chain (Platts' chain measured 988 s). ≤ 0 counts as 0.
+    /// mid-chain (Platts' chain measured 988 s). ≤ 0 counts as 0, and so does the budget when
+    /// <c>Platform:RunAdditionalProcesses</c> is false (no chain runs).
     /// </summary>
-    private TimeSpan PostRunChainBudget() =>
+    private TimeSpan PostRunChainBudget() => !_platform.RunAdditionalProcesses ? TimeSpan.Zero :
         TimeSpan.FromSeconds(Math.Max(0, _platform.AdditionalProcessesTimeoutSeconds));
 
     private async Task KillOverrunsAsync(IDispatcherSession session, PassState pass, CancellationToken ct)
@@ -249,7 +250,8 @@ public sealed class DispatcherRunner
         var deadlines = UsableDeadlines();
         var longest = deadlines.Count == 0 ? 0.0 : deadlines.Max();
         var lookbackHours = (int)Math.Max(MinKillLookbackHours,
-            Math.Ceiling((longest + PostRunChainBudget().TotalMinutes + _settings.KillGraceMinutes) / 60.0) + 1);
+            Math.Ceiling((longest + PostRunChainBudget().TotalMinutes + _settings.KillGraceMinutes) / 60.0)
+            + KillRetryWindow.TotalHours + 1);
         var now = _time.GetUtcNow();
         var orphanSnapshot = new OrphanSnapshotCache();   // at most one orphan-search snapshot per pass
 
@@ -266,7 +268,7 @@ public sealed class DispatcherRunner
             KillOutcome outcome;
             try
             {
-                outcome = _processes.KillTreeIfStartedAt(r.ProcessId, expectedStart, orphanSnapshot);
+                outcome = _processes.KillTreeIfStartedAt(r.ProcessId, expectedStart, orphanSnapshot, r.RequestId);
             }
             catch (Exception ex)
             {
