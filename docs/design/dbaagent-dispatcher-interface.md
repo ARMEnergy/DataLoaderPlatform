@@ -34,9 +34,16 @@ transaction breaks its duplicate-key retry). When `@ProposalId` is NULL the proc
 Request status lifecycle (`core.LoaderRunRequest.RunRequestStatusId`): 1 Queued, then 2 Started (a launch is recorded
 in `LaunchRecordedAt`), or 3 Skipped, or 4 Failed. `Detail` says why for Skipped and Failed.
 
-An on-demand request (including `RERUN_LOADER`) of IHSPointLogic runs every enabled endpoint (the `RunHoursCST` gate is
-bypassed) and of ICE does the full 30-day version check (~26 min of HEADs); other loaders behave as a run at the
-request's start time.
+An on-demand request (including `RERUN_LOADER`) of a loader on the dispatcher (`ScheduleSourceId` = 2): IHSPointLogic
+runs every enabled endpoint (the `RunHoursCST` gate is bypassed) and ICE does the full 30-day version check (~26 min of
+HEADs); other loaders behave as a run at the request's start time.
+
+This applies ONLY to source-2 loaders. For a source-1 loader (every loader until the cutover) the dispatcher runs its
+`\DLP\` task, no `DLP_*` variables reach the loader, and the run is an ordinary run of the task at that hour: a
+`RERUN_LOADER` of IHSPointLogic at an hour with no endpoints in `RunHoursCST` runs zero endpoints and still reports
+success. DbaAgent should not use `RERUN_LOADER` for IHSPointLogic before IHS is on source 2. An on-demand run's hot
+keys (`RunHour`/`RunDate`) come from its start time, so a rerun in the same hour or day as a slot run skips the hot
+units that run already completed.
 
 ## 2. Heartbeat check
 

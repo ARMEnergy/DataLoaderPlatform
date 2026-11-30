@@ -83,6 +83,8 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
     `Platform:Watchdog:Loaders`), or `NotDetected` (fixed).
 - **Self-healed failures** (the email never shows them) are recorded once, already
   resolved, with `Severity = 'Info'`. They're kept for trend history only.
+  A recurring dispatcher pass error that heals itself is recorded as an already-healed row only the first time its
+  key is ever seen (007's insert rule), so trend history under-counts repeats of the same error.
 
 ## When something is wrong
 
@@ -354,8 +356,8 @@ A `DISPATCHER` section after OVERDUE; the subject gains `dispatcher silent` and 
 no `Notify` switch: when the signals are active they are emailed. Details:
 
 - `Detail` text is redacted, cut to 1,000 characters and collapsed onto one line.
-- Pass errors with identical cleaned text become one line, with the ids as a range (`101-118`) or a list. Persistence
-  groups the same way (one `passerror:` finding per text), so the line is also that finding's `Summary`.
+- Pass errors with identical cleaned text (ignoring a trailing `… (+N more)` or `… [truncated, N chars total]` note) become one line, with the ids as a range (`101-118`) or a list. Persistence
+  groups the same way (one `passerror:` finding per text), so the line is also that finding's `Summary`. A group is emailed whole while its newest pass is unhealed, and the subject counts such groups (plus request events), not passes.
 - Healed events are not emailed.
 
 ### While the signals are unchecked

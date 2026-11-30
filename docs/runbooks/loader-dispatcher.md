@@ -263,9 +263,38 @@ duplicate-key retry). At most one Queued request per loader. Errors: 51001 pass 
 51005 it already has a Queued request, or "kept colliding with a queued request; try again". The request lifecycle is Queued, then Started (launching, then launch recorded),
 Skipped or Failed.
 
-An on-demand request (including a DbaAgent `RERUN_LOADER`) of IHSPointLogic runs every enabled endpoint (the
+An on-demand request (including a DbaAgent `RERUN_LOADER`) of a loader **on the dispatcher (`ScheduleSourceId` = 2)**
+for IHSPointLogic runs every enabled endpoint (the
 `RunHoursCST` gate is bypassed; `EnabledEndpoints` still decides what is enabled), and of ICE does the full 30-day
 version check (~26 min of HEADs at 30/min) whatever the hour. Every other loader behaves as a run at the request's start time.
+
+⚠ This applies ONLY to source-2 loaders. For a source-1 loader (every loader until the cutover) the dispatcher runs its
+`\DLP\` task, no `DLP_*` variable reaches the loader, and the run behaves like an ordinary run of that task at that
+hour. So a `RERUN_LOADER` of IHSPointLogic at an hour with no endpoints in `RunHoursCST` runs zero endpoints and still
+reports success. DbaAgent should not use `RERUN_LOADER` for IHSPointLogic before IHS is on source 2.
+
+An on-demand run's hot keys (`RunHour`/`RunDate`) come from its start time (it has no slot). A rerun in the same hour
+or day as a slot run therefore skips the hot units that run already completed.
+
+IHS on-demand runs every enabled endpoint in ONE process under IHS's 50-minute run deadline, and that has NOT been
+measured. To measure it, the owner can run this read-only check: a day's total unit time against 50 minutes
+(`UnitMinutes` is an upper bound when units run in parallel).
+
+```sql
+USE DataLoaderPlatform;
+GO
+SELECT CAST(StartedAtUtc AS date) AS DayUtc, COUNT(DISTINCT RunId) AS Runs, COUNT(*) AS Units,
+       CAST(SUM(DATEDIFF(SECOND, StartedAtUtc, CompletedAtUtc))/60.0 AS decimal(9,1)) AS UnitMinutes
+FROM core.LoadLog
+WHERE LoaderId = 'IHSPointLogic'
+  AND StartedAtUtc >= DATEADD(DAY, -14, SYSUTCDATETIME())
+  AND CompletedAtUtc IS NOT NULL
+GROUP BY CAST(StartedAtUtc AS date)
+ORDER BY DayUtc;
+```
+
+If a day's `UnitMinutes` exceeds about 45, raise `Platform:RunDeadlineMinutes:IHSPointLogic` before relying on
+on-demand reruns.
 
 ## 11. Run deadlines
 
