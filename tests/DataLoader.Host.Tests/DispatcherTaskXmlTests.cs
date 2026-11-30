@@ -62,5 +62,8 @@ public class DispatcherTaskXmlTests
         config.GetSection(DataLoader.Core.Dispatcher.DispatcherSettings.SectionName).Bind(d);
         Assert.True(d.MaxStartsPerPass * d.TaskStartConfirmSeconds <= 300,
             $"{d.MaxStartsPerPass} x {d.TaskStartConfirmSeconds}s exceeds half of the task's PT10M limit");
+        // The same rule is enforced at run time by DispatcherSettings.Validate (a pass refuses to run).
+        Assert.Equal(300, DataLoader.Core.Dispatcher.DispatcherSettings.MaxWorstCaseConfirmSeconds);
+        Assert.Empty(d.Validate());
     }
 }

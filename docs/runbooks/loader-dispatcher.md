@@ -19,8 +19,9 @@ Everything not so marked is a read.
   (`core.usp_RequestLoaderRun`) for loaders of either source;
 - starts each **source-2** loader as its own process (`DataLoader.Host.exe <Loader>`, through the loader's own
   launcher), with `DLP_SCHEDULED_AT` (the slot) and `DLP_REQUEST_ID` in its environment;
-- kills a source-2 run at its `KillAfterAt`, which is the run deadline plus `Platform:Dispatcher:KillGraceMinutes`
-  (15). The process launch, the `DLP_*` variables, the process id and the kill apply to source 2 ONLY: an OnDemand
+- kills a source-2 run at its `KillAfterAt`, which is the run deadline plus `Platform:AdditionalProcessesTimeoutSeconds`
+  (1800 s, the post-run chain) plus `Platform:Dispatcher:KillGraceMinutes` (15), fixed at launch; a run it could not
+  kill within 2 hours of that time is left to the watchdog's STUCK check. The process launch, the `DLP_*` variables, the process id and the kill apply to source 2 ONLY: an OnDemand
   request for a **source-1** loader is started by running its `\DLP\<Loader>` task (`DispatcherRunner.cs`), with no
   variables, no process id and no kill;
 - records itself in `core.DispatcherPass` (the heartbeat).
@@ -265,15 +266,16 @@ Skipped or Failed.
 - Rule: `max(30, ceil-to-15(2 x the slowest successful run in 90 days))` minutes; IHSPointLogic keeps its deliberate 50.
   Shipped in `src/DataLoader.Host/appsettings.json` under `Platform:RunDeadlineMinutes` for all 23 loaders.
 - The deadline is measured from the start of the host run and cancels the loader itself (an ordinary closed failure,
-  with the failure email). A dispatcher-started run is also killed at deadline + 15 minutes, fixed when it launches
-  (`core.LoaderRunRequest.KillAfterAt`); a config change does not affect a run in flight.
+  with the failure email). A dispatcher-started run is also killed at deadline + `AdditionalProcessesTimeoutSeconds`
+  (30 minutes) + 15 minutes, fixed when it launches (`core.LoaderRunRequest.KillAfterAt`); a config change does not
+  affect a run in flight.
 - It applies to EVERY run of the host from the release that ships it, Task Scheduler and manual runs included. For a
   long manual backfill (EIA, OilX, NUCORE) lift it in that console only:
   `set DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` (cmd) or, in PowerShell,
   `$env:DATALOADER_Platform__RunDeadlineMinutes__EIA = '0'` (0 or less = no deadline).
 - The post-run hook (`core.AdditionalProcesses`) is NOT under the run deadline: `PlatformHost.cs` runs it on the
-  operator token. For a source-2 run only the kill at deadline + 15 minutes bounds it, and that can stop the chain
-  mid-way.
+  operator token, bounded by `Platform:AdditionalProcessesTimeoutSeconds`. A source-2 run's kill time includes that
+  budget, so the kill does not land mid-chain.
 - That override works only for a console run you start yourself. Dispatcher-started runs (scheduled, CatchUp, OnDemand,
   DbaAgent `RERUN_LOADER`) read the release config, so a large catch-up (OilX, NUCORE, EIA) is cut at its deadline and
   resumes on later slots. To change a deadline for them, change the config and release.

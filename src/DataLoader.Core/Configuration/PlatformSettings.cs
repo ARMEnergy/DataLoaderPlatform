@@ -139,10 +139,10 @@ public sealed class PlatformSettings
     /// <c>WorkUnitTimeoutSeconds</c>, so the unit budget does not need to be added. The
     /// IHSPointLogic merge (<c>merge_ihs_pointlogic</c>) runs from
     /// <c>core.AdditionalProcesses</c>, after the loaders, on the OPERATOR token: the post-run
-    /// hook is NOT under this deadline. For a dispatcher-started (source 2) run only the kill
-    /// at deadline + KillGraceMinutes bounds it, and that can stop the chain mid-way.
-    /// Once the dispatcher starts a loader, its kill at deadline +
-    /// <c>KillGraceMinutes</c> replaces the task time limit. Keep the deadline ABOVE the
+    /// hook is NOT under this deadline; <see cref="AdditionalProcessesTimeoutSeconds"/> bounds it.
+    /// Once the dispatcher starts a loader (source 2), its kill at deadline +
+    /// <see cref="AdditionalProcessesTimeoutSeconds"/> + <c>KillGraceMinutes</c> replaces the task
+    /// time limit, so the kill leaves room for the whole chain. Keep the deadline ABOVE the
     /// slowest healthy run, or a good run is cut short.</para>
     ///
     /// <para><b>Shipped values (Plan 5).</b> Every scheduled loader has one:

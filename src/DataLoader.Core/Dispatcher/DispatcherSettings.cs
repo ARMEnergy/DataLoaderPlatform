@@ -19,13 +19,23 @@ public sealed class DispatcherSettings
 
     /// <summary>
     /// A loader the dispatcher started is killed once it has run longer than its
-    /// <c>Platform:RunDeadlineMinutes</c> plus this grace (spec A.4). The deadline lets the loader
-    /// close its own run first; the kill is the backstop for one that cannot. The kill time is fixed at
-    /// launch (<c>core.LoaderRunRequest.KillAfterAt</c>), so changing either setting affects later runs only.
+    /// <c>Platform:RunDeadlineMinutes</c> plus <c>Platform:AdditionalProcessesTimeoutSeconds</c> (the post-run
+    /// chain, which runs after the deadline; ≤ 0 counts as 0) plus this grace (spec A.4). The deadline lets the
+    /// loader close its own run first; the kill is the backstop for one that cannot. The kill time is fixed at
+    /// launch (<c>core.LoaderRunRequest.KillAfterAt</c>), so changing any of these settings affects later runs only.
     /// </summary>
     public int KillGraceMinutes { get; set; } = 15;
 
-    /// <summary>How long to wait for a <c>\DLP\</c> task to show it started (spec A.6).</summary>
+    /// <summary>
+    /// The largest accepted <see cref="MaxStartsPerPass"/> × <see cref="TaskStartConfirmSeconds"/>: half of
+    /// <c>\DLP\Dispatcher</c>'s <c>PT10M</c> execution time limit.
+    /// </summary>
+    public const int MaxWorstCaseConfirmSeconds = 300;
+
+    /// <summary>
+    /// How long to wait for a <c>\DLP\</c> task to show it started (spec A.6). Starts are sequential, so
+    /// <see cref="MaxStartsPerPass"/> × this must be at most <see cref="MaxWorstCaseConfirmSeconds"/>.
+    /// </summary>
     public int TaskStartConfirmSeconds { get; set; } = 30;
 
     /// <summary>
@@ -53,6 +63,15 @@ public sealed class DispatcherSettings
         Range(nameof(PassRetentionDays), PassRetentionDays, 1, 3650);
         Range(nameof(KillGraceMinutes), KillGraceMinutes, 0, 240);
         Range(nameof(TaskStartConfirmSeconds), TaskStartConfirmSeconds, 2, 300);
+
+        // A start whose \DLP\ task never shows as started waits TaskStartConfirmSeconds, one start after another,
+        // so the worst pass waits MaxStartsPerPass x TaskStartConfirmSeconds. Keep it within half of
+        // \DLP\Dispatcher's PT10M time limit. Checked in long: both keys may be far out of range here.
+        var worstWait = (long)MaxStartsPerPass * TaskStartConfirmSeconds;
+        if (worstWait > MaxWorstCaseConfirmSeconds)
+            problems.Add(
+                $"{SectionName}:{nameof(MaxStartsPerPass)} ({MaxStartsPerPass}) x {SectionName}:{nameof(TaskStartConfirmSeconds)} " +
+                $"({TaskStartConfirmSeconds}) = {worstWait}s exceeds {MaxWorstCaseConfirmSeconds}s, half of \\DLP\\Dispatcher's PT10M limit");
         return problems;
     }
 }

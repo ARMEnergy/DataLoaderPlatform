@@ -35,9 +35,13 @@ exit 0 (overlap skip).
 ### A.4 The dispatcher force-stops overrunning loaders it started
 Task Scheduler's time limit no longer applies to a loader the dispatcher starts, and `Platform:RunDeadlineMinutes`
 only asks the loader to stop. The dispatcher records the started process id and its creation time on the request.
-Each pass, a loader that is still running past its run deadline plus `Platform:Dispatcher:KillGraceMinutes`
-(default 15) is killed with its whole process tree. The creation time is compared first, so a reused process id is
-never killed. A loader with no run deadline is never killed.
+Each pass, a loader that is still running past its run deadline plus `Platform:AdditionalProcessesTimeoutSeconds`
+(the post-run chain `core.usp_RunAdditionalProcesses`, which runs AFTER the deadline on the operator token; default
+1800 s, ≤ 0 counts as 0) plus `Platform:Dispatcher:KillGraceMinutes` (default 15) is killed with its whole process
+tree. That kill time is fixed at launch (`core.LoaderRunRequest.KillAfterAt`). The creation time is compared first,
+so a reused process id is never killed. A loader with no run deadline is never killed. A run that could not be
+killed within 2 hours of its kill time (`DispatcherRunner.KillRetryWindow`) is no longer re-checked; the watchdog's
+STUCK check reports it.
 
 ### A.5 Scheduled time is passed to the loader
 The dispatcher sets `DLP_SCHEDULED_AT` (Central, ISO 8601 with offset) on the child process. The launcher passes it

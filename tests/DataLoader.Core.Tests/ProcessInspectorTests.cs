@@ -103,6 +103,95 @@ public sealed class ProcessInspectorTests
         Assert.Equal(KillOutcome.Gone,
             new ProcessInspector().KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now, new OrphanSnapshotCache()));
 
+    // ------------------------------------------------------------------ the two-step open of the root (2026-11-29)
+
+    /// <summary>Records each (pid, access) asked for; answers from <paramref name="answer"/>.</summary>
+    private sealed class FakeOpener
+    {
+        public readonly List<(int Pid, uint Access)> Calls = new();
+        private readonly Func<int, uint, (Microsoft.Win32.SafeHandles.SafeProcessHandle? Handle, int Error)> _answer;
+        public FakeOpener(Func<int, uint, (Microsoft.Win32.SafeHandles.SafeProcessHandle?, int)> answer) => _answer = answer;
+
+        public Microsoft.Win32.SafeHandles.SafeProcessHandle? Open(int pid, uint access, out int error)
+        {
+            Calls.Add((pid, access));
+            var (h, e) = _answer(pid, access);
+            error = e;
+            return h;
+        }
+    }
+
+    /// <summary>A query-only handle to THIS test process (never terminated by these tests).</summary>
+    private static Microsoft.Win32.SafeHandles.SafeProcessHandle OwnQueryHandle()
+    {
+        using var self = Process.GetCurrentProcess();
+        // A fresh handle the inspector may dispose: duplicate by re-opening through the real API.
+        var h = OpenProcess(ProcessInspector.QueryAccess, false, self.Id);
+        Assert.False(h.IsInvalid);
+        return h;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+
+    private static DateTimeOffset OwnStart()
+    {
+        using var self = Process.GetCurrentProcess();
+        return new DateTimeOffset(self.StartTime);
+    }
+
+    // A pid the dispatcher's account cannot open even to read its start time was not started by it: a reused pid
+    // (a service, another user's process). Mismatch, not a "could not kill" pass error, and no TERMINATE asked for.
+    [Fact]
+    public void AccessDeniedOnTheQueryOpen_IsAMismatch_NotAThrow()
+    {
+        var opener = new FakeOpener((_, _) => (null, 5));
+        var inspector = new ProcessInspector(opener.Open, null);
+
+        Assert.Equal(KillOutcome.Mismatch, inspector.KillTreeIfStartedAt(4321, DateTimeOffset.Now, new OrphanSnapshotCache()));
+
+        Assert.Equal((4321, ProcessInspector.QueryAccess), Assert.Single(opener.Calls));
+    }
+
+    // The identity check opens with PROCESS_QUERY_LIMITED_INFORMATION only; a different creation time stops there.
+    [Fact]
+    public void DifferentStartOnTheQueryOpen_IsAMismatch_WithoutAskingForTerminate()
+    {
+        var opener = new FakeOpener((_, access) => access == ProcessInspector.QueryAccess ? (OwnQueryHandle(), 0) : (null, 5));
+        var inspector = new ProcessInspector(opener.Open, null);
+
+        Assert.Equal(KillOutcome.Mismatch,
+            inspector.KillTreeIfStartedAt(Environment.ProcessId, OwnStart().AddTicks(1), new OrphanSnapshotCache()));
+
+        Assert.Equal(ProcessInspector.QueryAccess, Assert.Single(opener.Calls).Access);
+        Assert.Equal(0u, ProcessInspector.QueryAccess & 0x0001);   // no PROCESS_TERMINATE in the identity check
+    }
+
+    // Once the start time matches it IS our launcher, so failing to open it for the kill is a real error.
+    [Fact]
+    public void MatchingStart_ButTerminateDenied_Throws()
+    {
+        var opener = new FakeOpener((_, access) => access == ProcessInspector.QueryAccess ? (OwnQueryHandle(), 0) : (null, 5));
+        var inspector = new ProcessInspector(opener.Open, null);
+
+        var ex = Assert.Throws<System.ComponentModel.Win32Exception>(() =>
+            inspector.KillTreeIfStartedAt(Environment.ProcessId, OwnStart(), new OrphanSnapshotCache()));
+
+        Assert.Equal(5, ex.NativeErrorCode);
+        Assert.Equal(new[] { ProcessInspector.QueryAccess, ProcessInspector.KillAccess }, opener.Calls.Select(c => c.Access));
+    }
+
+    // ERROR_INVALID_PARAMETER on the query open still means "no such process": the orphan search runs.
+    [Fact]
+    public void NoSuchProcessOnTheQueryOpen_RunsTheOrphanSearch()
+    {
+        var opener = new FakeOpener((_, _) => (null, 87));
+        var cache = new OrphanSnapshotCache();
+
+        Assert.Equal(KillOutcome.Gone, new ProcessInspector(opener.Open, null).KillTreeIfStartedAt(int.MaxValue - 7, DateTimeOffset.Now, cache));
+        Assert.Equal(1, cache.SnapshotsTaken);
+    }
+
     // Fix I: the orphan search takes at most one Toolhelp snapshot per pass, however many rows need it.
     [Fact]
     public void OrphanSearch_TakesOneSnapshotPerCache()

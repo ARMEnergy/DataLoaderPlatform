@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Win32.SafeHandles;
 
 namespace DataLoader.Core.Dispatcher;
@@ -23,8 +25,10 @@ public interface IProcessInspector
     /// <summary>
     /// Kills the process and every process it started, but only when its creation time is EXACTLY
     /// <paramref name="expectedStart"/> (the value <see cref="LoaderProcessLauncher"/> read from the same API),
-    /// so a reused process id is never killed (spec A.4). Throws when the process exists but cannot be
-    /// opened (access denied), so the failure surfaces as a pass error rather than "gone".
+    /// so a reused process id is never killed (spec A.4). A pid that cannot be opened even to read its creation
+    /// time (access denied) is not the dispatcher's launcher: <see cref="KillOutcome.Mismatch"/>. Throws when the
+    /// creation time MATCHES but the process cannot be opened or terminated, so that failure surfaces as a pass
+    /// error rather than "gone".
     /// <paramref name="orphanSnapshot"/>: one per pass, shared by every call in it.
     /// </summary>
     KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot);
@@ -63,23 +67,65 @@ public sealed class ProcessInspector : IProcessInspector
     /// </summary>
     internal static readonly TimeSpan OrphanWindow = TimeSpan.FromSeconds(10);
 
+    /// <summary>The access the identity check asks for: enough to read the creation time, nothing more.</summary>
+    internal const uint QueryAccess = Native.ProcessQueryLimitedInformation;
+
+    /// <summary>The access the kill asks for, only once the creation time has matched.</summary>
+    internal const uint KillAccess = Native.ProcessTerminate | Native.ProcessQueryLimitedInformation | Native.Synchronize;
+
+    /// <summary>Opens a pid with the given access; null handle plus the Win32 error when it cannot.</summary>
+    internal delegate SafeProcessHandle? OpenProcessFn(int processId, uint access, out int error);
+
+    private readonly OpenProcessFn _openRoot;
+    private readonly ILogger _logger;
+
+    public ProcessInspector(ILogger<ProcessInspector>? logger = null) : this(null, logger) { }
+
+    /// <summary>Test seam: <paramref name="openRoot"/> replaces the two opens of the ROOT pid only.</summary>
+    internal ProcessInspector(OpenProcessFn? openRoot, ILogger? logger)
+    {
+        _openRoot = openRoot ?? Native.OpenWithAccess;
+        _logger = logger ?? NullLogger.Instance;
+    }
+
+    // The root is opened TWICE, in this order (2026-11-29):
+    //  1. with PROCESS_QUERY_LIMITED_INFORMATION only, to compare its creation time. A pid the dispatcher's own
+    //     account cannot open even that far was not started by it (it started the launcher under that account),
+    //     so ACCESS_DENIED here is a reused pid: Mismatch, logged, not a pass error. Opening for TERMINATE first
+    //     reported every such reused pid (a service, another user's process) as "could not kill", every pass.
+    //  2. only after the creation time matched, with PROCESS_TERMINATE. The first handle is still held, so the
+    //     process object (and its pid) cannot be recycled between the two opens.
     // ⚠ An EXITED launcher stays openable while anything holds a handle to it -- in practice the conhost its
     // console children (the loader) still use. Such a root still matches on creation time, so its living
     // descendants are killed through it (Killed). The orphan search below runs only once the pid is truly gone.
     public KillOutcome KillTreeIfStartedAt(int processId, DateTimeOffset expectedStart, OrphanSnapshotCache orphanSnapshot)
     {
         var expectedFileTime = expectedStart.UtcDateTime.ToFileTimeUtc();
-        using var root = Native.Open(processId, out var openError);
-        if (root is null)
+        using var probe = _openRoot(processId, QueryAccess, out var probeError);
+        if (probe is null)
         {
-            if (openError == Native.ErrorAccessDenied)
-                throw new Win32Exception(openError, $"pid {processId} exists but cannot be opened to be killed (access denied)");
-            if (openError != Native.ErrorInvalidParameter)
-                throw new Win32Exception(openError, $"pid {processId} cannot be opened to be killed");
+            if (probeError == Native.ErrorAccessDenied)
+            {
+                _logger.LogInformation(
+                    "pid {Pid} cannot be opened even to read its start time (access denied): not the launcher the dispatcher started, so the pid was reused; nothing killed",
+                    processId);
+                return KillOutcome.Mismatch;
+            }
+            if (probeError != Native.ErrorInvalidParameter)
+                throw new Win32Exception(probeError, $"pid {processId} cannot be opened to read its start time");
             return KillOrphans(processId, expectedFileTime, HostImageName, orphanSnapshot);
         }
 
-        if (Native.CreationTime(root) != expectedFileTime) return KillOutcome.Mismatch;
+        if (Native.CreationTime(probe) != expectedFileTime) return KillOutcome.Mismatch;
+
+        // Our launcher (creation time matched): failing to open it for the kill is a real failure.
+        using var root = _openRoot(processId, KillAccess, out var openError);
+        if (root is null)
+        {
+            if (openError == Native.ErrorAccessDenied)
+                throw new Win32Exception(openError, $"pid {processId} matches its start time but cannot be opened to be killed (access denied)");
+            throw new Win32Exception(openError, $"pid {processId} matches its start time but cannot be opened to be killed");
+        }
 
         // A fresh snapshot here, taken while the root is held: its descendants must be current.
         var snapshot = Native.Snapshot();
@@ -209,9 +255,9 @@ public sealed class ProcessInspector : IProcessInspector
         public const int ErrorAccessDenied = 5;
         public const int ErrorInvalidParameter = 87;
 
-        private const uint ProcessTerminate = 0x0001;
-        private const uint ProcessQueryLimitedInformation = 0x1000;
-        private const uint Synchronize = 0x00100000;
+        public const uint ProcessTerminate = 0x0001;
+        public const uint ProcessQueryLimitedInformation = 0x1000;
+        public const uint Synchronize = 0x00100000;
         private const uint Th32csSnapProcess = 0x00000002;
         private const uint WaitObject0 = 0;
         private static readonly IntPtr InvalidHandleValue = new(-1);
@@ -258,9 +304,13 @@ public sealed class ProcessInspector : IProcessInspector
         private static extern bool CloseHandle(IntPtr handle);
 
         /// <summary>Null when it cannot be opened; <paramref name="error"/> says why (87: no such process).</summary>
-        public static SafeProcessHandle? Open(int pid, out int error)
+        public static SafeProcessHandle? Open(int pid, out int error) =>
+            OpenWithAccess(pid, ProcessTerminate | ProcessQueryLimitedInformation | Synchronize, out error);
+
+        /// <summary>As <see cref="Open"/>, with the access chosen by the caller.</summary>
+        public static SafeProcessHandle? OpenWithAccess(int pid, uint access, out int error)
         {
-            var h = OpenProcess(ProcessTerminate | ProcessQueryLimitedInformation | Synchronize, false, pid);
+            var h = OpenProcess(access, false, pid);
             error = h.IsInvalid ? Marshal.GetLastWin32Error() : 0;
             if (!h.IsInvalid) return h;
             h.Dispose();

@@ -184,6 +184,16 @@ public sealed class DispatcherRunner
     /// <summary>The longest run deadline accepted: 7 days.</summary>
     internal const double MaxRunDeadlineMinutes = 10080;
 
+    /// <summary>
+    /// How long after its <c>KillAfterAt</c> a launched row is still inspected (and, if still running, killed):
+    /// a row is considered only while <c>KillAfterAt ≤ now</c> and <c>KillAfterAt &gt; now − 2 h</c>. A run that
+    /// could not be killed within that window (access denied, a failing Win32 call) is not retried every pass
+    /// for the rest of the lookback, which would repeat the same pass error every 5 minutes for days; it is left
+    /// to the watchdog's STUCK check, which reports a <c>core.LoaderRun</c> row still open after
+    /// <c>StuckAfterHours</c>. A row that is gone or had its pid reused is unaffected (nothing to do either way).
+    /// </summary>
+    internal static readonly TimeSpan KillRetryWindow = TimeSpan.FromHours(2);
+
     /// <summary>The smallest <c>usp_DispatcherGetLaunched</c> lookback, whatever the configured deadlines.</summary>
     internal const int MinKillLookbackHours = 48;
 
@@ -220,17 +230,26 @@ public sealed class DispatcherRunner
         return null;
     }
 
+    /// <summary>
+    /// The post-run chain's budget: <c>core.usp_RunAdditionalProcesses</c> runs AFTER a loader reaches its run
+    /// deadline (on the operator token, not under the deadline), bounded by
+    /// <c>Platform:AdditionalProcessesTimeoutSeconds</c>. The kill time includes it, so a kill never lands
+    /// mid-chain (Platts' chain measured 988 s). ≤ 0 counts as 0.
+    /// </summary>
+    private TimeSpan PostRunChainBudget() =>
+        TimeSpan.FromSeconds(Math.Max(0, _platform.AdditionalProcessesTimeoutSeconds));
+
     private async Task KillOverrunsAsync(IDispatcherSession session, PassState pass, CancellationToken ct)
     {
         // Each row carries the kill time fixed at its launch (KillAfterAt), so the config read here only sizes
-        // the lookback: the largest usable deadline + grace, rounded up to hours, +1, and never under 48 h, so a
-        // run launched before a deadline was lowered or removed is still returned. A process started before the
-        // lookback is never returned and so never killed. Computed in double: usable deadlines are at most 7 days,
-        // so the result fits an int.
+        // the lookback: the largest usable deadline + post-run chain budget + grace, rounded up to hours, +1, and
+        // never under 48 h, so a run launched before a deadline was lowered or removed is still returned. A
+        // process started before the lookback is never returned and so never killed. Computed in double: usable
+        // deadlines are at most 7 days and the chain budget at most int.MaxValue seconds, so the result fits an int.
         var deadlines = UsableDeadlines();
         var longest = deadlines.Count == 0 ? 0.0 : deadlines.Max();
         var lookbackHours = (int)Math.Max(MinKillLookbackHours,
-            Math.Ceiling((longest + _settings.KillGraceMinutes) / 60.0) + 1);
+            Math.Ceiling((longest + PostRunChainBudget().TotalMinutes + _settings.KillGraceMinutes) / 60.0) + 1);
         var now = _time.GetUtcNow();
         var orphanSnapshot = new OrphanSnapshotCache();   // at most one orphan-search snapshot per pass
 
@@ -239,6 +258,8 @@ public sealed class DispatcherRunner
             ct.ThrowIfCancellationRequested();
             // No kill time: launched without a deadline, never killed (whatever the config says now).
             if (r.KillAfterAt is not { } killAfter || now < killAfter) continue;
+            // Past the retry window: given up on, left to the watchdog's STUCK check.
+            if (now - killAfter > KillRetryWindow) continue;
             // No recorded creation time: a reused pid could not be told apart, so it is never killed.
             if (r.ProcessStartedAt is not { } expectedStart) continue;
 
@@ -257,7 +278,7 @@ public sealed class DispatcherRunner
             if (outcome != KillOutcome.Killed) continue;   // Gone: it finished. Mismatch: the pid is someone else's.
 
             var minutes = (int)(now - r.StartedAt).TotalMinutes;
-            var detail = $"killed after {minutes} min: past its kill time {CentralTime.ToCentral(killAfter):yyyy-MM-dd HH:mm zzz} (run deadline + grace, fixed at launch)";
+            var detail = $"killed after {minutes} min: past its kill time {CentralTime.ToCentral(killAfter):yyyy-MM-dd HH:mm zzz} (run deadline + post-run chain budget + grace, fixed at launch)";
             _logger.LogWarning("Killed {Loader} (pid {Pid}, request {RequestId}): {Detail}", r.LoaderName, r.ProcessId, r.RequestId, detail);
             try
             {
@@ -475,11 +496,12 @@ public sealed class DispatcherRunner
             _logger.LogWarning("{Loader} (pid {Pid}, request {RequestId}): start time unknown; this run cannot be killed at its run deadline",
                 q.LoaderName, launched.ProcessId, q.RequestId);
 
-        // The kill time is fixed NOW, from the deadline and grace in force at launch (spec A.4): a later config
+        // The kill time is fixed NOW, from the deadline, post-run chain budget and grace in force at launch
+        // (spec A.4): start + deadline + AdditionalProcessesTimeoutSeconds + KillGraceMinutes. A later config
         // change applies to later runs only. No usable deadline: null, never killed.
         DateTimeOffset? killAfterAt = UsableDeadlineFor(q.LoaderName) is { } deadline
             ? CentralTime.ToCentral(launched.StartedAt ?? _time.GetUtcNow())
-                + deadline + TimeSpan.FromMinutes(_settings.KillGraceMinutes)
+                + deadline + PostRunChainBudget() + TimeSpan.FromMinutes(_settings.KillGraceMinutes)
             : null;
 
         await RecordLaunchAsync(session, q, pass, true, detail, launched.ProcessId, launched.StartedAt, killAfterAt)

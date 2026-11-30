@@ -44,7 +44,8 @@ public sealed record QueuedRequest(
     int? CatchUpMinutes);
 
 /// <summary>A process the dispatcher started and has not killed (<c>usp_DispatcherGetLaunched</c>).</summary>
-/// <param name="KillAfterAt">Fixed at launch: start + run deadline + KillGraceMinutes as configured THEN. Null:
+/// <param name="KillAfterAt">Fixed at launch: start + run deadline + AdditionalProcessesTimeoutSeconds (≤ 0 as 0) +
+/// KillGraceMinutes as configured THEN. Null:
 /// launched without a deadline, never killed (a later config change does not apply to a run in flight).</param>
 public sealed record LaunchedRequest(
     long RequestId,

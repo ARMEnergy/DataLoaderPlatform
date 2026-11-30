@@ -430,7 +430,8 @@ public sealed class DispatcherRunnerTests
 
     [Theory]
     [InlineData(1, 1, 1, 0, 2)]
-    [InlineData(60, 100, 3650, 240, 300)]
+    [InlineData(60, 100, 3650, 240, 3)]    // 100 x 3 = 300: the worst-case confirm wait is within its limit
+    [InlineData(60, 1, 3650, 240, 300)]
     public void Settings_AtTheEdgesOfTheirRanges_AreValid(int onTime, int maxStarts, int retention, int grace, int confirm)
     {
         var s = new DispatcherSettings
@@ -440,6 +441,35 @@ public sealed class DispatcherRunnerTests
         };
         Assert.Empty(s.Validate());
         Assert.Empty(new DispatcherSettings().Validate());
+    }
+
+    // A start whose \DLP\ task never shows as started waits TaskStartConfirmSeconds, sequentially, so the worst pass
+    // is MaxStartsPerPass x TaskStartConfirmSeconds: it must stay within half of \DLP\Dispatcher's PT10M limit.
+    [Theory]
+    [InlineData(10, 30, true)]     // the shipped values: exactly 300
+    [InlineData(100, 3, true)]
+    [InlineData(11, 30, false)]    // 330
+    [InlineData(2, 151, false)]    // 302
+    [InlineData(100, 300, false)]  // each key in range, the product is not
+    public async Task Settings_WorstCaseTaskConfirmWait_IsAtMost300s(int maxStarts, int confirm, bool valid)
+    {
+        var rig = new Rig();
+        rig.Settings.MaxStartsPerPass = maxStarts;
+        rig.Settings.TaskStartConfirmSeconds = confirm;
+
+        var problems = rig.Settings.Validate();
+
+        if (valid)
+        {
+            Assert.Empty(problems);
+            return;
+        }
+        var p = Assert.Single(problems);
+        Assert.Contains("Platform:Dispatcher:MaxStartsPerPass", p);
+        Assert.Contains("Platform:Dispatcher:TaskStartConfirmSeconds", p);
+        Assert.Contains((maxStarts * confirm).ToString(), p);
+        Assert.Equal(1, await rig.RunAsync());
+        Assert.Equal(0, rig.Store.Opened);
     }
 
     [Fact]
@@ -913,7 +943,7 @@ public sealed class DispatcherRunnerTests
         Assert.Contains("OilX", rig.Session.ErrorText);
     }
 
-    /// <summary>A launched row whose kill time (fixed at launch, fix F) is 60 + 15 min after it started.</summary>
+    /// <summary>A launched row whose kill time (fixed at launch, fix F) is 75 min after it started.</summary>
     private static LaunchedRequest Launched(DateTimeOffset started, DateTimeOffset? processStartedAt, DateTimeOffset? killAfterAt) =>
         new(55, "OilX", 777, processStartedAt, started, killAfterAt);
 
@@ -932,7 +962,7 @@ public sealed class DispatcherRunnerTests
         Assert.Equal(777, Assert.Single(rig.Processes.Killed));
         var killed = Assert.Single(rig.Session.Killed);
         Assert.Equal(55, killed.Id);
-        Assert.Equal("killed after 76 min: past its kill time 2026-11-27 05:15 -06:00 (run deadline + grace, fixed at launch)",
+        Assert.Equal("killed after 76 min: past its kill time 2026-11-27 05:15 -06:00 (run deadline + post-run chain budget + grace, fixed at launch)",
             killed.Detail);
         Assert.Equal(1, rig.Session.Totals!.Killed);
     }
@@ -987,7 +1017,7 @@ public sealed class DispatcherRunnerTests
     }
 
     [Theory]
-    [InlineData(74, true, true)]    // within deadline + grace
+    [InlineData(74, true, true)]    // before the kill time fixed at launch
     [InlineData(80, false, true)]   // process id reused (start time differs)
     [InlineData(80, true, false)]   // process already gone
     public async Task NoKill_WhenWithinDeadline_OrPidReused_OrGone(int minutesElapsed, bool sameStart, bool alive)
@@ -1002,6 +1032,28 @@ public sealed class DispatcherRunnerTests
 
         Assert.Empty(rig.Processes.Killed);
         Assert.Empty(rig.Session.Killed);
+    }
+
+    // A run that could not be killed within KillRetryWindow (2 h) of its kill time is left to the watchdog's STUCK
+    // check: it is not inspected (or reported as a kill failure) every 5 minutes for the rest of the lookback.
+    [Theory]
+    [InlineData(180, false)]   // 3 h past its kill time
+    [InlineData(121, false)]
+    [InlineData(119, true)]
+    [InlineData(0, true)]      // exactly at its kill time
+    public async Task KillStep_InspectsOnlyRowsWithinTheRetryWindow(int minutesPastKillTime, bool inspected)
+    {
+        var rig = new Rig();
+        var started = C(27, 4, 0);
+        var killAfter = started.AddMinutes(75);
+        rig.Session.Launched.Add(Launched(started, started.AddSeconds(1), killAfter));
+        rig.Processes.Throw = new System.ComponentModel.Win32Exception(5, "access denied");
+        rig.Time.Now = killAfter.AddMinutes(minutesPastKillTime);
+
+        Assert.Equal(inspected ? 1 : 0, await rig.RunAsync());
+
+        Assert.Equal(inspected ? 1 : 0, rig.Processes.Calls.Count);
+        Assert.Equal(TimeSpan.FromHours(2), DispatcherRunner.KillRetryWindow);
     }
 
     [Fact]
@@ -1035,16 +1087,21 @@ public sealed class DispatcherRunnerTests
     }
 
     // spec A.4 vs usp_DispatcherGetLaunched: a process older than the lookback is never returned, so never killed.
-    // At least 48 h (a deadline removed or lowered since a launch is still covered), more for a longer deadline.
+    // At least 48 h (a deadline removed or lowered since a launch is still covered), more for a longer deadline;
+    // the post-run chain budget (AdditionalProcessesTimeoutSeconds, <= 0 counts as 0) is part of the kill time too.
     [Theory]
-    [InlineData(null, 48)]
-    [InlineData(60.0, 48)]
-    [InlineData(4000.0, 68)]     // ceil((4000 + 15) / 60) + 1
-    [InlineData(10080.0, 170)]   // the 7-day maximum: ceil(10095 / 60) + 1
-    public async Task KillLookback_IsAtLeast48h_AndCoversTheLargestDeadlinePlusGrace(double? deadline, int expected)
+    [InlineData(null, 0, 48)]
+    [InlineData(60.0, 1800, 48)]
+    [InlineData(4000.0, 0, 68)]          // ceil((4000 + 15) / 60) + 1
+    [InlineData(4000.0, -60, 68)]        // a negative chain budget counts as 0
+    [InlineData(4000.0, 1800, 69)]       // ceil((4000 + 30 + 15) / 60) + 1
+    [InlineData(10080.0, 0, 170)]        // the 7-day maximum: ceil(10095 / 60) + 1
+    [InlineData(10080.0, 7200, 172)]     // ceil((10080 + 120 + 15) / 60) + 1
+    public async Task KillLookback_IsAtLeast48h_AndCoversTheLargestDeadlinePlusChainPlusGrace(double? deadline, int chainSeconds, int expected)
     {
         var rig = new Rig();
         if (deadline is { } d) rig.Platform.RunDeadlineMinutes["OilX"] = d;
+        rig.Platform.AdditionalProcessesTimeoutSeconds = chainSeconds;
         rig.Settings.KillGraceMinutes = 15;
 
         await rig.RunAsync();
@@ -1075,19 +1132,26 @@ public sealed class DispatcherRunnerTests
         Assert.Contains(rig.Log.Warnings, w => w.Contains("Platform:RunDeadlineMinutes:OilX"));
     }
 
-    // Fix F: the kill time is fixed at launch from the deadline and grace in force then.
-    [Fact]
-    public async Task Launch_RecordsItsKillTime_FromTheDeadlineAndGrace()
+    // Fix F: the kill time is fixed at launch from the deadline, the post-run chain budget and the grace in force
+    // then. The chain (core.usp_RunAdditionalProcesses) runs AFTER the deadline on the operator token, bounded by
+    // Platform:AdditionalProcessesTimeoutSeconds, so the kill must not land inside it.
+    [Theory]
+    [InlineData(1800, 60 + 30 + 15)]
+    [InlineData(90, 60 + 1.5 + 15)]
+    [InlineData(0, 60 + 15)]
+    [InlineData(-5, 60 + 15)]   // <= 0 counts as no chain budget
+    public async Task Launch_RecordsItsKillTime_FromTheDeadlineChainAndGrace(int chainSeconds, double expectedMinutes)
     {
         var rig = new Rig();
         rig.Platform.RunDeadlineMinutes["oilx"] = 60;   // matched case-insensitively
+        rig.Platform.AdditionalProcessesTimeoutSeconds = chainSeconds;
         rig.Settings.KillGraceMinutes = 15;
         rig.Dispatcher(1, "OilX", "0 6 * * *");
 
         await rig.RunAsync();
 
         var r = Assert.Single(rig.Session.Requests);
-        Assert.Equal(FakeLauncher.Started.AddMinutes(75), r.KillAfterAt);
+        Assert.Equal(FakeLauncher.Started.AddMinutes(expectedMinutes), r.KillAfterAt);
     }
 
     [Fact]
@@ -1100,7 +1164,8 @@ public sealed class DispatcherRunnerTests
 
         await rig.RunAsync();
 
-        Assert.Equal(rig.Time.Now.AddMinutes(75), Assert.Single(rig.Session.Requests).KillAfterAt);
+        // 60 deadline + 30 (the default 1800 s chain budget) + 15 grace
+        Assert.Equal(rig.Time.Now.AddMinutes(105), Assert.Single(rig.Session.Requests).KillAfterAt);
     }
 
     [Fact]
