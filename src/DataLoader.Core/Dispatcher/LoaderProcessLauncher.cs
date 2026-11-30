@@ -20,7 +20,11 @@ public sealed record LaunchedProcess(int ProcessId, DateTimeOffset? StartedAt, b
 
 public interface ILoaderProcessLauncher
 {
-    /// <summary>Starts <c>&lt;PlatformRoot&gt;\&lt;loaderName&gt;.cmd</c> and returns immediately.</summary>
+    /// <summary>
+    /// Starts <c>&lt;PlatformRoot&gt;\&lt;loaderName&gt;.cmd</c> and returns immediately. The child gets
+    /// <c>DLP_REQUEST_ID</c> = <paramref name="requestId"/> always; <c>DLP_SCHEDULED_AT</c> for a slot
+    /// (<paramref name="scheduledAt"/> set); <c>DLP_REQUEST_TYPE=OnDemand</c> when there is no slot.
+    /// </summary>
     LaunchedProcess Launch(string loaderName, long requestId, DateTimeOffset? scheduledAt);
 }
 
@@ -39,8 +43,11 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
     /// <summary>Central ISO 8601 with offset (<see cref="ScheduledTime.Format"/>); read by the host.</summary>
     public const string ScheduledAtVariable = ScheduledTime.VariableName;
 
-    /// <summary>The dispatcher request id; set only together with the slot (the host ignores a slot without it).</summary>
+    /// <summary>The dispatcher request id; set for every launch (the host ignores a slot or request type without it).</summary>
     public const string RequestIdVariable = ScheduledTime.RequestIdVariableName;
+
+    /// <summary><c>OnDemand</c> for a launch with no slot; removed for a slot launch (read by the host).</summary>
+    public const string RequestTypeVariable = ScheduledTime.RequestTypeVariableName;
 
     private static readonly Regex SafeName = new("^[A-Za-z0-9_]+$", RegexOptions.CultureInvariant);
 
@@ -95,13 +102,15 @@ public sealed class LoaderProcessLauncher : ILoaderProcessLauncher
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in parent) env[k] = v;
         foreach (var k in LauncherVariables) env.Remove(k);
+        // Never inherited: the dispatcher's own environment may hold leftovers.
         env.Remove(ScheduledAtVariable);
         env.Remove(RequestIdVariable);
+        env.Remove(RequestTypeVariable);
+        env[RequestIdVariable] = requestId.ToString(CultureInfo.InvariantCulture);
         if (scheduledAt is { } at)
-        {
             env[ScheduledAtVariable] = CentralTime.ToCentral(at).ToString(ScheduledTime.Format, CultureInfo.InvariantCulture);
-            env[RequestIdVariable] = requestId.ToString(CultureInfo.InvariantCulture);
-        }
+        else
+            env[RequestTypeVariable] = ScheduledTime.OnDemandRequestType;   // no slot: an OnDemand request
         return env;
     }
 

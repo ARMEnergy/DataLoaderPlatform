@@ -16,6 +16,72 @@ public class ScheduledTimeTests
     public void VariableName_IsWhatTheLauncherSets() =>
         Assert.Equal("DLP_SCHEDULED_AT", ScheduledTime.VariableName);
 
+    // ------------------------------------------------------------------ DLP_REQUEST_TYPE (on-demand launches)
+
+    [Fact]
+    public void RequestTypeVariableName_IsWhatTheLauncherSets()
+    {
+        Assert.Equal("DLP_REQUEST_TYPE", ScheduledTime.RequestTypeVariableName);
+        Assert.Equal("OnDemand", ScheduledTime.OnDemandRequestType);
+        Assert.Equal(ScheduledTime.RequestTypeVariableName, LoaderProcessLauncher.RequestTypeVariable);
+    }
+
+    [Fact]
+    public void OnDemand_AllConsistent_ReturnsTheRequestId()
+    {
+        Assert.Equal(42L, ScheduledTime.ResolveOnDemand("OnDemand", "42", null, 1, out var warning));
+        Assert.Null(warning);
+        Assert.Equal(42L, ScheduledTime.ResolveOnDemand("OnDemand", " 42 ", "  ", 1, out warning));
+        Assert.Null(warning);
+    }
+
+    // Absent: an ordinary run (Task Scheduler, console, a slot launch). No warning, even with a request id.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", "42")]
+    [InlineData("   ", "42")]
+    [InlineData(null, "42")]
+    public void OnDemand_TypeNotSet_IsNotOnDemand_NoWarning(string? type, string? requestId)
+    {
+        Assert.Null(ScheduledTime.ResolveOnDemand(type, requestId, null, 1, out var warning));
+        Assert.Null(warning);
+    }
+
+    // A single leaked variable must not switch every run to the heavier on-demand behaviour: any inconsistency
+    // makes the run an ordinary one, with a warning.
+    [Theory]
+    [InlineData("ondemand", "42", null, 1, "not 'OnDemand'")]            // exact, case-sensitive
+    [InlineData(" OnDemand", "42", null, 1, "not 'OnDemand'")]
+    [InlineData("Scheduled", "42", null, 1, "not 'OnDemand'")]
+    [InlineData("OnDemand", null, null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "", null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "0", null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "-3", null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "4x", null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "99999999999999999999", null, 1, "DLP_REQUEST_ID")]
+    [InlineData("OnDemand", "42", "2026-11-27T21:30:00-06:00", 1, "DLP_SCHEDULED_AT")]
+    [InlineData("OnDemand", "42", "garbage", 1, "DLP_SCHEDULED_AT")]
+    [InlineData("OnDemand", "42", null, 2, "2 loaders")]
+    [InlineData("OnDemand", "42", null, 0, "0 loaders")]
+    public void OnDemand_Inconsistent_IsNotOnDemand_WithAWarning(
+        string type, string? requestId, string? scheduledAt, int loaderCount, string expected)
+    {
+        Assert.Null(ScheduledTime.ResolveOnDemand(type, requestId, scheduledAt, loaderCount, out var warning));
+        Assert.NotNull(warning);
+        Assert.Contains("DLP_REQUEST_TYPE", warning);
+        Assert.Contains(expected, warning);
+        Assert.Contains("not treated as an on-demand", warning);
+    }
+
+    [Fact]
+    public void OnDemand_WarningShowsTheRawValue_Sanitised()
+    {
+        ScheduledTime.ResolveOnDemand("On\nDemand" + new string('x', 100), "42", null, 1, out var warning);
+        Assert.NotNull(warning);
+        Assert.DoesNotContain("\n", warning);
+        Assert.Contains("On?Demand", warning);
+    }
+
     [Fact]
     public void NotSet_IsNull_NoWarning()
     {

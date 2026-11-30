@@ -33,6 +33,15 @@ public sealed class LoaderRunContext
     public DateTime ScheduleClockUtc => ScheduledAt?.UtcDateTime ?? StartedAtUtc;
 
     /// <summary>
+    /// True only when the dispatcher launched this run for an OnDemand request (<c>DLP_REQUEST_TYPE=OnDemand</c>
+    /// with a valid <c>DLP_REQUEST_ID</c>, no slot, one loader; see <see cref="ScheduledTime.ResolveOnDemand"/>).
+    /// False for Task Scheduler runs, manual console runs and dispatcher slot (Scheduled/CatchUp) runs. A loader
+    /// uses it to do the FULL work a rerun is asked for rather than what the current hour's slot would do (e.g.
+    /// every enabled endpoint, a full version check), never to change date windows or keys.
+    /// </summary>
+    public bool IsOnDemandRequest { get; init; }
+
+    /// <summary>
     /// Optional bounds for time-windowed loaders. A loader is free to ignore
     /// these if its source isn't date-based (e.g. an FTP file drop).
     /// </summary>
@@ -54,4 +63,21 @@ public sealed class LoaderRunContext
     /// <see cref="System.Threading.CancellationToken.None"/> when no deadline is configured.
     /// </summary>
     public CancellationToken RunDeadlineToken { get; init; }
+
+    /// <summary>
+    /// A copy of this context with <see cref="CancellationToken"/> replaced and every other property kept, for a
+    /// loader that runs its pipelines under its own linked token. Use it rather than copying the properties by
+    /// hand, so a property added later is never dropped.
+    /// </summary>
+    public LoaderRunContext WithCancellationToken(CancellationToken cancellationToken) => new()
+    {
+        RunId = RunId,
+        StartedAtUtc = StartedAtUtc,
+        ScheduledAt = ScheduledAt,
+        IsOnDemandRequest = IsOnDemandRequest,
+        DateFrom = DateFrom,
+        DateTo = DateTo,
+        RunDeadlineToken = RunDeadlineToken,
+        CancellationToken = cancellationToken,
+    };
 }

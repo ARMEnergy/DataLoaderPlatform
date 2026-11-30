@@ -18,7 +18,9 @@ Everything not so marked is a read.
 - turns due cron slots of source-2 loaders into requests (types Scheduled and CatchUp) and picks up OnDemand requests
   (`core.usp_RequestLoaderRun`) for loaders of either source;
 - starts each **source-2** loader as its own process (`DataLoader.Host.exe <Loader>`, through the loader's own
-  launcher), with `DLP_SCHEDULED_AT` (the slot) and `DLP_REQUEST_ID` in its environment;
+  launcher), with `DLP_REQUEST_ID` in its environment, plus `DLP_SCHEDULED_AT` (the slot) for a Scheduled/CatchUp
+  request or `DLP_REQUEST_TYPE=OnDemand` for an OnDemand one (the host sets `LoaderRunContext.IsOnDemandRequest`
+  only when all three agree and the run has one loader);
 - kills a source-2 run at its `KillAfterAt`, which is the run deadline plus `Platform:AdditionalProcessesTimeoutSeconds`
   (1800 s, the post-run chain) plus `Platform:Dispatcher:KillGraceMinutes` (15), fixed at launch; a run it could not
   kill within 2 hours of that time is left to the watchdog's STUCK check. The process launch, the `DLP_*` variables, the process id and the kill apply to source 2 ONLY: an OnDemand

@@ -12,10 +12,19 @@ public static class ScheduledTime
     public const string VariableName = "DLP_SCHEDULED_AT";
 
     /// <summary>
-    /// <c>DLP_REQUEST_ID</c>: set by the launcher next to the slot. Without it the slot was not set by the
-    /// dispatcher (a leftover machine/user variable) and is ignored.
+    /// <c>DLP_REQUEST_ID</c>: set by the launcher for EVERY dispatcher launch (slot or OnDemand). Without it a
+    /// slot or a request type was not set by the dispatcher (a leftover machine/user variable) and is ignored.
     /// </summary>
     public const string RequestIdVariableName = "DLP_REQUEST_ID";
+
+    /// <summary>
+    /// <c>DLP_REQUEST_TYPE</c>: set by the launcher to <see cref="OnDemandRequestType"/> for a launch with no slot
+    /// (an OnDemand request), and removed for a slot launch. See <see cref="ResolveOnDemand"/>.
+    /// </summary>
+    public const string RequestTypeVariableName = "DLP_REQUEST_TYPE";
+
+    /// <summary>The only <see cref="RequestTypeVariableName"/> value that means anything (exact, case-sensitive).</summary>
+    public const string OnDemandRequestType = "OnDemand";
 
     /// <summary>The exact format the launcher writes.</summary>
     public const string Format = "yyyy-MM-ddTHH:mm:sszzz";
@@ -71,6 +80,51 @@ public static class ScheduledTime
         }
 
         return at;
+    }
+
+    /// <summary>
+    /// The OnDemand request this run was launched for, or null for any other run. It is an on-demand run only
+    /// when ALL hold: <c>DLP_REQUEST_TYPE</c> is exactly <c>OnDemand</c>, <c>DLP_REQUEST_ID</c> is a positive
+    /// long, <c>DLP_SCHEDULED_AT</c> is absent, and the run has exactly one loader. The dispatcher sets exactly
+    /// that combination; anything else is a leftover or hand-set variable, and a single leaked variable must not
+    /// switch every run to the heavier on-demand behaviour. <paramref name="warning"/> says why when
+    /// <c>DLP_REQUEST_TYPE</c> is set but the rest is inconsistent; null when it is simply absent.
+    /// </summary>
+    public static long? ResolveOnDemand(
+        string? requestTypeRaw, string? requestIdRaw, string? scheduledAtRaw, int loaderCount, out string? warning)
+    {
+        warning = null;
+        if (string.IsNullOrWhiteSpace(requestTypeRaw)) return null;
+
+        var prefix = $"{RequestTypeVariableName}='{Sanitise(requestTypeRaw)}'";
+        const string Ignored = "; not treated as an on-demand run";
+
+        if (!string.Equals(requestTypeRaw, OnDemandRequestType, StringComparison.Ordinal))
+        {
+            warning = $"{prefix} is not '{OnDemandRequestType}'{Ignored}";
+            return null;
+        }
+
+        if (!long.TryParse(requestIdRaw?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var requestId) || requestId <= 0)
+        {
+            warning = $"{prefix} is set without a valid {RequestIdVariableName}, so it was not set by the dispatcher " +
+                      $"(a leftover machine/user variable?){Ignored}";
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(scheduledAtRaw))
+        {
+            warning = $"{prefix} is set together with {VariableName} (the dispatcher sets one or the other){Ignored}";
+            return null;
+        }
+
+        if (loaderCount != 1)
+        {
+            warning = $"{prefix} is set but this run has {loaderCount} loaders (the dispatcher starts one){Ignored}";
+            return null;
+        }
+
+        return requestId;
     }
 
     /// <summary>

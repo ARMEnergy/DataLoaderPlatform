@@ -50,6 +50,13 @@ through unchanged. The host exposes it as the run's scheduled time, falling back
 (`FullVersionCheckHoursCentral`), IHSPointLogic (`RunHoursCST`) and the `RunHour` hot-key strategy. A catch-up run
 therefore does the work of the slot it replaces.
 
+Every launch also carries `DLP_REQUEST_ID`; a launch with no slot (an OnDemand request) carries
+`DLP_REQUEST_TYPE=OnDemand` instead of `DLP_SCHEDULED_AT` (added 2026-11-29). The host sets
+`LoaderRunContext.IsOnDemandRequest` only when the type is exactly `OnDemand`, the request id is a positive number,
+no slot is set and the run has one loader; anything else is ignored with a warning, so a leaked variable cannot
+switch ordinary runs to the on-demand behaviour. Loaders use it to do the full work a rerun asks for (owner
+decision: an on-demand IHSPointLogic run is to run every enabled endpoint, and ICE the full version check).
+
 ### A.6 Task Scheduler source checks the task's state
 For a loader still on source 1, the dispatcher reads the task's state through the Task Scheduler API before
 starting it: `Running` → Skipped "task busy". After `Run`, it confirms the task's last run time moved within 30

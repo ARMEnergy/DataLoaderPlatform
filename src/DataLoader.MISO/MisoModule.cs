@@ -139,16 +139,8 @@ public sealed class MisoModule : ILoaderModule
         // tripped (and any already in flight) records a row; the next run re-attempts everything.
         var guard = services.GetRequiredService<MisoRunGuard>();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, guard.Token);
-        var runContext = new LoaderRunContext
-        {
-            RunId = context.RunId,
-            StartedAtUtc = context.StartedAtUtc,
-            ScheduledAt = context.ScheduledAt,
-            DateFrom = context.DateFrom,
-            DateTo = context.DateTo,
-            RunDeadlineToken = context.RunDeadlineToken,
-            CancellationToken = linked.Token,
-        };
+        // Every property passes through (ScheduledAt, IsOnDemandRequest, ...); only the token is the linked one.
+        var runContext = context.WithCancellationToken(linked.Token);
 
         var results = new List<LoaderRunResult>();
         var notStarted = new List<string>();

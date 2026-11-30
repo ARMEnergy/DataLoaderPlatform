@@ -28,28 +28,38 @@ public sealed class LoaderProcessLauncherTests
     [InlineData("a\"b")]
     public void UnsafeNames_AreRefused(string name) => Assert.False(LoaderProcessLauncher.IsSafeLoaderName(name));
 
+    // An OnDemand launch (no slot): its own request id and DLP_REQUEST_TYPE=OnDemand, never an inherited slot.
     [Fact]
-    public void Environment_OnDemand_HasNeitherVariable_EvenIfTheParentDid()
+    public void Environment_OnDemand_HasItsRequestIdAndType_ButNoSlot_EvenIfTheParentHadOne()
     {
         var parent = new Dictionary<string, string>
         {
-            [LoaderProcessLauncher.ScheduledAtVariable] = "stale", [LoaderProcessLauncher.RequestIdVariable] = "99"
+            [LoaderProcessLauncher.ScheduledAtVariable] = "stale", [LoaderProcessLauncher.RequestIdVariable] = "99",
+            [LoaderProcessLauncher.RequestTypeVariable] = "stale"
         };
         var env = LoaderProcessLauncher.BuildEnvironment(parent, 5, null);
         Assert.False(env.ContainsKey(LoaderProcessLauncher.ScheduledAtVariable));
-        Assert.False(env.ContainsKey(LoaderProcessLauncher.RequestIdVariable));
+        Assert.Equal("5", env[LoaderProcessLauncher.RequestIdVariable]);
+        Assert.Equal("OnDemand", env[LoaderProcessLauncher.RequestTypeVariable]);
+        Assert.Equal("DLP_REQUEST_TYPE", LoaderProcessLauncher.RequestTypeVariable);
     }
 
+    // A slot launch: the slot in Central and its request id; an inherited DLP_REQUEST_TYPE is removed.
     [Fact]
-    public void Environment_AddsScheduledAtInCentral_OrRemovesIt()
+    public void Environment_Slot_HasScheduledAtInCentral_AndRequestId_ButNoRequestType()
     {
-        var parent = new Dictionary<string, string> { ["PATH"] = "x", [LoaderProcessLauncher.ScheduledAtVariable] = "stale" };
+        var parent = new Dictionary<string, string>
+        {
+            ["PATH"] = "x", [LoaderProcessLauncher.ScheduledAtVariable] = "stale",
+            [LoaderProcessLauncher.RequestTypeVariable] = "OnDemand"
+        };
         var at = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
 
         var with = LoaderProcessLauncher.BuildEnvironment(parent, 77, at);
         Assert.Equal("2026-11-27T06:00:00-06:00", with[LoaderProcessLauncher.ScheduledAtVariable]);
         Assert.Equal("x", with["PATH"]);
         Assert.Equal("77", with[LoaderProcessLauncher.RequestIdVariable]);
+        Assert.False(with.ContainsKey(LoaderProcessLauncher.RequestTypeVariable));
 
         var without = LoaderProcessLauncher.BuildEnvironment(parent, 77, null);
         Assert.False(without.ContainsKey(LoaderProcessLauncher.ScheduledAtVariable));
@@ -58,12 +68,17 @@ public sealed class LoaderProcessLauncherTests
     [Fact]
     public void Environment_CaseInsensitiveDuplicates_LastWins_AndDoNotThrow()
     {
-        var parent = new List<KeyValuePair<string, string>> { new("Path", "first"), new("PATH", "second") };
+        var parent = new List<KeyValuePair<string, string>>
+        {
+            new("Path", "first"), new("PATH", "second"), new("dlp_request_type", "lower-case leftover")
+        };
 
         var env = LoaderProcessLauncher.BuildEnvironment(parent, 77, null);
 
         Assert.Equal("second", env["path"]);
-        Assert.Single(env);
+        Assert.Equal(new[] { "DLP_REQUEST_ID", "DLP_REQUEST_TYPE", "PATH" },
+            env.Keys.Select(k => k.ToUpperInvariant()).OrderBy(k => k, StringComparer.Ordinal));
+        Assert.Equal("OnDemand", env["DLP_REQUEST_TYPE"]);
     }
 
     // The \DLP\Dispatcher task runs Dispatcher.cmd, which sets these for itself; a child launcher must not inherit them.

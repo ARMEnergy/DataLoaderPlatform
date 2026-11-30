@@ -121,10 +121,20 @@ public sealed class PlatformHost
                 // Whole minutes first, so a sliver below zero never prints as "-0".
                 (int)Math.Round((startedAt - slot.UtcDateTime).TotalMinutes, MidpointRounding.AwayFromZero));
 
+        // DLP_REQUEST_TYPE: a dispatcher launch for an OnDemand request (no slot). Every rule must hold, so a
+        // leaked variable never switches ordinary runs to the heavier on-demand behaviour.
+        var onDemandRequestId = ScheduledTime.ResolveOnDemand(
+            ReadEnvironment(ScheduledTime.RequestTypeVariableName), ReadEnvironment(ScheduledTime.RequestIdVariableName),
+            ReadEnvironment(ScheduledTime.VariableName), enabled.Count, out var onDemandWarning);
+        if (onDemandWarning is not null)
+            _logger.LogWarning("{Warning}", onDemandWarning);
+        else if (onDemandRequestId is { } requestId)
+            _logger.LogInformation("Run {RunId} is for on-demand request {RequestId}", runId, requestId);
+
         await _runLog.BeginRunAsync(runId, cancellationToken).ConfigureAwait(false);
         var staleRowsClosed = await SweepStaleLoadLogsAsync(runId, cancellationToken).ConfigureAwait(false);
 
-        var context = BuildContext(runId, startedAt, scheduledAt, cancellationToken);
+        var context = BuildContext(runId, startedAt, scheduledAt, onDemandRequestId is not null, cancellationToken);
         var results = new List<LoaderRunResult>();
         var resultsLock = new object();
         var allSucceeded = false;
@@ -265,6 +275,7 @@ public sealed class PlatformHost
             RunId = runId,
             StartedAtUtc = startedAt,
             ScheduledAt = runContext.ScheduledAt,
+            IsOnDemandRequest = runContext.IsOnDemandRequest,
             DateFrom = runContext.DateFrom,
             DateTo = runContext.DateTo,
             CancellationToken = loaderCts.Token,
@@ -319,7 +330,8 @@ public sealed class PlatformHost
         return _modules.Where(m => set.Contains(m.LoaderId)).ToList();
     }
 
-    private LoaderRunContext BuildContext(Guid runId, DateTime startedAt, DateTimeOffset? scheduledAt, CancellationToken ct)
+    private LoaderRunContext BuildContext(
+        Guid runId, DateTime startedAt, DateTimeOffset? scheduledAt, bool isOnDemandRequest, CancellationToken ct)
     {
         DateTime? from = null, to = null;
         if (_settings.DefaultDaysBackStart.HasValue)
@@ -329,8 +341,8 @@ public sealed class PlatformHost
 
         return new LoaderRunContext
         {
-            RunId = runId, StartedAtUtc = startedAt, ScheduledAt = scheduledAt, DateFrom = from, DateTo = to,
-            CancellationToken = ct
+            RunId = runId, StartedAtUtc = startedAt, ScheduledAt = scheduledAt, IsOnDemandRequest = isOnDemandRequest,
+            DateFrom = from, DateTo = to, CancellationToken = ct
         };
     }
 

@@ -70,8 +70,11 @@ public class PlatformHostScheduledTimeTests
             Func<TState, Exception?, string> formatter) => Lines.Add((logLevel, formatter(state, exception)));
     }
 
-    private static async Task<(ConcurrentDictionary<string, LoaderRunContext> Seen, CapturingLogger Log)> RunAsync(
-        string? raw, string? requestId, params string[] loaders)
+    private static Task<(ConcurrentDictionary<string, LoaderRunContext> Seen, CapturingLogger Log)> RunAsync(
+        string? raw, string? requestId, params string[] loaders) => RunWithTypeAsync(null, raw, requestId, loaders);
+
+    private static async Task<(ConcurrentDictionary<string, LoaderRunContext> Seen, CapturingLogger Log)> RunWithTypeAsync(
+        string? requestType, string? raw, string? requestId, params string[] loaders)
     {
         var seen = new ConcurrentDictionary<string, LoaderRunContext>();
         var logger = new CapturingLogger();
@@ -83,7 +86,8 @@ public class PlatformHostScheduledTimeTests
             logger)
         {
             ReadEnvironment = name => name == ScheduledTime.VariableName ? raw
-                : name == ScheduledTime.RequestIdVariableName ? requestId : null
+                : name == ScheduledTime.RequestIdVariableName ? requestId
+                : name == ScheduledTime.RequestTypeVariableName ? requestType : null
         };
         await host.RunAsync(default);
         return (seen, logger);
@@ -148,6 +152,53 @@ public class PlatformHostScheduledTimeTests
         Assert.Null(Assert.Single(seen).Value.ScheduledAt);
         var warning = Assert.Single(log.Lines, l => l.Level == LogLevel.Warning && l.Message.Contains("DLP_SCHEDULED_AT"));
         Assert.Contains("not a valid", warning.Message);
+    }
+
+    // ------------------------------------------------------------------ DLP_REQUEST_TYPE
+
+    [Fact]
+    public async Task OnDemandLaunch_SetsIsOnDemandRequest_AndLogsTheRequest()
+    {
+        var (seen, log) = await RunWithTypeAsync("OnDemand", null, "42", "IHSPointLogic");
+
+        var ctx = Assert.Single(seen).Value;
+        Assert.True(ctx.IsOnDemandRequest);
+        Assert.Null(ctx.ScheduledAt);
+        var line = Assert.Single(log.Lines, l => l.Level == LogLevel.Information && l.Message.Contains("on-demand request"));
+        Assert.Matches(@"^Run [0-9a-f-]{36} is for on-demand request 42$", line.Message);
+        Assert.DoesNotContain(log.Lines, l => l.Level == LogLevel.Warning);
+    }
+
+    // Task Scheduler / console runs (nothing set) and slot launches (request id + slot, no type) are not on demand.
+    [Fact]
+    public async Task NoRequestType_IsNotOnDemand()
+    {
+        var (seen, log) = await RunAsync(null, null, "ICE");
+        Assert.False(Assert.Single(seen).Value.IsOnDemandRequest);
+
+        var slot = DateTimeOffset.UtcNow.AddMinutes(-35).ToOffset(TimeSpan.FromHours(-6));
+        (seen, log) = await RunAsync(slot.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture), "7", "ICE");
+        var ctx = Assert.Single(seen).Value;
+        Assert.False(ctx.IsOnDemandRequest);
+        Assert.NotNull(ctx.ScheduledAt);
+        Assert.DoesNotContain(log.Lines, l => l.Message.Contains("on-demand"));
+    }
+
+    // A type left over with a slot, without a request id, or for a several-loader run is ignored with ONE warning.
+    [Theory]
+    [InlineData(true, "7", 1)]
+    [InlineData(false, null, 1)]
+    [InlineData(false, "7", 2)]
+    public async Task InconsistentRequestType_IsNotOnDemand_WithOneWarning(bool withSlot, string? requestId, int loaders)
+    {
+        var slot = DateTimeOffset.UtcNow.AddMinutes(-35).ToOffset(TimeSpan.FromHours(-6));
+        var raw = withSlot ? slot.ToString(ScheduledTime.Format, CultureInfo.InvariantCulture) : null;
+
+        var (seen, log) = await RunWithTypeAsync("OnDemand", raw, requestId, new[] { "ICE", "Platts" }.Take(loaders).ToArray());
+
+        Assert.All(seen.Values, c => Assert.False(c.IsOnDemandRequest));
+        Assert.Single(log.Lines, l => l.Level == LogLevel.Warning && l.Message.Contains("DLP_REQUEST_TYPE"));
+        Assert.DoesNotContain(log.Lines, l => l.Level == LogLevel.Information && l.Message.Contains("on-demand request"));
     }
 
     [Fact]
