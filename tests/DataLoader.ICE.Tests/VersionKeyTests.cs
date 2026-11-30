@@ -36,8 +36,9 @@ public sealed class VersionKeyTests
         configure?.Invoke(s);
     });
 
-    private static LoaderRunContext Context(DateTime startedAtUtc, Guid? runId = null, DateTimeOffset? scheduledAt = null) => new()
+    private static LoaderRunContext Context(DateTime startedAtUtc, Guid? runId = null, DateTimeOffset? scheduledAt = null, bool onDemand = false) => new()
     {
+        IsOnDemandRequest = onDemand,
         RunId = runId ?? Guid.Parse("11111111-2222-3333-4444-555555555555"),
         StartedAtUtc = startedAtUtc,
         ScheduledAt = scheduledAt,
@@ -75,6 +76,31 @@ public sealed class VersionKeyTests
         Assert.Equal(31, units.Count);
         Assert.Equal(Nov9, units[0].TradeDate);
         Assert.Equal(31, probe.Calls.Count);
+    }
+
+    [Fact]
+    public async Task An_on_demand_run_at_10_20_Central_checks_the_whole_window()
+    {
+        var probe = new FakeProbe(_ => IceFileVersion.Published("20261109170504"));
+        var tenTwentyCentral = new DateTime(2026, 11, 9, 16, 20, 0, DateTimeKind.Utc);
+
+        var units = await new IceWorkUnitProvider(Gas, Shipped(), probe, NullLogger.Instance)
+            .GetWorkUnitsAsync(Context(tenTwentyCentral, onDemand: true));
+
+        Assert.Equal(31, units.Count);
+        Assert.Equal(31, probe.Calls.Count);
+    }
+
+    [Fact]
+    public async Task The_same_10_20_Central_run_not_on_demand_checks_the_short_window()
+    {
+        var probe = new FakeProbe(_ => IceFileVersion.Published("20261109170504"));
+        var tenTwentyCentral = new DateTime(2026, 11, 9, 16, 20, 0, DateTimeKind.Utc);
+
+        await new IceWorkUnitProvider(Gas, Shipped(), probe, NullLogger.Instance)
+            .GetWorkUnitsAsync(Context(tenTwentyCentral));
+
+        Assert.Equal(4, probe.Calls.Count);
     }
 
     // A run that starts at 22:05 Central (04:05Z) for the 21:30 Central slot.

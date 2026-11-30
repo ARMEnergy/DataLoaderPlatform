@@ -34,6 +34,10 @@ transaction breaks its duplicate-key retry). When `@ProposalId` is NULL the proc
 Request status lifecycle (`core.LoaderRunRequest.RunRequestStatusId`): 1 Queued, then 2 Started (a launch is recorded
 in `LaunchRecordedAt`), or 3 Skipped, or 4 Failed. `Detail` says why for Skipped and Failed.
 
+An on-demand request (including `RERUN_LOADER`) of IHSPointLogic runs every enabled endpoint (the `RunHoursCST` gate is
+bypassed) and of ICE does the full 30-day version check (~26 min of HEADs); other loaders behave as a run at the
+request's start time.
+
 ## 2. Heartbeat check
 
 Every 5-10 minutes from DbaAgent's own schedule:

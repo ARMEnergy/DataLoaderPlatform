@@ -237,7 +237,7 @@ IF OBJECT_ID('core.LoaderRunRequest', 'U') IS NULL
         -- recorded. (ProcessId cannot say so: a task start has none.) NULL on a Started row =
         -- claimed, then the dispatcher lost track before recording; it is never launched again.
         LaunchRecordedAt   DATETIMEOFFSET(0) NULL,
-        -- Fixed at launch: start + run deadline + KillGraceMinutes as configured THEN. The
+        -- Fixed at launch: start + run deadline + post-run chain budget (AdditionalProcessesTimeoutSeconds) + KillGraceMinutes as configured THEN. The
         -- run-deadline kill uses it; NULL = launched without a deadline, never killed.
         KillAfterAt        DATETIMEOFFSET(0) NULL,
         CONSTRAINT CK_LoaderRunRequest_DueAt CHECK (

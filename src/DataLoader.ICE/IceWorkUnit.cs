@@ -112,7 +112,7 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
             throw new InvalidOperationException(
                 "ICE HotKeyStrategy=LastModified needs a version probe; the provider was built without one.");
 
-        var checkDays = byVersion ? VersionCheckDays(_settings, context.ScheduleClockUtc) : daysBack;
+        var checkDays = byVersion ? VersionCheckDays(_settings, context.ScheduleClockUtc, context.IsOnDemandRequest) : daysBack;
         var start = today.AddDays(-daysBack);
         var hotToken = byVersion ? null : HotToken(context);
 
@@ -212,18 +212,22 @@ public sealed class IceWorkUnitProvider : IWorkUnitProvider<IceWorkUnit>
     /// <see cref="IceSettings.FullVersionCheckHoursCentral"/>, otherwise
     /// <see cref="IceSettings.VersionCheckDaysBack"/>, both clamped to <c>[0, DaysBack]</c>.
     /// </summary>
-    internal static int VersionCheckDays(IceSettings settings, DateTime clockUtc)
+    internal static int VersionCheckDays(IceSettings settings, DateTime clockUtc, bool onDemand = false)
     {
         var daysBack = Math.Max(0, settings.DaysBack);
-        return IsFullVersionCheck(settings, clockUtc)
+        return IsFullVersionCheck(settings, clockUtc, onDemand)
             ? daysBack
             : Math.Clamp(settings.VersionCheckDaysBack, 0, daysBack);
     }
 
-    /// <summary>True when a run for the slot (else start) time <paramref name="clockUtc"/> checks the whole window.</summary>
-    internal static bool IsFullVersionCheck(IceSettings settings, DateTime clockUtc) =>
-        settings.FullVersionCheckHoursCentral is { Count: > 0 } hours &&
-        hours.Contains(IceTime.CentralHour(clockUtc));
+    /// <summary>
+    /// True when a run for the slot (else start) time <paramref name="clockUtc"/> checks the whole window, or
+    /// when it is an on-demand request (<paramref name="onDemand"/>), which is always a full check.
+    /// </summary>
+    internal static bool IsFullVersionCheck(IceSettings settings, DateTime clockUtc, bool onDemand = false) =>
+        onDemand ||
+        (settings.FullVersionCheckHoursCentral is { Count: > 0 } hours &&
+         hours.Contains(IceTime.CentralHour(clockUtc)));
 
     /// <summary>
     /// The run-varying component of a hot key under the clock strategies. UTC in every

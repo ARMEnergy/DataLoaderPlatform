@@ -263,6 +263,10 @@ duplicate-key retry). At most one Queued request per loader. Errors: 51001 pass 
 51005 it already has a Queued request, or "kept colliding with a queued request; try again". The request lifecycle is Queued, then Started (launching, then launch recorded),
 Skipped or Failed.
 
+An on-demand request (including a DbaAgent `RERUN_LOADER`) of IHSPointLogic runs every enabled endpoint (the
+`RunHoursCST` gate is bypassed; `EnabledEndpoints` still decides what is enabled), and of ICE does the full 30-day
+version check (~26 min of HEADs at 30/min) whatever the hour. Every other loader behaves as a run at the request's start time.
+
 ## 11. Run deadlines
 
 - Rule: `max(30, ceil-to-15(2 x the slowest successful run in 90 days))` minutes; IHSPointLogic keeps its deliberate 50.

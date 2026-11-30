@@ -18,8 +18,9 @@ public class ScheduledSlotTests
     private static readonly DateTime LateStart = new(2026, 11, 10, 4, 5, 0, DateTimeKind.Utc);
     private static readonly DateTimeOffset Slot21 = new(2026, 11, 9, 21, 0, 0, TimeSpan.FromHours(-6));
 
-    private static LoaderRunContext Context(DateTime startedAtUtc, DateTimeOffset? scheduledAt = null) => new()
+    private static LoaderRunContext Context(DateTime startedAtUtc, DateTimeOffset? scheduledAt = null, bool onDemand = false) => new()
     {
+        IsOnDemandRequest = onDemand,
         RunId = Guid.Parse("11112222-3333-4444-5555-666677778888"),
         StartedAtUtc = startedAtUtc,
         ScheduledAt = scheduledAt,
@@ -90,6 +91,14 @@ public class ScheduledSlotTests
 
         Assert.Equal(0, pipeline.Executions);
         Assert.Equal(LateStart, Assert.Single(schedule.Asked));
+    }
+
+    [Fact]
+    public async Task An_on_demand_request_at_an_off_schedule_hour_runs_the_enabled_endpoint()
+    {
+        var (pipeline, _) = await RunAsync(Context(LateStart, onDemand: true));
+
+        Assert.Equal(1, pipeline.Executions);
     }
 
     // ------------------------------------------------------------ hot keys

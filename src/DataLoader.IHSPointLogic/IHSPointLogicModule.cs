@@ -247,6 +247,8 @@ public sealed class IHSPointLogicModule : ILoaderModule
         var results = new List<LoaderRunResult>();
         var executed = 0;
         var scheduleSkipped = 0;
+        if (context.IsOnDemandRequest)
+            logger.LogInformation("IHSPointLogic on-demand request: RunHoursCST gate bypassed; running every enabled endpoint");
         foreach (var tier in new[] { 0, 1, 2 })
         {
             var tierPipelines = pipelines.Where(p => p.Tier == tier).ToList(); // registration order preserved
@@ -260,7 +262,8 @@ public sealed class IHSPointLogicModule : ILoaderModule
                 // gated-off pipeline enumerates no work units and makes no
                 // HTTP call — it is logged and skipped, and is NOT counted as a failure (no synthetic
                 // failing result is fabricated).
-                if (!await schedule.ShouldRunAsync(pipeline.EndpointId, context.ScheduleClockUtc, context.CancellationToken).ConfigureAwait(false))
+                // An on-demand request runs every ENABLED endpoint: the cadence gate is bypassed.
+                if (!context.IsOnDemandRequest && !await schedule.ShouldRunAsync(pipeline.EndpointId, context.ScheduleClockUtc, context.CancellationToken).ConfigureAwait(false))
                 {
                     var centralHour = TimeZoneInfo.ConvertTimeFromUtc(
                         DateTime.SpecifyKind(context.ScheduleClockUtc, DateTimeKind.Utc), PlCentralTimeZone.Central).Hour;

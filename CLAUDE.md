@@ -842,9 +842,13 @@ Runbook: `docs/runbooks/watchdog-findings.md`.
 `LoaderRunContext.ScheduleClockUtc` is the slot (else the start) — rule: **`ScheduleClockUtc` only for slot
 decisions** (ICE full check, IHS `RunHoursCST`, every loader's `RunHour`/`RunDate` hot token; not IIR/Vulcan,
 Platts, IHS archetype-B date segment, Argus `force=`, PJM's snapshot `pub=` key — the publication slot, start-based
-by design). Windows, "today" and data stamps stay on `StartedAtUtc`. The launcher sets `DLP_REQUEST_ID` with the slot
-and the host ignores a slot without it (a leftover machine/user variable), and a slot more than **26 hours** before
-the start; any bad value is ignored with a Warning.
+by design). Windows, "today" and data stamps stay on `StartedAtUtc`. The launcher sets `DLP_REQUEST_ID` on EVERY
+dispatcher launch, `DLP_SCHEDULED_AT` only for a slot, and `DLP_REQUEST_TYPE=OnDemand` when there is no slot. The host
+ignores a slot without a request id (a leftover machine/user variable), and a slot more than **26 hours** before
+the start; any bad value is ignored with a Warning. `LoaderRunContext.IsOnDemandRequest` is true only when type=OnDemand
++ a valid request id + no slot + one loader. IHS on-demand bypasses `RunHoursCST` (every enabled endpoint runs) and ICE
+on-demand does the full version check. The dispatcher kills an overrun at run deadline + `AdditionalProcessesTimeoutSeconds`
++ `KillGraceMinutes`.
 
 See `docs/superpowers/specs/2026-10-24-failure-notifications-design.md`.
 
