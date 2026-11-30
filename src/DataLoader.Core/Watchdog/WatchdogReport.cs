@@ -202,47 +202,53 @@ public sealed class WatchdogReport : INotificationPayload
     // line by two spaces; these return it unindented.
     // ---------------------------------------------------------------------------------
 
-    /// <summary>Redacted, cut like the persisted detail, and on ONE line: a multi-line pass ErrorText must not break the email's list.</summary>
-    private static string CleanDetail(string? detail) =>
-        string.IsNullOrWhiteSpace(detail)
-            ? string.Empty
-            : System.Text.RegularExpressions.Regex.Replace(
-                ErrorTextRedactor.Clean(detail, WatchdogFindingMapper.MaxDispatchDetailChars), @"\s*[\r\n]+\s*", " ").Trim();
+    private static string CleanDetail(string? detail) => WatchdogDispatcherEvaluator.CleanDetail(detail);
 
     /// <summary>
     /// The email's dispatch lines, oldest first. PassError events with identical cleaned text collapse into one
-    /// line (an all-day outage would otherwise list one per pass); persistence stays one finding per pass.
+    /// line (an all-day outage would otherwise list one per pass), grouped exactly as persistence groups them
+    /// (<see cref="WatchdogDispatcherEvaluator.GroupPassErrors"/>, one finding per group).
     /// </summary>
     internal static IEnumerable<string> DispatchEmailLines(IReadOnlyList<DispatchEvent> events)
     {
         var ordered = events.OrderBy(e => e.At).ToList();
-        var groups = ordered
-            .Where(e => e.Kind == DispatchEventKind.PassError)
-            .GroupBy(e => CleanDetail(e.Detail))
-            .ToDictionary(g => g.Key, g => g.ToList());
-        var emitted = new HashSet<string>();
+        var groups = WatchdogDispatcherEvaluator.GroupPassErrors(ordered)
+            .ToDictionary(g => g.CleanedDetail, StringComparer.Ordinal);
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var e in ordered)
         {
-            if (e.Kind == DispatchEventKind.PassError && groups[CleanDetail(e.Detail)] is { Count: > 1 } same)
+            if (e.Kind == DispatchEventKind.PassError)
             {
-                if (!emitted.Add(CleanDetail(e.Detail))) continue;
-                var ids = same.Select(x => x.PassId ?? 0).ToList();
                 var cleaned = CleanDetail(e.Detail);
-                var consecutive = ids.Max() - ids.Min() + 1 == ids.Count;
-                var idText = consecutive
-                    ? $"{ids.Min()}-{ids.Max()}"
-                    : string.Join(", ", ids.OrderBy(i => i));
-                yield return $"Dispatcher passes {idText} ({same.Count} passes, " +
-                             $"{WatchdogDispatcherEvaluator.Central(same.Min(x => x.At))} to " +
-                             $"{WatchdogDispatcherEvaluator.Central(same.Max(x => x.At))}) recorded the same errors" +
-                             (cleaned.Length == 0 ? string.Empty : $": {cleaned}");
+                if (emitted.Add(cleaned))
+                    yield return PassErrorGroupLine(groups[cleaned]);
             }
             else
             {
                 yield return DispatchLine(e);
             }
         }
+    }
+
+    /// <summary>
+    /// One PassError group — the email line and the persisted Summary. A single pass reads as
+    /// <see cref="DispatchLine"/>; several as <c>Dispatcher passes 1-3 (3 passes, … to …) recorded the same errors: …</c>.
+    /// </summary>
+    internal static string PassErrorGroupLine(PassErrorGroup group)
+    {
+        var same = group.Events;
+        if (same.Count == 1) return DispatchLine(same[0]);
+
+        var ids = same.Select(x => x.PassId ?? 0).ToList();
+        var consecutive = ids.Max() - ids.Min() + 1 == ids.Count;
+        var idText = consecutive
+            ? $"{ids.Min()}-{ids.Max()}"
+            : string.Join(", ", ids.OrderBy(i => i));
+        return $"Dispatcher passes {idText} ({same.Count} passes, " +
+               $"{WatchdogDispatcherEvaluator.Central(same.Min(x => x.At))} to " +
+               $"{WatchdogDispatcherEvaluator.Central(same.Max(x => x.At))}) recorded the same errors" +
+               (group.CleanedDetail.Length == 0 ? string.Empty : $": {group.CleanedDetail}");
     }
 
     /// <summary>One dispatch event — the persisted Summary and the email line.</summary>

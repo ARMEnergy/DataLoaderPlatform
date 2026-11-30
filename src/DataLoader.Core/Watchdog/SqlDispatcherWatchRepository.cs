@@ -118,6 +118,18 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
         return requests + Environment.NewLine + passes;
     }
 
+    /// <summary>
+    /// One row, one BIT: did any dispatcher pass complete without <c>ErrorText</c> in the last
+    /// <c>@ReportWindowHours</c>? Decides whether a <c>passerror:</c> finding that left the window healed.
+    /// </summary>
+    internal const string CleanPassInWindowSql = @"
+SELECT CAST(CASE WHEN EXISTS (
+           SELECT 1 FROM core.DispatcherPass AS p
+            WHERE p.CompletedAt IS NOT NULL AND p.ErrorText IS NULL
+              AND p.CompletedAt >= DATEADD(HOUR, -@ReportWindowHours,
+                                           SYSDATETIMEOFFSET() AT TIME ZONE 'Central Standard Time'))
+            THEN 1 ELSE 0 END AS BIT) AS CleanPassInWindow;";
+
     private readonly PlatformSettings _settings;
 
     public SqlDispatcherWatchRepository(IOptions<PlatformSettings> settings) => _settings = settings.Value;
@@ -185,17 +197,26 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
     }
 
     public async Task<DispatchResolution> ResolveAsync(
-        IReadOnlyCollection<long> requestIds, IReadOnlyCollection<long> passIds, CancellationToken cancellationToken)
+        IReadOnlyCollection<long> requestIds, IReadOnlyCollection<long> passIds, int? cleanPassWindowHours,
+        CancellationToken cancellationToken)
     {
         var requests = requestIds.Distinct().ToList();
         var passes = passIds.Distinct().ToList();
         var healedRequests = new HashSet<long>();
         var healedPasses = new HashSet<long>();
-        if (requests.Count == 0 && passes.Count == 0)
+        if (requests.Count == 0 && passes.Count == 0 && cleanPassWindowHours is null)
             return new DispatchResolution(healedRequests, healedPasses);
 
         await using var conn = new SqlConnection(_settings.LoadLogConnectionString);
         await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
+
+        var cleanPassInWindow = false;
+        if (cleanPassWindowHours is { } hours)
+        {
+            await using var clean = Command(conn, CleanPassInWindowSql);
+            clean.Parameters.Add("@ReportWindowHours", SqlDbType.Int).Value = hours;
+            cleanPassInWindow = Convert.ToBoolean(await clean.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+        }
 
         // Each list in chunks of MaxIdsPerResolve (the 2,100-parameter limit); requests first, then passes.
         var batches = Chunks(requests, MaxIdsPerResolve).Select(c => (Requests: c, Passes: (IReadOnlyList<long>)Array.Empty<long>()))
@@ -217,7 +238,7 @@ SELECT e.Kind, e.RequestId, e.PassId, e.LoaderName, e.RequestType, e.At, e.Detai
                 healedPasses.Add(reader.GetInt64(0));
         }
 
-        return new DispatchResolution(healedRequests, healedPasses);
+        return new DispatchResolution(healedRequests, healedPasses) { CleanPassInWindow = cleanPassInWindow };
     }
 
     /// <summary>Splits <paramref name="ids"/> into consecutive lists of at most <paramref name="size"/>.</summary>

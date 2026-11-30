@@ -40,7 +40,7 @@ public class WatchdogDispatcherRunnerTests
             return Task.FromResult(Snapshot);
         }
 
-        public Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, CancellationToken ct) =>
+        public Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, int? cleanPassWindowHours, CancellationToken ct) =>
             Task.FromResult(new DispatchResolution(new HashSet<long>(), new HashSet<long>()));
     }
 

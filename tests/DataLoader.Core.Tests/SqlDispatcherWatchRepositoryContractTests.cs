@@ -13,7 +13,8 @@ public class SqlDispatcherWatchRepositoryContractTests
         SqlDispatcherWatchRepository.ExistsSql,
         SqlDispatcherWatchRepository.SnapshotSql,
         SqlDispatcherWatchRepository.BuildResolveSql(2, 2),
-        SqlDispatcherWatchRepository.BuildResolveSql(0, 0)
+        SqlDispatcherWatchRepository.BuildResolveSql(0, 0),
+        SqlDispatcherWatchRepository.CleanPassInWindowSql
     };
 
     [Fact]

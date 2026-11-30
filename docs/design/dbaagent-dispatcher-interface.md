@@ -58,7 +58,7 @@ Rows in `core.WatchdogFinding` (also `core.vw_WatchdogFinding_Open`) with these 
 | Signal | Key | Notes |
 |---|---|---|
 | `DISPATCHER_SILENT` | `DISPATCHER_SILENT` | One finding. No completed pass, last completed pass over 15 min old, or oldest Queued request over 15 min old. Closes `NotDetected`. |
-| `DISPATCH_FAILED` | `DISPATCH_FAILED\|<RequestId>` or `DISPATCH_FAILED\|pass:<PassId>` | `DetailJson.kind` is one of `Killed`, `RequestFailed`, `SlotMissed`, `LaunchLost`, `NoProcessStartTime`, `PassUnfinished`, `PassError`. Closes `SelfHealed` or `AgedOutUnresolved`. |
+| `DISPATCH_FAILED` | `DISPATCH_FAILED\|<RequestId>` (request events), `DISPATCH_FAILED\|pass:<PassId>` (`PassUnfinished`), or `DISPATCH_FAILED\|passerror:<hash>` (`PassError`: one finding per distinct error text; `<hash>` is the first 12 lowercase hex chars of SHA-256 over the redacted, capped, single-line `ErrorText`) | `DetailJson.kind` is one of `Killed`, `RequestFailed`, `SlotMissed`, `LaunchLost`, `NoProcessStartTime`, `PassUnfinished`, `PassError`. A `passerror:` row's `DetailJson` also has `passIds` (up to 20, newest first), `count`, `firstAtCentral`, `lastAtCentral` and `errorHash`. Closes `SelfHealed` or `AgedOutUnresolved`. |
 
 They are active only when `Platform:Dispatcher:Enabled` is true and at least one `core.DispatcherPass` row exists.
 `CK_WatchdogFinding_Signal` allows them since `sql/Core/007`. Meaning of each kind and the action:

@@ -61,7 +61,8 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
   - `OVERDUE|<Loader>` or `MISCONFIGURED|<Loader>`: the loader name uses the config spelling.
   - `STUCK|<RunId>` or `FAILED|<RunId>`.
   - `DATA_VOLUME|<Loader>|<yyyy-MM-dd>` (see [DATA_VOLUME](#data_volume-a-loader-ran-successfully-but-wrote-an-unusual-number-of-rows)).
-  - `DISPATCHER_SILENT`, `DISPATCH_FAILED|<RequestId>` or `DISPATCH_FAILED|pass:<PassId>` (see [DISPATCHER_SILENT and DISPATCH_FAILED](#dispatcher_silent-and-dispatch_failed)).
+  - `DISPATCHER_SILENT`, `DISPATCH_FAILED|<RequestId>`, `DISPATCH_FAILED|pass:<PassId>` or
+    `DISPATCH_FAILED|passerror:<hash>` (see [DISPATCHER_SILENT and DISPATCH_FAILED](#dispatcher_silent-and-dispatch_failed)).
   - `DEGRADED|<code>`, where the code is `HISTORY_QUERY`, `STUCK_QUERY`, `FAILURES_QUERY`,
     `NO_LOADERS_CONFIGURED`, `FAILURE_RESOLUTION`, `VOLUME_QUERY`, `DISPATCHER_QUERY` or `DISPATCH_RESOLUTION`.
 
@@ -296,8 +297,10 @@ It closes `NotDetected` when none of them holds. The DbaAgent heartbeat
 
 ### DISPATCH_FAILED
 
-One finding per request (key `DISPATCH_FAILED|<RequestId>`) or per pass (key `DISPATCH_FAILED|pass:<PassId>`),
-`RunId` NULL. Only events from the last `ReportWindowHours` (2) are reported. The seven kinds are
+One finding per request (key `DISPATCH_FAILED|<RequestId>`), per unfinished pass (key
+`DISPATCH_FAILED|pass:<PassId>`), or per **distinct pass error** (key `DISPATCH_FAILED|passerror:<hash>`, where
+`<hash>` is the first 12 lowercase hex chars of SHA-256 over the cleaned `ErrorText`: redacted, capped at 1,000
+chars, line breaks collapsed — the same text the email groups on). `RunId` NULL. Only events from the last `ReportWindowHours` (2) are reported. The seven kinds are
 disjoint (one request is at most one event):
 
 | Kind | What it means | What to do |
@@ -308,19 +311,24 @@ disjoint (one request is at most one event):
 | `LaunchLost` | The request was claimed (status 2) more than `LaunchLostAfterMinutes` (10) ago but `LaunchRecordedAt` is still NULL: the dispatcher claimed it, then lost the handle before recording the launch. It is **never retried**, by design (a retry could start the loader twice). If the loader did start, it also has no run-deadline kill (`usp_DispatcherGetLaunched` lists only rows with `LaunchRecordedAt` set). | Check whether the loader actually ran (`core.LoaderRun`, `Log\<Loader>.log`). Run it by hand if not. |
 | `NoProcessStartTime` | Launched with a pid but no `ProcessStartedAt`, so the run-deadline kill cannot act on that run. | The run is unprotected. Watch it, and check `Log\Dispatcher.log` for why the start time was unreadable. |
 | `PassUnfinished` | A pass started more than `SilentAfterMinutes` ago and never completed (killed or crashed). | `Log\Dispatcher.log`, the `\DLP\Dispatcher` task history. |
-| `PassError` | A pass completed with `ErrorText`. | Read `ErrorText` (`SELECT ... FROM core.DispatcherPass`) and fix the cause. |
+| `PassError` | One or more passes in the window completed with the same `ErrorText`. One finding per distinct text, refreshed every pass while the error repeats (its `Summary` reads `Dispatcher passes 1-3 (3 passes, … to …) recorded the same errors: …`). | Read `ErrorText` (`SELECT ... FROM core.DispatcherPass WHERE PassId IN (<DetailJson.passIds>)`) and fix the cause. |
 
 `LoaderName` is set for request events and NULL for pass events. `DetailJson` carries `kind`, `requestId`,
-`passId`, `requestType`, `atCentral`, `detail` and `healed`.
+`passId`, `requestType`, `atCentral`, `detail` and `healed`; a `passerror:` finding carries `kind`, `errorHash`,
+`passIds` (up to 20, newest first), `count`, `firstAtCentral`, `lastAtCentral`, `detail` and `healed` instead.
 
 **Healed events.** A request event is healed when a **later** request for the same loader was `Started` with its
 launch recorded and (if it has a pid) a process start time. A later kill does not un-heal it: that kill is its own
 `Killed` event. A pass event is healed when a later pass
-completed without `ErrorText`. A healed event is not emailed: it is persisted as `Info`, inserted already
-`SelfHealed`, or it closes the open finding as `SelfHealed` (the same way FAILED is handled).
+completed without `ErrorText`. A `passerror:` group is healed only when its **newest** pass is (an older healed pass
+followed by the same error means the error is back). A healed event is not emailed: it is persisted as `Info`,
+inserted already `SelfHealed`, or it closes the open finding as `SelfHealed` (the same way FAILED is handled).
 
 **Leaving the window.** When an open `DISPATCH_FAILED` finding is no longer detected, the sink asks the repository,
-with no time window, whether it healed: `SelfHealed` if yes, otherwise `AgedOutUnresolved`. An unparseable key
+with no time window, whether it healed: `SelfHealed` if yes, otherwise `AgedOutUnresolved`. A `passerror:` finding
+that left the window (no pass in the last `ReportWindowHours` recorded that text) closes `SelfHealed` when at least
+one pass **completed without `ErrorText`** in the last `ReportWindowHours`, otherwise `AgedOutUnresolved` (that read
+runs only when such a finding is closing). An unparseable key
 closes `AgedOutUnresolved`. The FAILED and DISPATCH_FAILED resolutions share **one** deadline per pass, half of
 `PersistTimeoutSeconds`. If the read fails, or no time is left for it, `DISPATCH_FAILED` is degraded for the pass
 (`DEGRADED|DISPATCH_RESOLUTION`) and nothing closes.
@@ -334,8 +342,11 @@ closes `AgedOutUnresolved`. The FAILED and DISPATCH_FAILED resolutions share **o
   `AgedOutUnresolved`.
 - A task start recorded as `task run requested ... (confirmation failed ...)` counts as a **successful launch**
   for healing.
-- A pass error that repeats every pass (for example an invalid cron line) opens a **new finding every 5 minutes**
-  until it is fixed, one per pass. The email groups pass errors with identical text into one line.
+- A pass error that repeats every pass (for example an invalid cron line) is **one** finding, refreshed every pass
+  until it is fixed, and one grouped line in the email. If the text varies from pass to pass (it embeds a time or
+  an id), each distinct text is its own finding.
+- Findings recorded before 2026-11-29 used `DISPATCH_FAILED|pass:<PassId>` for pass errors too; any still open close
+  through the per-pass rule above.
 
 ### Email
 
@@ -343,8 +354,8 @@ A `DISPATCHER` section after OVERDUE; the subject gains `dispatcher silent` and 
 no `Notify` switch: when the signals are active they are emailed. Details:
 
 - `Detail` text is redacted, cut to 1,000 characters and collapsed onto one line.
-- Pass errors with identical cleaned text become one line, with the ids as a range (`101-118`) or a list. Only the
-  email is grouped; persistence stays one finding per pass.
+- Pass errors with identical cleaned text become one line, with the ids as a range (`101-118`) or a list. Persistence
+  groups the same way (one `passerror:` finding per text), so the line is also that finding's `Summary`.
 - Healed events are not emailed.
 
 ### While the signals are unchecked

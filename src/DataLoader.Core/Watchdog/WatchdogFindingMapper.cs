@@ -126,10 +126,14 @@ public static class WatchdogFindingMapper
         // Dispatcher signals: passed separately, like volume anomalies, so persistence never depends on the email.
         if (dispatcher?.Silent is { } silence)
             rows.Add(DispatcherSilentRow(silence));
+        // PassError events are one finding per distinct error text (a repeating error would otherwise open a new
+        // finding every 5-minute pass); every other kind is one finding per request or pass.
         foreach (var e in dispatcher?.Failures ?? Array.Empty<DispatchEvent>())
-            rows.Add(DispatchFailedRow(e, settings));
+            if (e.Kind != DispatchEventKind.PassError) rows.Add(DispatchFailedRow(e, settings));
         foreach (var e in dispatcher?.Healed ?? Array.Empty<DispatchEvent>())
-            rows.Add(DispatchFailedRow(e, settings));
+            if (e.Kind != DispatchEventKind.PassError) rows.Add(DispatchFailedRow(e, settings));
+        foreach (var g in dispatcher?.PassErrorGroups ?? Array.Empty<PassErrorGroup>())
+            rows.Add(PassErrorGroupRow(g));
 
         foreach (var d in degradedChecks)
             rows.Add(DegradedRow(d));
@@ -542,28 +546,74 @@ public static class WatchdogFindingMapper
 
     private const string DispatchFailedPrefix = WatchdogSignals.DispatchFailed + "|";
     private const string PassKeyMarker = "pass:";
+    private const string PassErrorKeyMarker = "passerror:";
 
-    /// <summary><c>DISPATCH_FAILED|&lt;RequestId&gt;</c>, or <c>DISPATCH_FAILED|pass:&lt;PassId&gt;</c> for a pass event.</summary>
+    /// <summary>Hex chars of SHA-256 in a <c>passerror:</c> key.</summary>
+    public const int PassErrorHashChars = 12;
+
+    /// <summary>At most this many <c>passIds</c> (newest first) go into a PassError group's DetailJson.</summary>
+    public const int MaxPassErrorPassIds = 20;
+
+    /// <summary>
+    /// <c>DISPATCH_FAILED|&lt;RequestId&gt;</c>, or <c>DISPATCH_FAILED|pass:&lt;PassId&gt;</c> for a single pass event.
+    /// PassError events are persisted per group instead (<see cref="PassErrorKey"/>).
+    /// </summary>
     public static string DispatchFailedKey(DispatchEvent e) =>
         e.PassId is { } passId
             ? DispatchFailedPrefix + PassKeyMarker + passId.ToString(CultureInfo.InvariantCulture)
             : DispatchFailedPrefix + e.RequestId!.Value.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>The request or pass id in a <c>DISPATCH_FAILED</c> key; null when it does not parse.</summary>
-    public static (long? RequestId, long? PassId)? ParseDispatchFailedKey(string? key)
+    /// <summary><c>DISPATCH_FAILED|passerror:&lt;12 hex&gt;</c> — one finding per distinct cleaned pass error text.</summary>
+    public static string PassErrorKey(string errorHash) => DispatchFailedPrefix + PassErrorKeyMarker + errorHash;
+
+    /// <summary>What a <c>DISPATCH_FAILED</c> key identifies; null when it does not parse.</summary>
+    public static DispatchFailedKeyParts? ParseDispatchFailedKey(string? key)
     {
         if (key is null || !key.StartsWith(DispatchFailedPrefix, StringComparison.OrdinalIgnoreCase)) return null;
         var rest = key[DispatchFailedPrefix.Length..];
 
+        // Checked before "pass:", which is not a prefix of it but reads like one.
+        if (rest.StartsWith(PassErrorKeyMarker, StringComparison.OrdinalIgnoreCase))
+        {
+            var hash = rest[PassErrorKeyMarker.Length..];
+            return hash.Length == PassErrorHashChars && hash.All(Uri.IsHexDigit)
+                ? new DispatchFailedKeyParts(DispatchFailedKeyKind.PassError, null, null, hash.ToLowerInvariant())
+                : null;
+        }
+
         if (rest.StartsWith(PassKeyMarker, StringComparison.OrdinalIgnoreCase))
             return long.TryParse(rest[PassKeyMarker.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p > 0
-                ? (null, p)
+                ? new DispatchFailedKeyParts(DispatchFailedKeyKind.Pass, null, p, null)
                 : null;
 
         return long.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out var r) && r > 0
-            ? (r, null)
+            ? new DispatchFailedKeyParts(DispatchFailedKeyKind.Request, r, null, null)
             : null;
     }
+
+    /// <summary>
+    /// One <c>DISPATCH_FAILED</c> finding for a group of PassError events with the same cleaned text. The Summary is
+    /// the email's line for the group; healed (Info, suppressed) only when the group's newest pass is healed.
+    /// </summary>
+    public static WatchdogFindingRow PassErrorGroupRow(PassErrorGroup g) => new(
+        PassErrorKey(g.ErrorHash),
+        WatchdogSignals.DispatchFailed,
+        null,
+        null,
+        g.Healed ? SeverityInfo : SeverityWarning,
+        Summary(WatchdogReport.PassErrorGroupLine(g)),
+        Detail(new Dictionary<string, object?>
+        {
+            ["kind"] = DispatchEventKind.PassError.ToString(),
+            ["errorHash"] = g.ErrorHash,
+            ["passIds"] = g.Events.Reverse().Select(e => e.PassId).Take(MaxPassErrorPassIds).ToList(),
+            ["count"] = g.Events.Count,
+            ["firstAtCentral"] = OffsetText(g.Oldest.At),
+            ["lastAtCentral"] = OffsetText(g.Newest.At),
+            ["detail"] = g.CleanedDetail.Length == 0 ? null : g.CleanedDetail,
+            ["healed"] = g.Healed
+        }),
+        g.Healed);
 
     public static WatchdogFindingRow DispatcherSilentRow(DispatcherSilence s) => new(
         DispatcherSilentKey,
@@ -621,32 +671,37 @@ public static class WatchdogFindingMapper
     }
 
     /// <summary>
-    /// Request and pass ids of open <c>DISPATCH_FAILED</c> findings NOT detected this pass — the ones about to
-    /// close, whose reason needs <see cref="IDispatcherWatchRepository.ResolveAsync"/>. Unparseable keys are left
-    /// out (they close <c>AgedOutUnresolved</c>).
+    /// Request ids, pass ids and pass-error hashes of open <c>DISPATCH_FAILED</c> findings NOT detected this pass —
+    /// the ones about to close, whose reason needs <see cref="IDispatcherWatchRepository.ResolveAsync"/>.
+    /// Unparseable keys are left out (they close <c>AgedOutUnresolved</c>).
     /// </summary>
-    public static (IReadOnlyList<long> RequestIds, IReadOnlyList<long> PassIds) DispatchFailedToResolve(
+    public static (IReadOnlyList<long> RequestIds, IReadOnlyList<long> PassIds, IReadOnlyList<string> ErrorHashes) DispatchFailedToResolve(
         IReadOnlyList<OpenWatchdogFinding> open, IReadOnlyList<WatchdogFindingRow> current)
     {
         var currentKeys = new HashSet<string>(current.Select(c => c.FindingKey), StringComparer.OrdinalIgnoreCase);
         var requests = new List<long>();
         var passes = new List<long>();
+        var hashes = new List<string>();
         foreach (var o in open)
         {
             if (o.Signal != WatchdogSignals.DispatchFailed || currentKeys.Contains(o.FindingKey)) continue;
             switch (ParseDispatchFailedKey(o.FindingKey))
             {
-                case { RequestId: { } r }: requests.Add(r); break;
-                case { PassId: { } p }: passes.Add(p); break;
+                case { Kind: DispatchFailedKeyKind.Request, RequestId: { } r }: requests.Add(r); break;
+                case { Kind: DispatchFailedKeyKind.Pass, PassId: { } p }: passes.Add(p); break;
+                case { Kind: DispatchFailedKeyKind.PassError, ErrorHash: { } h }: hashes.Add(h); break;
             }
         }
-        return (requests.Distinct().ToList(), passes.Distinct().ToList());
+        return (requests.Distinct().ToList(), passes.Distinct().ToList(), hashes.Distinct(StringComparer.Ordinal).ToList());
     }
 
     /// <summary>
     /// Closing reasons for open <c>DISPATCH_FAILED</c> findings not detected this pass: <c>SelfHealed</c> when
     /// <paramref name="resolution"/> confirms a later success, otherwise <c>AgedOutUnresolved</c> (stated
-    /// explicitly, never left to the proc's default). <c>DISPATCHER_SILENT</c> needs no hint.
+    /// explicitly, never left to the proc's default). A <c>passerror:</c> finding that left the window is
+    /// <c>SelfHealed</c> when a dispatcher pass completed without <c>ErrorText</c> inside the report window
+    /// (<see cref="DispatchResolution.CleanPassInWindow"/>): the error stopped and passes are clean.
+    /// <c>DISPATCHER_SILENT</c> needs no hint.
     /// </summary>
     public static IReadOnlyList<WatchdogResolutionHint> BuildDispatchHints(
         IReadOnlyList<OpenWatchdogFinding> open, IReadOnlyList<WatchdogFindingRow> current, DispatchResolution? resolution)
@@ -659,8 +714,9 @@ public static class WatchdogFindingMapper
 
             var healed = ParseDispatchFailedKey(o.FindingKey) switch
             {
-                { RequestId: { } r } => resolution?.HealedRequestIds.Contains(r) == true,
-                { PassId: { } p } => resolution?.HealedPassIds.Contains(p) == true,
+                { Kind: DispatchFailedKeyKind.Request, RequestId: { } r } => resolution?.HealedRequestIds.Contains(r) == true,
+                { Kind: DispatchFailedKeyKind.Pass, PassId: { } p } => resolution?.HealedPassIds.Contains(p) == true,
+                { Kind: DispatchFailedKeyKind.PassError } => resolution?.CleanPassInWindow == true,
                 _ => false
             };
             hints.Add(new(o.FindingKey, healed ? WatchdogResolutionReasons.SelfHealed : WatchdogResolutionReasons.AgedOutUnresolved));

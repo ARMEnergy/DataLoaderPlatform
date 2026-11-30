@@ -92,8 +92,10 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
             DispatchResolution? dispatchResolution = null;
             if (signalsChecked.Contains(WatchdogSignals.DispatchFailed) && _dispatcherRepository is not null)
             {
-                var (requestIds, passIds) = WatchdogFindingMapper.DispatchFailedToResolve(open, findings);
-                if (requestIds.Count + passIds.Count > 0)
+                var (requestIds, passIds, errorHashes) = WatchdogFindingMapper.DispatchFailedToResolve(open, findings);
+                // A closing passerror: finding needs one extra read: was any pass clean inside the report window?
+                int? cleanPassWindowHours = errorHashes.Count > 0 ? _settings.Dispatcher.EffectiveReportWindowHours : null;
+                if (requestIds.Count + passIds.Count + errorHashes.Count > 0)
                 {
                     // Shares ONE deadline with the FAILED resolution: a slow read must degrade DISPATCH_FAILED, not lose the pass.
                     var budget = RemainingBudget();
@@ -109,7 +111,7 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                         try
                         {
                             dispatchResolution = await _dispatcherRepository
-                                .ResolveAsync(requestIds, passIds, resolveCts.Token)
+                                .ResolveAsync(requestIds, passIds, cleanPassWindowHours, resolveCts.Token)
                                 .WaitAsync(budget.Value, cancellationToken)
                                 .ConfigureAwait(false);
                         }
@@ -117,7 +119,7 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                         {
                             _logger.LogWarning(ex,
                                 "Watchdog could not resolve {Count} open DISPATCH_FAILED finding(s); DISPATCH_FAILED is " +
-                                "treated as degraded for this pass and none will be closed", requestIds.Count + passIds.Count);
+                                "treated as degraded for this pass and none will be closed", requestIds.Count + passIds.Count + errorHashes.Count);
 
                             var reason = ex is TimeoutException or OperationCanceledException
                                 ? $"timed out after {budget.Value.TotalSeconds:F0}s"

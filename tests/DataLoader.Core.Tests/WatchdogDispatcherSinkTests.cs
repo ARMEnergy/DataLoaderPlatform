@@ -51,7 +51,7 @@ public class WatchdogDispatcherSinkTests
 
         public Task<DispatcherSnapshot> GetSnapshotAsync(WatchdogDispatcherSettings s, CancellationToken ct) => throw new NotSupportedException();
 
-        public async Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, CancellationToken ct)
+        public async Task<DispatchResolution> ResolveAsync(IReadOnlyCollection<long> r, IReadOnlyCollection<long> p, int? cleanPassWindowHours, CancellationToken ct)
         {
             Asked = (r, p);
             if (ResolveDelay > TimeSpan.Zero) await Task.Delay(ResolveDelay, CancellationToken.None);

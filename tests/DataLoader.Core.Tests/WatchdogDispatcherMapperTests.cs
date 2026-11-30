@@ -75,11 +75,13 @@ public class WatchdogDispatcherMapperTests
         Assert.Equal("DISPATCH_FAILED|42", WatchdogFindingMapper.DispatchFailedKey(RequestEvent(42)));
         Assert.Equal("DISPATCH_FAILED|pass:7", WatchdogFindingMapper.DispatchFailedKey(PassEvent(7)));
         var request = WatchdogFindingMapper.ParseDispatchFailedKey("DISPATCH_FAILED|42");
-        Assert.Equal(42, request!.Value.RequestId);
-        Assert.Null(request.Value.PassId);
+        Assert.Equal(DispatchFailedKeyKind.Request, request!.Kind);
+        Assert.Equal(42, request.RequestId);
+        Assert.Null(request.PassId);
         var pass = WatchdogFindingMapper.ParseDispatchFailedKey("dispatch_failed|PASS:7");
-        Assert.Null(pass!.Value.RequestId);
-        Assert.Equal(7, pass.Value.PassId);
+        Assert.Equal(DispatchFailedKeyKind.Pass, pass!.Kind);
+        Assert.Null(pass.RequestId);
+        Assert.Equal(7, pass.PassId);
     }
 
     [Theory]
@@ -176,7 +178,10 @@ public class WatchdogDispatcherMapperTests
             new WatchdogReport(), Array.Empty<RecentFailure>(), Array.Empty<DegradedCheck>(), new WatchdogSettings(),
             volumeAnomalies: null, dispatcher: result);
 
-        Assert.Equal(new[] { "DISPATCHER_SILENT", "DISPATCH_FAILED|42", "DISPATCH_FAILED|pass:7" }, rows.Select(r => r.FindingKey));
+        // A PassError is persisted per distinct error text, not per pass.
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(new[] { "DISPATCHER_SILENT", "DISPATCH_FAILED|42" }, rows.Take(2).Select(r => r.FindingKey));
+        Assert.StartsWith("DISPATCH_FAILED|passerror:", rows[2].FindingKey);
         Assert.True(rows[2].IsSuppressed);
     }
 
@@ -225,7 +230,8 @@ public class WatchdogDispatcherMapperTests
         };
         var current = new[] { WatchdogFindingMapper.DispatchFailedRow(RequestEvent(43), new WatchdogSettings()) };
 
-        var (requests, passes) = WatchdogFindingMapper.DispatchFailedToResolve(open, current);
+        var (requests, passes, hashes) = WatchdogFindingMapper.DispatchFailedToResolve(open, current);
+        Assert.Empty(hashes);
 
         Assert.Equal(new long[] { 42 }, requests);
         Assert.Equal(new long[] { 7 }, passes);

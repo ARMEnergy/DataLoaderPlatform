@@ -1,4 +1,8 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using DataLoader.Core.Notifications;
 
 namespace DataLoader.Core.Watchdog;
 
@@ -67,6 +71,36 @@ public static class WatchdogDispatcherEvaluator
             ordered.Where(e => !e.Healed).ToList(),
             ordered.Where(e => e.Healed).ToList());
     }
+
+    /// <summary>
+    /// The PassError events among <paramref name="events"/>, grouped by <see cref="CleanDetail"/> (ordinal), each group
+    /// oldest first; groups ordered by their oldest event. Every other kind is ignored.
+    /// </summary>
+    public static IReadOnlyList<PassErrorGroup> GroupPassErrors(IEnumerable<DispatchEvent> events) =>
+        events
+            .Where(e => e.Kind == DispatchEventKind.PassError)
+            .GroupBy(e => CleanDetail(e.Detail), StringComparer.Ordinal)
+            .Select(g => new PassErrorGroup(
+                ErrorHash(g.Key), g.Key,
+                g.OrderBy(e => e.At).ThenBy(e => e.PassId ?? 0).ToList()))
+            .OrderBy(g => g.Oldest.At)
+            .ThenBy(g => g.Oldest.PassId ?? 0)
+            .ToList();
+
+    /// <summary>
+    /// A dispatch event's detail as shown and grouped: redacted, cut like the persisted detail
+    /// (<see cref="WatchdogFindingMapper.MaxDispatchDetailChars"/>), and on ONE line (CR/LF runs collapse to a space).
+    /// Empty for no detail. The email lines, the persisted rows and the PassError grouping all use this.
+    /// </summary>
+    internal static string CleanDetail(string? detail) =>
+        string.IsNullOrWhiteSpace(detail)
+            ? string.Empty
+            : Regex.Replace(
+                ErrorTextRedactor.Clean(detail, WatchdogFindingMapper.MaxDispatchDetailChars), @"\s*[\r\n]+\s*", " ").Trim();
+
+    /// <summary>First 12 lowercase hex chars of SHA-256 over <paramref name="cleaned"/> (UTF-8).</summary>
+    internal static string ErrorHash(string cleaned) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cleaned)))[..12].ToLowerInvariant();
 
     /// <summary><c>2026-11-27 09:44 Central</c> — the instant converted to the Central wall clock.</summary>
     internal static string Central(DateTimeOffset value) =>

@@ -12,7 +12,13 @@ public interface IDispatcherWatchRepository
     /// </summary>
     Task<DispatcherSnapshot> GetSnapshotAsync(WatchdogDispatcherSettings settings, CancellationToken cancellationToken);
 
-    /// <summary>Which of these requests and passes have healed since, with no time window.</summary>
+    /// <summary>
+    /// Which of these requests and passes have healed since, with no time window. With
+    /// <paramref name="cleanPassWindowHours"/> set (an open <c>passerror:</c> finding is closing), also whether a
+    /// dispatcher pass completed without <c>ErrorText</c> in the last that many hours
+    /// (<see cref="DispatchResolution.CleanPassInWindow"/>); null skips that read and leaves it false.
+    /// </summary>
     Task<DispatchResolution> ResolveAsync(
-        IReadOnlyCollection<long> requestIds, IReadOnlyCollection<long> passIds, CancellationToken cancellationToken);
+        IReadOnlyCollection<long> requestIds, IReadOnlyCollection<long> passIds, int? cleanPassWindowHours,
+        CancellationToken cancellationToken);
 }
