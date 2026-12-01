@@ -38,6 +38,10 @@ public static class WatchdogFindingMapper
     /// would make persistence depend on the email setting.</para>
     ///
     /// <para><paramref name="dispatcher"/> is null when the dispatcher signals were not active this pass.</para>
+    ///
+    /// <para><paramref name="addProcFailures"/> is EVERY evaluated step, healed ones included. A healed
+    /// step is persisted suppressed, so the proc closes its open finding as <c>SelfHealed</c>
+    /// (or records it already resolved, once). The report carries only the unhealed ones.</para>
     /// </summary>
     public static IReadOnlyList<WatchdogFindingRow> BuildFindings(
         WatchdogReport report,
@@ -45,7 +49,8 @@ public static class WatchdogFindingMapper
         IReadOnlyList<DegradedCheck> degradedChecks,
         WatchdogSettings settings,
         IReadOnlyList<VolumeAnomaly>? volumeAnomalies = null,
-        WatchdogDispatcherResult? dispatcher = null)
+        WatchdogDispatcherResult? dispatcher = null,
+        IReadOnlyList<AddProcFailure>? addProcFailures = null)
     {
         var rows = new List<WatchdogFindingRow>();
 
@@ -119,6 +124,9 @@ public static class WatchdogFindingMapper
 
         foreach (var f in suppressed)
             rows.Add(FailureRow(f, settings, isSuppressed: true));
+
+        foreach (var a in addProcFailures ?? Array.Empty<AddProcFailure>())
+            rows.Add(AddProcRow(a, settings));
 
         foreach (var a in volumeAnomalies ?? Array.Empty<VolumeAnomaly>())
             rows.Add(VolumeRow(a, settings));
@@ -423,6 +431,50 @@ public static class WatchdogFindingMapper
                 ["unresolvedUnits"] = f.UnresolvedUnits
             }),
             isSuppressed);
+    }
+
+    /// <summary><c>DetailJson.lastError</c> of an <c>ADDPROC_FAILED</c> finding; the source column is NVARCHAR(4000).</summary>
+    public const int MaxAddProcErrorChars = 1000;
+
+    /// <summary>
+    /// <c>ADDPROC_FAILED|&lt;Loader&gt;|&lt;stepId&gt;</c>. One finding per post-run step, refreshed every
+    /// pass while it keeps failing, not one per run (a step failing hourly would otherwise open
+    /// 24 findings a day). The step id is <c>core.AdditionalProcesses.Id</c>, which survives a
+    /// proc being renamed.
+    /// </summary>
+    public static string AddProcFindingKey(string loaderName, int stepId) =>
+        $"{WatchdogSignals.AddProcFailed}|{loaderName}|{stepId.ToString(CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// One <c>ADDPROC_FAILED</c> finding. Unhealed → Warning, like FAILED. Healed → Info and
+    /// suppressed, so the proc closes an open one as <c>SelfHealed</c>. <c>RunId</c> is the newest
+    /// failed attempt's run.
+    /// </summary>
+    public static WatchdogFindingRow AddProcRow(AddProcFailure a, WatchdogSettings settings)
+    {
+        var name = CanonicalLoaderName(a.LoaderName, settings);
+        if (name.Length > MaxLoaderNameChars) name = name[..MaxLoaderNameChars];
+        var shown = name == a.LoaderName ? a : a with { LoaderName = name };
+
+        return new WatchdogFindingRow(
+            AddProcFindingKey(name, a.StepId),
+            WatchdogSignals.AddProcFailed,
+            name,
+            a.LastRunId,
+            a.Healed ? SeverityInfo : SeverityWarning,
+            Summary(WatchdogReport.AddProcLine(shown)),
+            Detail(new Dictionary<string, object?>
+            {
+                ["stepId"] = a.StepId,
+                ["processText"] = Redact(a.ProcessText),
+                ["failedAttempts"] = a.FailedAttempts,
+                ["lastFailedCentral"] = CentralText(a.LastFailedCentral),
+                ["lastOutcome"] = a.LastOutcome.ToString(),
+                ["lastError"] = a.LastError is null ? null : ErrorTextRedactor.Clean(a.LastError, MaxAddProcErrorChars),
+                ["lastSucceededCentral"] = CentralText(a.LastSucceededCentral),
+                ["healed"] = a.Healed
+            }),
+            a.Healed);
     }
 
     /// <summary>At most this many <c>loaderRunIds</c> go into a volume finding's DetailJson.</summary>

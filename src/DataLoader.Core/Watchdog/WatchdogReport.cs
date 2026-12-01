@@ -79,12 +79,19 @@ public sealed class WatchdogReport : INotificationPayload
     /// </summary>
     public IReadOnlyList<PassErrorGroup> DispatchPassErrorGroups { get; init; } = Array.Empty<PassErrorGroup>();
 
+    /// <summary>
+    /// Unhealed <c>ADDPROC_FAILED</c> steps to email: a post-run step whose newest attempt in the
+    /// look-back failed or aborted with no later success. Healed ones are persisted only,
+    /// like a suppressed FAILED.
+    /// </summary>
+    public IReadOnlyList<AddProcFailure> AddProcFailures { get; init; } = Array.Empty<AddProcFailure>();
+
     private int DispatchFailureCount => DispatchFailures.Count + DispatchPassErrorGroups.Count;
 
     public bool ShouldNotify =>
         Overdue.Count > 0 || Stuck.Count > 0 || RecentFailures.Count > 0 ||
         Misconfigured.Count > 0 || Degraded.Count > 0 || VolumeAnomalies.Count > 0 ||
-        DispatcherSilent is not null || DispatchFailureCount > 0;
+        DispatcherSilent is not null || DispatchFailureCount > 0 || AddProcFailures.Count > 0;
 
     /// <summary>
     /// Throws if nothing is worth reporting, matching
@@ -113,6 +120,7 @@ public sealed class WatchdogReport : INotificationPayload
             parts.Add($"{DispatchFailureCount} dispatch failure{(DispatchFailureCount == 1 ? "" : "s")}");
         if (Stuck.Count > 0) parts.Add($"{Stuck.Count} run{(Stuck.Count == 1 ? "" : "s")} stuck");
         if (RecentFailures.Count > 0) parts.Add($"{RecentFailures.Count} recent failure{(RecentFailures.Count == 1 ? "" : "s")}");
+        if (AddProcFailures.Count > 0) parts.Add($"{AddProcFailures.Count} post-run step{(AddProcFailures.Count == 1 ? "" : "s")} failing");
         if (VolumeAnomalies.Count > 0) parts.Add($"{VolumeAnomalies.Count} row-volume anomal{(VolumeAnomalies.Count == 1 ? "y" : "ies")}");
         if (Misconfigured.Count > 0) parts.Add($"{Misconfigured.Count} loader{(Misconfigured.Count == 1 ? "" : "s")} misconfigured");
         if (Degraded.Count > 0) parts.Add($"{Degraded.Count} check{(Degraded.Count == 1 ? "" : "s")} degraded");
@@ -160,6 +168,17 @@ public sealed class WatchdogReport : INotificationPayload
             sb.AppendLine(new string('-', 60));
             foreach (var f in RecentFailures.OrderByDescending(f => f.StartTimeCentral))
                 sb.AppendLine($"  {FailureLine(f)}");
+            sb.AppendLine();
+        }
+
+        if (AddProcFailures.Count > 0)
+        {
+            sb.AppendLine("POST-RUN STEPS FAILING — core.AdditionalProcesses (e.g. Mako merges); the loads ran, downstream did not get them");
+            sb.AppendLine(new string('-', 60));
+            foreach (var a in AddProcFailures
+                         .OrderBy(a => a.LoaderName, StringComparer.OrdinalIgnoreCase)
+                         .ThenBy(a => a.StepId))
+                sb.AppendLine($"  {AddProcLine(a)}");
             sb.AppendLine();
         }
 
@@ -301,6 +320,32 @@ public sealed class WatchdogReport : INotificationPayload
                $"{f.UnitsFailed}/{f.UnitsTotal} units failed{unresolvedSuffix}";
     }
 
+    /// <summary>Longest error excerpt an <see cref="AddProcLine"/> carries; the full text is in the log table.</summary>
+    internal const int MaxAddProcErrorChars = 200;
+
+    /// <summary>
+    /// <c>Criterion step 12 (Mako.dlp.merge_criterion_financial): 16 failed attempts, last 2026-12-01 13:00
+    /// Central, aborted without recording an error</c> — the persisted Summary and the email line.
+    /// The error text is redacted and cut, because it is a downstream proc's message and goes into email.
+    /// </summary>
+    internal static string AddProcLine(AddProcFailure a)
+    {
+        var attempts = a.FailedAttempts == 1 ? "1 failed attempt" : $"{a.FailedAttempts} failed attempts";
+        var head = $"{a.LoaderName} step {a.StepId} ({ErrorTextRedactor.Redact(a.ProcessText)}): {attempts}, " +
+                   $"last {a.LastFailedCentral:yyyy-MM-dd HH:mm} Central";
+        if (a.Healed)
+            head += $", succeeded since at {a.LastSucceededCentral:yyyy-MM-dd HH:mm} Central";
+
+        if (a.LastOutcome == AddProcOutcome.Aborted)
+            return head + ", aborted without recording an error (the chain died around this step)";
+
+        var error = string.Join(' ', ErrorTextRedactor.Redact(a.LastError)
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (error.Length == 0) return head;
+        if (error.Length > MaxAddProcErrorChars) error = error[..MaxAddProcErrorChars] + "…";
+        return $"{head}: {error}";
+    }
+
     internal static string MisconfiguredLine(string name) =>
         $"{name}: MaxGapHours is missing or <= 0 (Platform:Watchdog:Loaders:{name}:MaxGapHours)";
 
@@ -349,7 +394,16 @@ public sealed class WatchdogReport : INotificationPayload
     /// warning is only known after the evaluator built it.
     /// </summary>
     public WatchdogReport WithPersistenceWarning(string? warning) =>
-        Copy(warning, VolumeAnomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups);
+        Copy(warning, VolumeAnomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups, AddProcFailures);
+
+    /// <summary>
+    /// A copy carrying the UNHEALED entries of <paramref name="failures"/> as
+    /// <see cref="AddProcFailures"/>. The check runs beside <see cref="WatchdogEvaluator.Evaluate"/>,
+    /// like the dispatcher's, so its signature stays as it was.
+    /// </summary>
+    public WatchdogReport WithAddProcFailures(IReadOnlyList<AddProcFailure> failures) =>
+        Copy(PersistenceWarning, VolumeAnomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups,
+            failures.Where(f => !f.Healed).ToList());
 
     /// <summary>
     /// A copy carrying <paramref name="anomalies"/> as <see cref="VolumeAnomalies"/>. Only
@@ -358,7 +412,7 @@ public sealed class WatchdogReport : INotificationPayload
     /// every existing report stay as they were.
     /// </summary>
     public WatchdogReport WithVolumeAnomalies(IReadOnlyList<VolumeAnomaly> anomalies) =>
-        Copy(PersistenceWarning, anomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups);
+        Copy(PersistenceWarning, anomalies, DispatcherSilent, DispatchFailures, DispatchPassErrorGroups, AddProcFailures);
 
     /// <summary>
     /// A copy carrying the dispatcher's silence and unhealed events. The dispatcher check runs beside
@@ -367,7 +421,8 @@ public sealed class WatchdogReport : INotificationPayload
     public WatchdogReport WithDispatcher(WatchdogDispatcherResult result) =>
         Copy(PersistenceWarning, VolumeAnomalies, result.Silent,
             result.Failures.Where(e => e.Kind != DispatchEventKind.PassError).ToList(),
-            result.PassErrorGroups.Where(g => !g.Healed).ToList());
+            result.PassErrorGroups.Where(g => !g.Healed).ToList(),
+            AddProcFailures);
 
     // ⚠ Every init-only member must be listed here, or one With* call silently drops it.
     private WatchdogReport Copy(
@@ -375,7 +430,8 @@ public sealed class WatchdogReport : INotificationPayload
         IReadOnlyList<VolumeAnomaly> volumeAnomalies,
         DispatcherSilence? dispatcherSilent,
         IReadOnlyList<DispatchEvent> dispatchFailures,
-        IReadOnlyList<PassErrorGroup> dispatchPassErrorGroups) => new()
+        IReadOnlyList<PassErrorGroup> dispatchPassErrorGroups,
+        IReadOnlyList<AddProcFailure> addProcFailures) => new()
     {
         HostName = HostName,
         GeneratedAtCentral = GeneratedAtCentral,
@@ -388,6 +444,7 @@ public sealed class WatchdogReport : INotificationPayload
         VolumeAnomalies = volumeAnomalies,
         DispatcherSilent = dispatcherSilent,
         DispatchFailures = dispatchFailures,
-        DispatchPassErrorGroups = dispatchPassErrorGroups
+        DispatchPassErrorGroups = dispatchPassErrorGroups,
+        AddProcFailures = addProcFailures
     };
 }

@@ -11,7 +11,9 @@
 --   core.usp_RunAdditionalProcesses  the REAL body (005 only ever had a stub)
 --
 -- Every table is creation-guarded, so on production this script changes
--- nothing except re-issuing the proc with the body it already has. On a fresh
+-- nothing except re-issuing the proc. Since 2026-12-01 that is a REAL change:
+-- the proc's CATCH now rolls back a failed step's transaction (see the proc's
+-- header). Before that it re-issued the body production already had. On a fresh
 -- or DEV database it builds the tables the dispatcher (010) and the watchdog
 -- read. BUT in this repo NOTHING writes core.LoaderRun_Summary: production's
 -- own usp_BeginLoadLog / usp_CompleteLoaderRun fill it and are not captured
@@ -121,11 +123,39 @@ END
 GO
 
 -- ----------------------------------------------------------------------------
--- core.usp_RunAdditionalProcesses -- production's body, verbatim (2026-11-27).
+-- core.usp_RunAdditionalProcesses -- production's body (captured 2026-11-27)
+-- plus TWO changes, 2026-12-01:
+--   1. the CATCH rolls back a step's open transaction before it logs anything;
+--   2. after the LAST step, if any step failed, the proc RAISES (THROW 50001).
 -- Called by the host after every loader (SqlAdditionalProcessRunner). Runs each
--- enabled core.AdditionalProcesses row for the loader in ProcessOrder, logs
--- each to core.AdditionalProcesses_Log, and never raises: a failing step is
--- logged and the next one still runs. Totals land on core.LoaderRun_Summary.
+-- enabled core.AdditionalProcesses row for the loader in ProcessOrder and logs
+-- each to core.AdditionalProcesses_Log. A failing step is logged and the next
+-- one still runs. Totals land on core.LoaderRun_Summary.
+--
+-- Why the THROW, and why only at the end: until 2026-12-01 the proc never
+-- raised, so a failed step reached nobody. The failure email and the watchdog
+-- both missed it (EOX's step 1 failed on every run from 2026-11-27 without
+-- anyone being told). Raising INSIDE the CATCH would stop the remaining steps
+-- and skip the LoaderRun_Summary update, so the THROW comes after both. It
+-- names how many steps failed and quotes the first error. The host turns it
+-- into the failure email's "post-run processing" section. The loader's own
+-- Success and exit code are unchanged. The watchdog's ADDPROC_FAILED signal
+-- reads core.AdditionalProcesses_Log directly, so it does not depend on this
+-- THROW reaching anyone.
+--
+-- Why the rollback: almost every Mako.dlp.merge_* step runs SET XACT_ABORT ON
+-- + BEGIN TRAN. When such a step fails, control reaches this CATCH with the
+-- step's transaction still open and DOOMED (XACT_STATE() = -1). Production's
+-- original CATCH then UPDATEd core.AdditionalProcesses_Log, which a doomed
+-- transaction refuses with error 3930. That aborted the whole batch. The real
+-- error (a 547 FK violation, for Criterion from 2026-11-27) was never recorded,
+-- the log row was left with EndTime NULL, the later steps never ran, and
+-- LoaderRun_Summary.AddProc* was never written. The host logged only the 3930.
+-- Rolling back also covers a step that LEAKS a committable transaction
+-- (XACT_STATE() = 1, error 266). That step is reported as failed, so its
+-- uncommitted work is discarded rather than committed half-done.
+-- The host never calls this proc inside a transaction of its own, so
+-- @@TRANCOUNT > 0 here can only belong to the failed step.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE core.usp_RunAdditionalProcesses
     @LoaderName VARCHAR(150),
@@ -143,7 +173,10 @@ BEGIN
             @SQL NVARCHAR(MAX),
             @HasErrors BIT = 0,
             @CountPass INT = 0,
-            @CountFail INT = 0
+            @CountFail INT = 0,
+            @ErrorMessage NVARCHAR(4000),
+            @FirstFailure NVARCHAR(4000),
+            @Thrown NVARCHAR(2048)
 
     SELECT @LoaderRunId = LoaderRunId
         FROM core.LoaderRun
@@ -188,9 +221,17 @@ BEGIN
             BEGIN CATCH
                 SET @HasErrors = 1
 
-                DECLARE @ErrorMessage NVARCHAR(4000)
+                -- Capture first, with the number and procedure, so the log
+                -- row says WHICH error in WHICH proc (e.g. "Msg 547 ...").
+                SET @ErrorMessage = LEFT(CONCAT(N'Msg ', ERROR_NUMBER(),
+                                                N', Line ', ERROR_LINE(),
+                                                N', Procedure ' + ERROR_PROCEDURE(),
+                                                N': ', ERROR_MESSAGE()), 4000)
 
-                SET @ErrorMessage = ERROR_MESSAGE()
+                -- A failed step's transaction is doomed (-1) or leaked (1);
+                -- nothing can be logged until it is gone. See header.
+                IF XACT_STATE() <> 0
+                    ROLLBACK TRANSACTION
 
                 UPDATE core.AdditionalProcesses_Log
                     SET EndTime = GETDATE(),
@@ -199,6 +240,9 @@ BEGIN
                     WHERE Id = @LogId
 
                  SET @CountFail = @CountFail + 1
+
+                IF @FirstFailure IS NULL
+                    SET @FirstFailure = CONCAT(@ProcessText, N': ', @ErrorMessage)
             END CATCH
 
         END
@@ -209,7 +253,16 @@ BEGIN
             AddProcPass = @CountPass,
             AddProcFail = @CountFail,
             AddProcEndTime = GETDATE()
-        WHERE LoaderRunId = @LoaderRunId AND LoaderName = @LoaderName
+        WHERE LoaderRunId = @LoaderRunId AND LoaderName = @LoaderName;
 
+    -- Every step has run and every outcome is recorded; now tell the caller.
+    -- See header. 2048 is THROW's message limit.
+    IF @CountFail > 0
+    BEGIN
+        SET @Thrown = LEFT(CONCAT(N'core.usp_RunAdditionalProcesses: ', @CountFail, N' of ',
+                                  @CountPass + @CountFail, N' post-run step(s) failed for ',
+                                  @LoaderName, N'. First: ', @FirstFailure), 2048);
+        THROW 50001, @Thrown, 1;
+    END
 END
 GO

@@ -136,6 +136,7 @@ public sealed class PlatformHost
 
         var context = BuildContext(runId, startedAt, scheduledAt, onDemandRequestId is not null, cancellationToken);
         var results = new List<LoaderRunResult>();
+        var postRunFailures = new List<AdditionalProcessFailure>();
         var resultsLock = new object();
         var allSucceeded = false;
 
@@ -199,9 +200,17 @@ public sealed class PlatformHost
                         // loader's deadline: a loader stopped by its run deadline is a
                         // failure like any other, its partial data still landed, so the
                         // hook still runs for it.
-                        if (!ct.IsCancellationRequested)
-                            await _additionalProcesses
-                                .RunAsync(module.LoaderId, runId, ct).ConfigureAwait(false);
+                        //
+                        // A chain failure is REPORTED (the failure email's post-run section) but
+                        // does not change `result`: the load itself did what it did, and its
+                        // Success/exit code mean exactly that. The watchdog's ADDPROC_FAILED
+                        // signal reports it independently from core.AdditionalProcesses_Log.
+                        if (!ct.IsCancellationRequested &&
+                            await RunPostRunHookAsync(module.LoaderId, runId, ct).ConfigureAwait(false)
+                                is { } postRunFailure)
+                        {
+                            lock (resultsLock) postRunFailures.Add(postRunFailure);
+                        }
                     }
                     finally
                     {
@@ -223,7 +232,10 @@ public sealed class PlatformHost
 
         var elapsed = sw.Elapsed;
         LogSummary(results, elapsed);
-        await ReportRunOutcomeAsync(runId, startedAt, elapsed, results, staleRowsClosed).ConfigureAwait(false);
+        foreach (var f in postRunFailures)
+            _logger.LogWarning("  {Loader}: post-run processing FAILED — {Error}",
+                f.LoaderId, ErrorTextRedactor.Clean(f.Message, 2000));
+        await ReportRunOutcomeAsync(runId, startedAt, elapsed, results, postRunFailures, staleRowsClosed).ConfigureAwait(false);
         return allSucceeded ? 0 : 1;
     }
 
@@ -310,6 +322,25 @@ public sealed class PlatformHost
         return result;
     }
 
+    /// <summary>
+    /// The post-run hook, which is documented never to throw. If it throws anyway, the
+    /// exception is turned into a reported failure instead of escaping: the run's outcome
+    /// must not depend on that promise, and a failure must not go unreported because the
+    /// hook broke it. An operator's cancellation is not a failure, so it still propagates.
+    /// </summary>
+    private async Task<AdditionalProcessFailure?> RunPostRunHookAsync(string loaderId, Guid runId, CancellationToken ct)
+    {
+        try
+        {
+            return await _additionalProcesses.RunAsync(loaderId, runId, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "[{Loader}] the post-run hook threw; reporting it as a post-run failure", loaderId);
+            return new AdditionalProcessFailure(loaderId, ex.Message, TimeSpan.Zero);
+        }
+    }
+
     internal static string DeadlineMessage(string loaderId, TimeSpan deadline) =>
         $"Run deadline of {deadline.TotalMinutes:0} min reached (Platform:RunDeadlineMinutes:{loaderId}); " +
         "the loader was stopped and its remaining work units were not attempted this run";
@@ -370,7 +401,8 @@ public sealed class PlatformHost
     /// component's politeness.</para>
     /// </summary>
     private async Task ReportRunOutcomeAsync(
-        Guid runId, DateTime startedAt, TimeSpan elapsed, IReadOnlyList<LoaderRunResult> results, int staleRowsClosed)
+        Guid runId, DateTime startedAt, TimeSpan elapsed, IReadOnlyList<LoaderRunResult> results,
+        IReadOnlyList<AdditionalProcessFailure> postRunFailures, int staleRowsClosed)
     {
         if (_notifier is null) return;
 
@@ -387,6 +419,7 @@ public sealed class PlatformHost
                 // the log and the email disagree about how long it took.
                 CompletedAtUtc = startedAt + elapsed,
                 Results = results,
+                PostRunFailures = postRunFailures,
                 StaleRowsClosed = staleRowsClosed
             };
 

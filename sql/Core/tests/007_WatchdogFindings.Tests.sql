@@ -290,6 +290,35 @@ BEGIN TRY
         THROW 50025, '17: expected inserted already resolved (SelfHealed)', 1;
     PRINT 'PASS 17 (suppressed DISPATCH_FAILED inserted resolved, once)';
 
+    ---------------------------------------------------------------------------
+    -- 20-22. ADDPROC_FAILED (2026-12-01) closes like FAILED. The CHECK must
+    --  accept it. A suppressed row for an OPEN key (a later attempt of the step
+    --  succeeded) closes it SelfHealed (step 2b). Not re-detected with no hint,
+    --  it closes AgedOutUnresolved, never NotDetected.
+    ---------------------------------------------------------------------------
+    DECLARE @ApSignals VARCHAR(200) = 'ADDPROC_FAILED';
+
+    DELETE @F;
+    INSERT @F VALUES (N'ADDPROC_FAILED|zzTest_A|1', 'ADDPROC_FAILED', N'zzTest_A', NULL, 'Warning', N'ap', N'{}', 0),
+                     (N'ADDPROC_FAILED|zzTest_A|2', 'ADDPROC_FAILED', N'zzTest_A', NULL, 'Warning', N'ap', N'{}', 0);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @ApSignals, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+
+    IF (SELECT COUNT(*) FROM core.WatchdogFinding
+         WHERE FindingKey LIKE N'ADDPROC[_]FAILED|zzTest[_]A|%' AND ResolvedAtUtc IS NULL) <> 2
+        THROW 50027, '20: the CHECK must accept ADDPROC_FAILED (2 open rows expected)', 1;
+    PRINT 'PASS 20 (CHECK accepts ADDPROC_FAILED)';
+
+    -- Step 1 healed (suppressed row); step 2 simply no longer detected.
+    DELETE @F;
+    INSERT @F VALUES (N'ADDPROC_FAILED|zzTest_A|1', 'ADDPROC_FAILED', N'zzTest_A', NULL, 'Info', N'ap healed', N'{}', 1);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @ApSignals, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'ADDPROC_FAILED|zzTest_A|1' AND ResolutionReason = 'SelfHealed')
+        THROW 50028, '21: a suppressed ADDPROC_FAILED for an open key must close it SelfHealed', 1;
+    IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'ADDPROC_FAILED|zzTest_A|2' AND ResolutionReason = 'AgedOutUnresolved')
+        THROW 50029, '22: ADDPROC_FAILED not re-detected with no hint must close AgedOutUnresolved', 1;
+    PRINT 'PASS 21 + 22 (ADDPROC_FAILED closes like FAILED)';
+
     -- The view exposes exactly the open rows.
     IF EXISTS (SELECT 1 FROM core.vw_WatchdogFinding_Open v
                JOIN core.WatchdogFinding w ON w.FindingId = v.FindingId

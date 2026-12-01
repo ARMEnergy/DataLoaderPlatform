@@ -33,10 +33,10 @@ public sealed class WatchdogProcScriptsInSyncTests
     }
 
     [Fact]
-    public void RecordWatchdogPass_ClosesDispatchFailedLikeFailed()
+    public void RecordWatchdogPass_ClosesDispatchFailedAndAddProcFailedLikeFailed()
     {
         Assert.Matches(new Regex(
-            @"ResolutionReason\s*=\s*CASE\s+WHEN\s+w\.Signal\s+IN\s*\(\s*'FAILED'\s*,\s*'DISPATCH_FAILED'\s*\)\s+THEN\s+CASE\s+WHEN\s+h\.ResolutionReason\s+IN\s*\(\s*'SelfHealed'\s*,\s*'AgedOutUnresolved'\s*\)",
+            @"ResolutionReason\s*=\s*CASE\s+WHEN\s+w\.Signal\s+IN\s*\(\s*'FAILED'\s*,\s*'DISPATCH_FAILED'\s*,\s*'ADDPROC_FAILED'\s*\)\s+THEN\s+CASE\s+WHEN\s+h\.ResolutionReason\s+IN\s*\(\s*'SelfHealed'\s*,\s*'AgedOutUnresolved'\s*\)",
             RegexOptions.IgnoreCase), ProcBatch("008_WatchdogDataVolume.sql"));
     }
 
@@ -46,7 +46,7 @@ public sealed class WatchdogProcScriptsInSyncTests
         var expected = new SortedSet<string>(StringComparer.Ordinal)
         {
             "OVERDUE", "STUCK", "FAILED", "MISCONFIGURED", "DEGRADED", "DATA_VOLUME", "DATA_STALE",
-            "DISPATCHER_SILENT", "DISPATCH_FAILED",
+            "DISPATCHER_SILENT", "DISPATCH_FAILED", "ADDPROC_FAILED",
         };
 
         var lists = Regex.Matches(Sql("007_CreateWatchdogFindings.sql"),

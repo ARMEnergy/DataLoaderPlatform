@@ -90,10 +90,10 @@ public class RunDeadlineTests
     private sealed class FakeAdditionalProcesses : IAdditionalProcessRunner
     {
         public readonly ConcurrentBag<string> Calls = new();
-        public Task RunAsync(string loaderId, Guid runId, CancellationToken ct)
+        public Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken ct)
         {
             Calls.Add(loaderId);
-            return Task.CompletedTask;
+            return Task.FromResult<AdditionalProcessFailure?>(null);
         }
     }
 

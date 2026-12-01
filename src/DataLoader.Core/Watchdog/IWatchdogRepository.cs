@@ -61,4 +61,19 @@ public interface IWatchdogRepository
     /// </summary>
     Task<IReadOnlyList<VolumeLoaderDay>> GetVolumeExcludedDaysAsync(
         DateOnly fromCentral, DateOnly toCentralInclusive, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// <c>ADDPROC_FAILED</c>: every <c>core.AdditionalProcesses_Log</c> attempt that started in
+    /// the last <paramref name="lookbackHours"/> (CENTRAL, like FAILED's look-back) and whose
+    /// outcome is known. "Known" means it succeeded, it failed, or it never recorded an
+    /// outcome although its run has closed (<see cref="AddProcOutcome.Aborted"/>).
+    ///
+    /// <para>⚠ The default returns NOTHING. It exists only so the many test doubles of this
+    /// interface need not implement a read they do not exercise.
+    /// <see cref="SqlWatchdogRepository"/> overrides it, and a new production implementation
+    /// MUST override it too, or the signal is silently always clear.</para>
+    /// </summary>
+    Task<IReadOnlyList<AddProcAttempt>> GetAddProcAttemptsAsync(
+        int lookbackHours, DateTime nowCentral, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<AddProcAttempt>>(Array.Empty<AddProcAttempt>());
 }

@@ -67,7 +67,19 @@ public class PlatformHostNotificationTests
 
     private sealed class FakeAdditionalProcesses : IAdditionalProcessRunner
     {
-        public Task RunAsync(string loaderId, Guid runId, CancellationToken ct) => Task.CompletedTask;
+        /// <summary>Loaders whose post-run chain "fails"; every other loader's succeeds.</summary>
+        public HashSet<string> FailFor { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool Throw;
+
+        public Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken ct)
+        {
+            if (Throw) throw new InvalidOperationException("hook blew up");
+            return Task.FromResult(FailFor.Contains(loaderId)
+                ? new AdditionalProcessFailure(loaderId,
+                    $"core.usp_RunAdditionalProcesses: 1 of 2 post-run step(s) failed for {loaderId}. First: Mako.dlp.merge_x: Msg 547",
+                    TimeSpan.FromSeconds(46))
+                : null);
+        }
     }
 
     private sealed class FakeSweeper : ILoadLogSweeper
@@ -98,13 +110,14 @@ public class PlatformHostNotificationTests
     private static PlatformHost Build(
         IEnumerable<ILoaderModule> modules,
         IFailureNotifier? notifier = null,
-        ILoadLogSweeper? sweeper = null)
+        ILoadLogSweeper? sweeper = null,
+        FakeAdditionalProcesses? hook = null)
         => new(
             new ServiceCollection().BuildServiceProvider(),
             modules.ToList(),
             new FakeRunLog(),
             new FakeOverlapGuard(),
-            new FakeAdditionalProcesses(),
+            hook ?? new FakeAdditionalProcesses(),
             Options.Create(new PlatformSettings { MaxConcurrentLoaders = 1, AbandonStaleLoadLogs = true }),
             NullLogger<PlatformHost>.Instance,
             sweeper,
@@ -234,6 +247,52 @@ public class PlatformHostNotificationTests
         var exit = await Build(new[] { FakeModule.Succeeding("Platts") }, notifier, sweeper).RunAsync(default);
 
         Assert.Equal(0, exit);
+    }
+
+    // ------------------------------------------------------- post-run chain (2026-12-01)
+
+    [Fact]
+    public async Task Notifies_WhenOnlyThePostRunChainFailed_AndTheExitCodeStaysZero()
+    {
+        // The Criterion case: the load succeeds, its Mako merge fails every run. Until
+        // 2026-12-01 that reached nobody. It is reported now, without turning the load
+        // into a failure.
+        var notifier = new CapturingNotifier();
+        var hook = new FakeAdditionalProcesses { FailFor = { "Criterion" } };
+
+        var exit = await Build(new[] { FakeModule.Succeeding("Criterion") }, notifier, hook: hook).RunAsync(default);
+
+        Assert.Equal(0, exit);
+        var report = notifier.Single();
+        Assert.True(report.ShouldNotify);
+        Assert.True(Assert.Single(report.Results).Success);
+        Assert.Equal("Criterion", Assert.Single(report.PostRunFailures).LoaderId);
+    }
+
+    [Fact]
+    public async Task ReportsOnlyTheLoadersWhoseChainFailed()
+    {
+        var notifier = new CapturingNotifier();
+        var hook = new FakeAdditionalProcesses { FailFor = { "EOX" } };
+        var modules = new[] { FakeModule.Succeeding("Criterion"), FakeModule.Succeeding("EOX") };
+
+        await Build(modules, notifier, hook: hook).RunAsync(default);
+
+        Assert.Equal("EOX", Assert.Single(notifier.Single().PostRunFailures).LoaderId);
+    }
+
+    [Fact]
+    public async Task AHookThatThrowsIsReportedAsAPostRunFailure_NotLost()
+    {
+        var notifier = new CapturingNotifier();
+        var hook = new FakeAdditionalProcesses { Throw = true };
+
+        var exit = await Build(new[] { FakeModule.Succeeding("Platts") }, notifier, hook: hook).RunAsync(default);
+
+        Assert.Equal(0, exit);
+        var failure = Assert.Single(notifier.Single().PostRunFailures);
+        Assert.Equal("Platts", failure.LoaderId);
+        Assert.Contains("hook blew up", failure.Message);
     }
 
     [Fact]

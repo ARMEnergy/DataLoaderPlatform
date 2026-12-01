@@ -23,12 +23,23 @@ public interface IAdditionalProcessRunner
 {
     /// <summary>
     /// Runs the post-load hook for <paramref name="loaderId"/> under
-    /// <paramref name="runId"/>. Never throws: failures are logged and
-    /// swallowed, because post-processing that cannot run must not turn a
-    /// successful load into a failed one.
+    /// <paramref name="runId"/>. Never throws. A failure is logged and RETURNED,
+    /// never thrown. Post-processing that cannot run must not turn a successful
+    /// load into a failed one: the loader's Success and the exit code are left
+    /// alone. But it is a failure all the same, so the host puts it in the
+    /// failure email. Returns null when the chain succeeded or did not run.
     /// </summary>
-    Task RunAsync(string loaderId, Guid runId, CancellationToken cancellationToken);
+    Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// The post-run chain (<c>core.usp_RunAdditionalProcesses</c>) failed for one loader.
+/// <see cref="Message"/> is the exception text as the server sent it. Since 2026-12-01
+/// the proc raises once after its last step ("N of M post-run step(s) failed for X.
+/// First: …"). It can also be a timeout, a connection failure, or an older proc's
+/// 3930. It is redacted when the email is rendered, not here.
+/// </summary>
+public sealed record AdditionalProcessFailure(string LoaderId, string Message, TimeSpan Elapsed);
 
 public sealed class SqlAdditionalProcessRunner : IAdditionalProcessRunner
 {
@@ -41,14 +52,14 @@ public sealed class SqlAdditionalProcessRunner : IAdditionalProcessRunner
         _logger = logger;
     }
 
-    public async Task RunAsync(string loaderId, Guid runId, CancellationToken cancellationToken)
+    public async Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken cancellationToken)
     {
         if (!_settings.RunAdditionalProcesses)
         {
             _logger.LogDebug(
                 "[{Loader}] Platform:RunAdditionalProcesses is false — skipping core.usp_RunAdditionalProcesses",
                 loaderId);
-            return;
+            return null;
         }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -76,16 +87,37 @@ public sealed class SqlAdditionalProcessRunner : IAdditionalProcessRunner
 
             _logger.LogInformation(
                 "[{Loader}] core.usp_RunAdditionalProcesses completed in {Elapsed}", loaderId, sw.Elapsed);
+            return null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The operator stopped the run. That is not a chain failure; the host leaves via
+            // cancellation and sends no email.
+            _logger.LogWarning(
+                "[{Loader}] core.usp_RunAdditionalProcesses cancelled after {Elapsed} (the run was stopped)",
+                loaderId, sw.Elapsed);
+            return null;
         }
         catch (Exception ex)
         {
-            // Swallowed BY DESIGN — see the interface doc. The loader's result and
-            // the host's exit code are not touched. Logged at Error so it is still
-            // visible; this is the only signal that post-processing did not run.
+            // Not thrown — see the interface doc. The loader's result and the host's exit
+            // code are not touched; the failure goes back to the host for the email.
             _logger.LogError(ex,
                 "[{Loader}] core.usp_RunAdditionalProcesses failed after {Elapsed} — the loader's outcome is " +
-                "unchanged, but its post-run processing did NOT run for RunId {RunId}",
+                "unchanged, but its post-run processing did NOT complete for RunId {RunId}",
                 loaderId, sw.Elapsed, runId);
+            return new AdditionalProcessFailure(loaderId, Describe(ex), sw.Elapsed);
         }
     }
+
+    /// <summary>
+    /// The exception as one readable message. A command timeout (SqlException -2) names the
+    /// budget that ran out, because "Execution Timeout Expired" alone does not say the chain
+    /// was cut off by <c>Platform:AdditionalProcessesTimeoutSeconds</c>.
+    /// </summary>
+    internal string Describe(Exception ex) =>
+        ex is SqlException { Number: -2 }
+            ? $"Timed out after Platform:AdditionalProcessesTimeoutSeconds ({_settings.AdditionalProcessesTimeoutSeconds}s); " +
+              $"the step running at that moment was cancelled and later steps did not run. {ex.Message}"
+            : ex.Message;
 }

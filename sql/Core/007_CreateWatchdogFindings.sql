@@ -46,7 +46,10 @@
 -- Re-runnable: tables/types/indexes are creation-guarded, the proc and view use
 -- CREATE OR ALTER (which keeps their grants), and the grants are idempotent.
 -- CK_WatchdogFinding_Signal is re-applied on an existing table when it lacks the
--- dispatcher codes (DISPATCHER_SILENT, DISPATCH_FAILED).
+-- dispatcher codes (DISPATCHER_SILENT, DISPATCH_FAILED) or ADDPROC_FAILED.
+-- ⚠ ORDER for ADDPROC_FAILED (2026-12-01): run this script BEFORE the release that
+--   emits it. Otherwise the CHECK rejects the first such finding, and the pass's
+--   persistence fails as one transaction.
 --
 -- ⚠ SAME PROC AS 008: the proc below is kept identical to 008_WatchdogDataVolume.sql's
 --   (WatchdogProcScriptsInSyncTests), so re-running either script is safe.
@@ -124,7 +127,7 @@ BEGIN
         CONSTRAINT FK_WatchdogFinding_ResolvedPass FOREIGN KEY (ResolvedPassId) REFERENCES core.WatchdogPass (PassId),
         CONSTRAINT CK_WatchdogFinding_Signal CHECK (Signal IN
             ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE',
-             'DISPATCHER_SILENT', 'DISPATCH_FAILED')),
+             'DISPATCHER_SILENT', 'DISPATCH_FAILED', 'ADDPROC_FAILED')),
         CONSTRAINT CK_WatchdogFinding_Severity CHECK (Severity IN ('Critical', 'Warning', 'Info')),
         CONSTRAINT CK_WatchdogFinding_DetailJson CHECK (ISJSON(DetailJson) = 1),
         CONSTRAINT CK_WatchdogFinding_ResolutionReason CHECK (ResolutionReason IS NULL OR ResolutionReason IN
@@ -142,9 +145,10 @@ GO
 -- Re-apply CK_WatchdogFinding_Signal on a table that already exists. The
 -- CREATE TABLE above is creation-guarded, so on a live database it never runs
 -- and the signal list would stay the old one. Dropped and re-added only when
--- the dispatcher signals are missing, so re-running is a no-op. WITH CHECK:
+-- a newer signal is missing, so re-running is a no-op. WITH CHECK:
 -- every existing row already uses one of the older codes, so it validates.
--- (Loader dispatcher, 2026-11-27: DISPATCHER_SILENT, DISPATCH_FAILED.)
+-- (Loader dispatcher, 2026-11-27: DISPATCHER_SILENT, DISPATCH_FAILED.
+--  Post-run processing, 2026-12-01: ADDPROC_FAILED.)
 -- ----------------------------------------------------------------------------
 IF OBJECT_ID('core.WatchdogFinding', 'U') IS NOT NULL
    AND NOT EXISTS (SELECT 1
@@ -152,7 +156,8 @@ IF OBJECT_ID('core.WatchdogFinding', 'U') IS NOT NULL
                     WHERE parent_object_id = OBJECT_ID('core.WatchdogFinding')
                       AND name = N'CK_WatchdogFinding_Signal'
                       AND definition LIKE N'%DISPATCH[_]FAILED%'
-                      AND definition LIKE N'%DISPATCHER[_]SILENT%')
+                      AND definition LIKE N'%DISPATCHER[_]SILENT%'
+                      AND definition LIKE N'%ADDPROC[_]FAILED%')
 BEGIN
     -- One transaction: a failure between DROP and ADD must not leave the table
     -- without its signal CHECK.
@@ -166,7 +171,7 @@ BEGIN
 
     ALTER TABLE core.WatchdogFinding WITH CHECK ADD CONSTRAINT CK_WatchdogFinding_Signal CHECK (Signal IN
         ('OVERDUE', 'STUCK', 'FAILED', 'MISCONFIGURED', 'DEGRADED', 'DATA_VOLUME', 'DATA_STALE',
-         'DISPATCHER_SILENT', 'DISPATCH_FAILED'));
+         'DISPATCHER_SILENT', 'DISPATCH_FAILED', 'ADDPROC_FAILED'));
 
     COMMIT TRANSACTION;
     SET XACT_ABORT OFF;
@@ -361,7 +366,7 @@ BEGIN
            ResolvedPassId   = @PassId,
            ResolutionReason =
                CASE
-                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED') THEN
+                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED', 'ADDPROC_FAILED') THEN
                        CASE WHEN h.ResolutionReason IN ('SelfHealed', 'AgedOutUnresolved')
                             THEN h.ResolutionReason ELSE 'AgedOutUnresolved' END
                    WHEN w.Signal = 'STUCK' THEN

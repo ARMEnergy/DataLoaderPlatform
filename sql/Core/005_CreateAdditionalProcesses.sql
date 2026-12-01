@@ -46,9 +46,12 @@ GO
 --
 -- CONTRACT.
 --   * Returns nothing. The host calls ExecuteNonQuery and ignores result sets.
---   * Failures are LOGGED AND SWALLOWED by the host — raising an error here
---     will not fail the loader or change the exit code. Failures are already
---     recorded per step in core.AdditionalProcesses_Log and per run in
+--   * Raising an error here does NOT fail the loader or change the exit
+--     code, but since 2026-12-01 it IS reported: the host puts it in the
+--     failure email's "post-run processing" section. The real body (009)
+--     raises once, after the last step, when any step failed. Failures are
+--     also recorded per step in core.AdditionalProcesses_Log, which the
+--     watchdog's ADDPROC_FAILED signal reads, and per run in
 --     core.LoaderRun_Summary (HasAddProcErrors, AddProcFail).
 --   * Bounded by Platform:AdditionalProcessesTimeoutSeconds (default 1800).
 --     ONE budget for the whole chain of steps, not per step.

@@ -195,6 +195,29 @@ public sealed class WatchdogRunner
 
         var failures = failuresResult.Failures;
 
+        // ADDPROC_FAILED: post-run steps that failed and have not succeeded since. Degrades
+        // independently, like the reads above. Tracked over AddProcLookbackHours (so a daily
+        // loader's finding survives to its next run); EMAILED only while the newest failure is
+        // within ReportRecentFailureHours, like FAILED.
+        IReadOnlyList<AddProcFailure> addProc;
+        try
+        {
+            var lookback = Math.Max(_settings.AddProcLookbackHours, Math.Max(1, _settings.ReportRecentFailureHours));
+            var attempts = await _repository
+                .GetAddProcAttemptsAsync(lookback, nowCentral, cancellationToken)
+                .ConfigureAwait(false);
+            addProc = WatchdogAddProcEvaluator.Evaluate(attempts);
+
+            foreach (var healed in addProc.Where(a => a.Healed))
+                _logger.LogInformation("Watchdog: post-run step already healed — {Line}", WatchdogReport.AddProcLine(healed));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Watchdog could not check post-run steps; continuing with the rest of the pass");
+            degraded.Add(DegradedReason(WatchdogDegradedCodes.AddProcQuery, "post-run steps", ex));
+            addProc = Array.Empty<AddProcFailure>();
+        }
+
         // Suppressed findings are logged, never silently dropped — core.LoadLog is the
         // only place an operator could otherwise see that a failure resolved itself. This
         // must happen whether or not anything else in this run notifies: a suppressed
@@ -250,11 +273,18 @@ public sealed class WatchdogRunner
         if (dispatcher.Result is { } dispatched && (dispatched.Silent is not null || dispatched.Failures.Count > 0))
             report = report.WithDispatcher(dispatched);
 
+        var freshSince = nowCentral.AddHours(-Math.Max(1, _settings.ReportRecentFailureHours));
+        var addProcToEmail = addProc.Where(a => !a.Healed && a.LastFailedCentral >= freshSince).ToList();
+        if (addProcToEmail.Count > 0)
+            report = report.WithAddProcFailures(addProcToEmail);
+
         _logger.LogInformation(
             "Watchdog: {Overdue} overdue, {Stuck} stuck, {Failures} recent failures, " +
-            "{Suppressed} suppressed as resolved, {Misconfigured} misconfigured, {Degraded} degraded",
+            "{Suppressed} suppressed as resolved, {AddProc} post-run steps failing, {Misconfigured} misconfigured, " +
+            "{Degraded} degraded",
             report.Overdue.Count, report.Stuck.Count, report.RecentFailures.Count,
-            failuresResult.Suppressed.Count, report.Misconfigured.Count, report.Degraded.Count);
+            failuresResult.Suppressed.Count, report.AddProcFailures.Count, report.Misconfigured.Count,
+            report.Degraded.Count);
 
         // Persist BEFORE notifying, so the email can say if it did not work. Fed from the
         // same report the email is built from; it changes nothing that is detected or sent.
@@ -274,7 +304,7 @@ public sealed class WatchdogRunner
                     signalsDegraded,
                     WatchdogFindingMapper.BuildFindings(
                         reportForPersistence, failuresResult.Suppressed, degraded, _settings, volume?.Anomalies,
-                        dispatcher.Result),
+                        dispatcher.Result, addProc),
                     WatchdogFindingMapper.AppVersionFromBaseDirectory(AppContext.BaseDirectory))
                 {
                     Volume = volume,

@@ -101,14 +101,14 @@ public class PlatformHostTests
 
         public FakeAdditionalProcesses(bool shouldThrow = false) => _throw = shouldThrow;
 
-        public Task RunAsync(string loaderId, Guid runId, CancellationToken ct)
+        public Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken ct)
         {
             Calls.Add((loaderId, runId));
             // The real SqlAdditionalProcessRunner never throws — it swallows. This
             // option exists to prove the host does not depend on that politeness.
             return _throw
-                ? Task.FromException(new InvalidOperationException("hook blew up"))
-                : Task.CompletedTask;
+                ? Task.FromException<AdditionalProcessFailure?>(new InvalidOperationException("hook blew up"))
+                : Task.FromResult<AdditionalProcessFailure?>(null);
         }
     }
 

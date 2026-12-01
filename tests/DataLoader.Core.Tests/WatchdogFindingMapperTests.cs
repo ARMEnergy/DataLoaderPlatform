@@ -242,8 +242,17 @@ public class WatchdogFindingMapperTests
     {
         var (chk, deg) = WatchdogFindingMapper.ComputeSignals([]);
 
-        Assert.Equal(new[] { "OVERDUE", "MISCONFIGURED", "STUCK", "FAILED", "DEGRADED" }, chk);
+        Assert.Equal(new[] { "OVERDUE", "MISCONFIGURED", "STUCK", "FAILED", "ADDPROC_FAILED", "DEGRADED" }, chk);
         Assert.Empty(deg);
+    }
+
+    [Fact]
+    public void AddProcQueryFailure_DegradesOnlyAddProcFailed()
+    {
+        var (chk, deg) = WatchdogFindingMapper.ComputeSignals([WatchdogDegradedCodes.AddProcQuery]);
+
+        Assert.Equal(new[] { "ADDPROC_FAILED" }, deg);
+        Assert.Equal(new[] { "OVERDUE", "MISCONFIGURED", "STUCK", "FAILED", "DEGRADED" }, chk);
     }
 
     [Fact]
@@ -273,7 +282,8 @@ public class WatchdogFindingMapperTests
         var (chk, deg) = WatchdogFindingMapper.ComputeSignals([WatchdogDegradedCodes.NoLoadersConfigured]);
 
         Assert.Equal(new[] { "OVERDUE", "MISCONFIGURED" }, deg);
-        Assert.Equal(new[] { "STUCK", "FAILED", "DEGRADED" }, chk);
+        // ADDPROC_FAILED reads core.AdditionalProcesses_Log, not Platform:Watchdog:Loaders.
+        Assert.Equal(new[] { "STUCK", "FAILED", "ADDPROC_FAILED", "DEGRADED" }, chk);
     }
 
     // ---------------------------------------------------------------------- hints ----

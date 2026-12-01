@@ -42,6 +42,55 @@ public sealed record StuckRun(Guid RunId, DateTime StartedAtUtc, string? HostNam
 public sealed record RecentFailure(
     Guid RunId, string LoaderName, DateTime StartTimeCentral, int UnitsFailed, int UnitsTotal, int UnresolvedUnits);
 
+/// <summary>How one attempt of a post-run step ended, as read from <c>core.AdditionalProcesses_Log</c>.</summary>
+public enum AddProcOutcome
+{
+    /// <summary><c>IsComplete = 1</c>.</summary>
+    Succeeded,
+
+    /// <summary><c>IsComplete = 0</c>: the chain caught the error and recorded it.</summary>
+    Failed,
+
+    /// <summary>
+    /// No outcome recorded (<c>EndTime</c> NULL) although the run has closed: the chain itself
+    /// died around this step. Causes: the pre-2026-12-01 proc's 3930 on a doomed
+    /// transaction (Criterion, Platts, EvolutionMarkets, ICE), the host's chain timeout,
+    /// or a lost connection. An attempt whose run is still open is in progress, or STUCK's
+    /// business, and is never read.
+    /// </summary>
+    Aborted
+}
+
+/// <summary>
+/// One row of <c>core.AdditionalProcesses_Log</c> within the look-back.
+/// <see cref="StartTimeCentral"/> is CENTRAL (the proc stamps it with <c>GETDATE()</c> on a
+/// Central server). <see cref="RunId"/> is the <c>core.LoaderRun</c> GUID, or null when the
+/// row's run cannot be found.
+/// </summary>
+public sealed record AddProcAttempt(
+    int StepId, string LoaderName, string ProcessText, DateTime StartTimeCentral,
+    AddProcOutcome Outcome, string? ErrorMessage, Guid? RunId);
+
+/// <summary>
+/// One post-run step with at least one failed or aborted attempt in the look-back.
+/// <see cref="Healed"/> means a LATER attempt succeeded: it is persisted already resolved
+/// (or closes an open finding as <c>SelfHealed</c>) and is not emailed. The Last* fields
+/// describe the newest failed or aborted attempt.
+/// </summary>
+public sealed record AddProcFailure(
+    int StepId,
+    string LoaderName,
+    string ProcessText,
+    int FailedAttempts,
+    DateTime LastFailedCentral,
+    AddProcOutcome LastOutcome,
+    string? LastError,
+    Guid? LastRunId,
+    DateTime? LastSucceededCentral)
+{
+    public bool Healed => LastSucceededCentral is { } s && s > LastFailedCentral;
+}
+
 /// <summary>A loader that has not run recently enough.</summary>
 public sealed record OverdueLoader(
     string LoaderName,
@@ -145,8 +194,23 @@ public static class WatchdogSignals
     /// </summary>
     public static readonly IReadOnlyList<string> Dispatcher = new[] { DispatcherSilent, DispatchFailed };
 
+    /// <summary>
+    /// A post-run step (<c>core.AdditionalProcesses</c>, typically a Mako merge) that failed
+    /// and has not succeeded since (added 2026-12-01). Read from
+    /// <c>core.AdditionalProcesses_Log</c>, so it is independent of the host's email. It also
+    /// sees a chain that aborted without recording the step's outcome. One finding per
+    /// (loader, step): <c>ADDPROC_FAILED|&lt;Loader&gt;|&lt;stepId&gt;</c>. It closes like FAILED:
+    /// <c>SelfHealed</c> when a later attempt of the step succeeds, otherwise
+    /// <c>AgedOutUnresolved</c>.
+    ///
+    /// <para>In <see cref="All"/>, so every pass checks it. ⚠ <c>sql/Core/007</c> must be
+    /// deployed before the release that emits it, or the CHECK constraint rejects the
+    /// finding and the pass is not persisted.</para>
+    /// </summary>
+    public const string AddProcFailed = "ADDPROC_FAILED";
+
     /// <summary>Every signal a normal pass evaluates, in the order they are listed.</summary>
-    public static readonly IReadOnlyList<string> All = new[] { Overdue, Misconfigured, Stuck, Failed, Degraded };
+    public static readonly IReadOnlyList<string> All = new[] { Overdue, Misconfigured, Stuck, Failed, AddProcFailed, Degraded };
 }
 
 /// <summary>
@@ -197,6 +261,9 @@ public static class WatchdogDegradedCodes
     /// <summary>The dispatcher snapshot read (or its evaluation) failed. Blinds both dispatcher signals.</summary>
     public const string DispatcherQuery = "DISPATCHER_QUERY";
 
+    /// <summary>The <c>core.AdditionalProcesses_Log</c> read failed. Blinds <c>ADDPROC_FAILED</c> only.</summary>
+    public const string AddProcQuery = "ADDPROC_QUERY";
+
     /// <summary>
     /// Persistence-only: the sink could not tell whether an open DISPATCH_FAILED finding that left the window
     /// healed. DISPATCH_FAILED is degraded for the pass, so nothing closes on a guess.
@@ -227,6 +294,7 @@ public static class WatchdogDegradedCodes
         NoLoadersConfigured => new[] { WatchdogSignals.Overdue, WatchdogSignals.Misconfigured, WatchdogSignals.DataVolume },
         StuckQuery => new[] { WatchdogSignals.Stuck },
         FailuresQuery or FailureResolution => new[] { WatchdogSignals.Failed },
+        AddProcQuery => new[] { WatchdogSignals.AddProcFailed },
         VolumeQuery => new[] { WatchdogSignals.DataVolume },
         DispatcherQuery => WatchdogSignals.Dispatcher.ToArray(),
         DispatchResolution => new[] { WatchdogSignals.DispatchFailed },

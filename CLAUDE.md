@@ -838,6 +838,24 @@ byte-for-byte unchanged; it is deliberately absent from `WatchdogSignals.All`. F
 - ⚠ `NoProcessStartTime` means the run-deadline kill is off for that run.
 Runbook: `docs/runbooks/watchdog-findings.md`.
 
+**Post-run step failures are reported (2026-12-01).** Until then `core.usp_RunAdditionalProcesses` never raised and
+the host swallowed its errors, so a failing Mako merge reached nobody. Criterion's step 12 failed 66 of 66 runs from
+2026-11-27 under a 3930 that masked a 547, and EOX's step 1 failed on every run with a PK violation, while every run
+reported success. Now three things happen:
+- the proc (`sql/Core/009`) rolls back a failed step's doomed transaction before logging it, runs every step, and
+  THROWs once at the end;
+- `SqlAdditionalProcessRunner` returns an `AdditionalProcessFailure`, and `RunFailureReport` mails it under "Post-run
+  processing";
+- the watchdog's `ADDPROC_FAILED|<Loader>|<stepId>` reads `core.AdditionalProcesses_Log` directly.
+
+Three traps:
+- ⚠ A chain failure does NOT change the loader's `Success` or the exit code. The load worked; that is deliberate.
+- ⚠ An attempt with `EndTime` NULL counts as **aborted** only once its run has closed. That is how the pre-fix proc
+  recorded every Criterion failure.
+- ⚠ Deploy `sql/Core/007` (the CHECK gains `ADDPROC_FAILED`) BEFORE the release, or the pass's persistence fails.
+
+Runbook: `docs/runbooks/watchdog-findings.md` § ADDPROC_FAILED.
+
 **Scheduled time (`DLP_SCHEDULED_AT`, 2026-11-27).** A dispatcher-started run gets the slot time;
 `LoaderRunContext.ScheduleClockUtc` is the slot (else the start) — rule: **`ScheduleClockUtc` only for slot
 decisions** (ICE full check, IHS `RunHoursCST`, every loader's `RunHour`/`RunDate` hot token; not IIR/Vulcan,

@@ -26,6 +26,8 @@
 --      (design D3, R.8).
 --   4. The step 3-5 closing CASE gains a DISPATCH_FAILED branch (2026-11-27): it
 --      closes like FAILED (SelfHealed on hint, otherwise AgedOutUnresolved).
+--   5. ADDPROC_FAILED joins that branch (2026-12-01). Its CHECK code is added
+--      by 007, which must therefore run first.
 --
 -- No table, TVP type, constraint, index or view changes: 'DATA_VOLUME' is
 -- already allowed by CK_WatchdogFinding_Signal (007).
@@ -81,6 +83,10 @@ GO
 -- * DISPATCH_FAILED (2026-11-27) closes like FAILED: SelfHealed when the caller
 --   hints a later Started request for the loader, otherwise AgedOutUnresolved.
 --   DISPATCHER_SILENT closes NotDetected (the ELSE branch).
+-- * ADDPROC_FAILED (2026-12-01) closes like FAILED. Its healing arrives as a
+--   suppressed row (a later successful attempt of the same step), which step 2b
+--   closes SelfHealed. A finding that just ages out of the window with no hint
+--   closes AgedOutUnresolved.
 -- * 007 carries this SAME proc body (WatchdogProcScriptsInSyncTests), so running
 --   007 after 008 no longer reverts it.
 -- ----------------------------------------------------------------------------
@@ -196,7 +202,7 @@ BEGIN
            ResolvedPassId   = @PassId,
            ResolutionReason =
                CASE
-                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED') THEN
+                   WHEN w.Signal IN ('FAILED', 'DISPATCH_FAILED', 'ADDPROC_FAILED') THEN
                        CASE WHEN h.ResolutionReason IN ('SelfHealed', 'AgedOutUnresolved')
                             THEN h.ResolutionReason ELSE 'AgedOutUnresolved' END
                    WHEN w.Signal = 'STUCK' THEN

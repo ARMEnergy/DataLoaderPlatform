@@ -67,6 +67,24 @@ public sealed class WatchdogSettings
     public int ReportRecentFailureHours { get; set; } = 2;
 
     /// <summary>
+    /// <c>ADDPROC_FAILED</c>: how far back <c>core.AdditionalProcesses_Log</c> is read to decide
+    /// whether a post-run step is still failing or has healed. Clamped to at least
+    /// <see cref="ReportRecentFailureHours"/>.
+    ///
+    /// <para>⚠ Deliberately LONGER than <see cref="ReportRecentFailureHours"/>. A step's finding
+    /// is keyed per step, not per run, so it must stay visible across the loader's cadence. With
+    /// a 2h window, a DAILY loader's failing step would close <c>AgedOutUnresolved</c> two hours
+    /// after each failure and reopen as a new finding the next day. A step that healed on the
+    /// next daily run would never be seen healing. 48h covers a daily loader with a missed
+    /// day.</para>
+    ///
+    /// <para>The EMAIL still follows <see cref="ReportRecentFailureHours"/>: a step is mailed only
+    /// while its newest failure is that recent, as with FAILED, so a still-broken daily step is
+    /// not mailed every hour all day.</para>
+    /// </summary>
+    public int AddProcLookbackHours { get; set; } = 48;
+
+    /// <summary>
     /// Suppress a RECENT FAILURES finding once every one of its failed work units has a
     /// later successful <c>core.LoadLog</c> row for the same loader — see
     /// <see cref="Watchdog.WatchdogFailureResolver"/> for the matching rule.

@@ -63,8 +63,10 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
   - `DATA_VOLUME|<Loader>|<yyyy-MM-dd>` (see [DATA_VOLUME](#data_volume-a-loader-ran-successfully-but-wrote-an-unusual-number-of-rows)).
   - `DISPATCHER_SILENT`, `DISPATCH_FAILED|<RequestId>`, `DISPATCH_FAILED|pass:<PassId>` or
     `DISPATCH_FAILED|passerror:<hash>` (see [DISPATCHER_SILENT and DISPATCH_FAILED](#dispatcher_silent-and-dispatch_failed)).
+  - `ADDPROC_FAILED|<Loader>|<stepId>` (see [ADDPROC_FAILED](#addproc_failed-a-post-run-step-is-failing)).
   - `DEGRADED|<code>`, where the code is `HISTORY_QUERY`, `STUCK_QUERY`, `FAILURES_QUERY`,
-    `NO_LOADERS_CONFIGURED`, `FAILURE_RESOLUTION`, `VOLUME_QUERY`, `DISPATCHER_QUERY` or `DISPATCH_RESOLUTION`.
+    `NO_LOADERS_CONFIGURED`, `FAILURE_RESOLUTION`, `VOLUME_QUERY`, `DISPATCHER_QUERY`, `DISPATCH_RESOLUTION`
+    or `ADDPROC_QUERY`.
 
   There is one open row per key. A key that clears and comes back later opens a new row.
 - **A degraded check never resolves anything.** If a query could not run, its signal is
@@ -426,6 +428,60 @@ SELECT TOP (50) r.RequestId, li.Name, r.RunRequestStatusId, r.StartedAt, r.Kille
 FROM core.LoaderRunRequest r
 JOIN core.LoaderInfo li ON li.Id = r.LoaderId
 ORDER BY r.RequestId DESC;
+```
+
+## ADDPROC_FAILED: a post-run step is failing
+
+Added 2026-12-01. After each loader, the host runs `core.usp_RunAdditionalProcesses`, which runs that loader's
+`core.AdditionalProcesses` steps (mostly Mako merges). Until 2026-12-01 a failed step reached nobody. Criterion's
+`Mako.dlp.merge_criterion_financial` failed on every run from 2026-11-27, and so did EOX's
+`EOX.arm.wti_1st_line_code`, while every run reported success. A failed step is now reported twice, independently:
+
+- **In-process.** The proc raises once, after its last step (`THROW 50001`, "N of M post-run step(s) failed").
+  The host puts that in the failure email's "Post-run processing" section. The loader's `Success` and exit
+  code do not change: the load itself worked.
+- **Watchdog.** It reads `core.AdditionalProcesses_Log` over `AddProcLookbackHours` (48). That window is longer
+  than FAILED's on purpose: a daily loader's finding must survive until its next run, so it can heal there or stay
+  open. With 2 hours it would close `AgedOutUnresolved` every day and reopen the next. This read sees a chain
+  that died without recording anything, which the email cannot.
+
+**Identity.** One finding per step: `ADDPROC_FAILED|<Loader>|<stepId>`, where `stepId` is
+`core.AdditionalProcesses.Id`. A step failing hourly refreshes one finding; it does not open 24. The same proc
+registered under two loaders is two steps.
+
+**Outcome of an attempt.** `IsComplete = 1` means succeeded and `IsComplete = 0` means failed. An attempt is
+**aborted** when `EndTime` is NULL although its run has closed: the chain died around the step (the
+pre-2026-12-01 proc's 3930 on a doomed transaction, a chain timeout, a lost connection). An attempt whose run is
+still open is not read.
+
+**Open / heal / close.** A step is reported when it has a failed or aborted attempt in the window with no later
+successful attempt. When a later attempt succeeds, the finding is sent suppressed and closes `SelfHealed`. If it
+leaves the window without one, it closes `AgedOutUnresolved`, never `NotDetected`. A failed read is
+`DEGRADED|ADDPROC_QUERY` and closes nothing.
+
+**Email.** An unhealed step is listed under "POST-RUN STEPS FAILING" while its newest failure is within
+`ReportRecentFailureHours` (2), like RECENT FAILURES. An hourly loader that keeps failing is therefore mailed
+every pass; a daily one is mailed once or twice per failure. In between, the finding stays open in
+`core.WatchdogFinding`. Healed steps are logged and persisted only.
+
+**Known gaps.** The key is per step, so proc rule 2d ("insert a self-healed finding already resolved, only if no row
+with that key exists") records only a step's FIRST fail-then-heal-between-passes incident. Later ones are not
+counted in trend history; detection and email are unaffected. On the DST fall-back night, Central wall-clock
+`StartTime` can order a success before an earlier failure, so a healed step may show as failing for a pass or two.
+
+**Deploying.** Run `sql/Core/007` first: it adds `ADDPROC_FAILED` to `CK_WatchdogFinding_Signal`. Then
+`sql/Core/008` (or 007's identical proc), then `sql/Core/009` (the wrapper's rollback + THROW), then the release.
+If the release goes first, the first such finding fails the CHECK and the pass is not persisted ("Findings were NOT
+persisted" in the email).
+
+```sql
+-- Read-only: the steps the watchdog would report right now (24 h).
+SELECT li.Name, l.APId, ap.ProcessText, l.StartTime, l.IsComplete, l.EndTime, LEFT(l.ErrorMessage, 200) AS Err
+FROM core.AdditionalProcesses_Log l
+JOIN core.AdditionalProcesses ap ON ap.Id = l.APId
+JOIN core.LoaderInfo li ON li.Id = ap.LoaderId
+WHERE l.StartTime >= DATEADD(hour, -24, GETDATE()) AND ISNULL(l.IsComplete, 0) = 0
+ORDER BY l.StartTime DESC;
 ```
 
 ## Retention

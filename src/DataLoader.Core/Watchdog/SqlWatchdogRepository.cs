@@ -218,6 +218,71 @@ WHERE frs.Success = 0
         return WatchdogFailureResolver.Resolve(candidates, failedUnits, laterSuccesses);
     }
 
+    /// <summary>
+    /// The SQL behind <see cref="GetAddProcAttemptsAsync"/>. Internal so a test can pin the
+    /// outcome rules, since this is the only place they are written down.
+    /// <list type="bullet">
+    /// <item><c>IsComplete = 1</c> → S, <c>IsComplete = 0</c> → F: the chain recorded it.</item>
+    /// <item><c>EndTime</c> NULL, <c>IsComplete</c> NULL, the run CLOSED → A (aborted): the chain
+    /// died around this step without recording anything. That was every Criterion run from
+    /// 2026-11-27 under the pre-fix proc.</item>
+    /// <item>Anything else (the run still open, or no run row) → not returned: in progress,
+    /// or STUCK's business.</item>
+    /// </list>
+    /// <c>StartTime</c> is CENTRAL (<c>GETDATE()</c> on the Central server), so the look-back
+    /// is a Central parameter, like FAILED's. The table holds ~1,100 rows in total (2026-12-01),
+    /// so this read is cheap.
+    /// </summary>
+    internal const string AddProcAttemptsSql = @"
+SELECT l.APId,
+       li.Name,
+       ap.ProcessText,
+       l.StartTime,
+       CASE WHEN l.IsComplete = 1 THEN 'S'
+            WHEN l.IsComplete = 0 THEN 'F'
+            ELSE 'A' END AS Outcome,
+       l.ErrorMessage,
+       lr.RunId
+FROM core.AdditionalProcesses_Log l
+JOIN core.AdditionalProcesses ap ON ap.Id = l.APId
+JOIN core.LoaderInfo li          ON li.Id = ap.LoaderId
+LEFT JOIN core.LoaderRun lr      ON lr.LoaderRunId = l.LoaderRunId
+WHERE l.StartTime >= DATEADD(hour, -@LookbackHours, @NowCentral)
+  AND (l.IsComplete IS NOT NULL
+       OR (l.EndTime IS NULL AND lr.CompletedAtUtc IS NOT NULL))
+ORDER BY l.APId, l.StartTime;";
+
+    public async Task<IReadOnlyList<AddProcAttempt>> GetAddProcAttemptsAsync(
+        int lookbackHours, DateTime nowCentral, CancellationToken cancellationToken)
+    {
+        await using var conn = new SqlConnection(_settings.LoadLogConnectionString);
+        await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = Command(conn, AddProcAttemptsSql);
+        cmd.Parameters.Add("@LookbackHours", System.Data.SqlDbType.Int).Value = Math.Max(1, lookbackHours);
+        cmd.Parameters.Add("@NowCentral", System.Data.SqlDbType.DateTime2).Value = nowCentral;
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = new List<AddProcAttempt>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            rows.Add(new AddProcAttempt(
+                // Convert: these are production's column types, which the repo DDL only mirrors.
+                Convert.ToInt32(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetDateTime(3),
+                reader.GetString(4) switch
+                {
+                    "S" => AddProcOutcome.Succeeded,
+                    "F" => AddProcOutcome.Failed,
+                    _ => AddProcOutcome.Aborted
+                },
+                reader.IsDBNull(5) ? null : reader.GetString(5),
+                reader.IsDBNull(6) ? null : reader.GetGuid(6)));
+        }
+        return rows;
+    }
+
     public async Task<IReadOnlyList<DailyVolume>> GetDailyVolumesAsync(
         DateOnly fromCentral, DateOnly toCentralInclusive, CancellationToken cancellationToken)
     {

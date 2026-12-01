@@ -58,7 +58,7 @@ public class PlatformHostScheduledTimeTests
 
     private sealed class NoopHook : IAdditionalProcessRunner
     {
-        public Task RunAsync(string loaderId, Guid runId, CancellationToken ct) => Task.CompletedTask;
+        public Task<AdditionalProcessFailure?> RunAsync(string loaderId, Guid runId, CancellationToken ct) => Task.FromResult<AdditionalProcessFailure?>(null);
     }
 
     private sealed class CapturingLogger : ILogger<PlatformHost>

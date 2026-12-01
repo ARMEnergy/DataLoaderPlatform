@@ -1,5 +1,6 @@
 using System.Text;
 using DataLoader.Core.Abstractions;
+using DataLoader.Core.Persistence;
 
 namespace DataLoader.Core.Notifications;
 
@@ -22,6 +23,15 @@ public sealed class RunFailureReport : INotificationPayload
     public DateTime CompletedAtUtc { get; init; }
 
     public IReadOnlyList<LoaderRunResult> Results { get; init; } = Array.Empty<LoaderRunResult>();
+
+    /// <summary>
+    /// Loaders whose post-run chain (<c>core.usp_RunAdditionalProcesses</c>) failed. Reported
+    /// like a loader failure: it alone makes <see cref="ShouldNotify"/> true. But it is kept
+    /// out of <see cref="Results"/>, because the LOAD did not fail and the loader's own
+    /// Success/exit code still say so. Typically a Mako merge step, so the data loaded
+    /// but downstream did not get it.
+    /// </summary>
+    public IReadOnlyList<AdditionalProcessFailure> PostRunFailures { get; init; } = Array.Empty<AdditionalProcessFailure>();
 
     /// <summary>
     /// How many <c>core.LoadLog</c> rows this run closed on behalf of EARLIER
@@ -78,24 +88,27 @@ public sealed class RunFailureReport : INotificationPayload
         Results.Where(r => !r.Success).ToList();
 
     /// <summary>
-    /// Names the actual file when exactly one loader failed — the common shape,
-    /// since each scheduled task passes ONE loader as argv. With several
-    /// failures, or a failure outside any loader, no single log applies and the
-    /// placeholder is the honest answer.
+    /// Names the actual file when exactly one loader is involved (a failed load and/or a
+    /// failed post-run chain) — the common shape, since each scheduled task passes ONE
+    /// loader as argv. With several, or a failure outside any loader, no single log
+    /// applies and the placeholder is the honest answer.
     /// </summary>
     private string LogPathHint
     {
         get
         {
-            var failures = Failures;
-            return Exception is null && failures.Count == 1
-                ? $@"C:\ETL_Tools\DataLoaderPlatform\Log\{failures[0].LoaderId}.log"
+            var loaders = Failures.Select(f => f.LoaderId)
+                .Concat(PostRunFailures.Select(f => f.LoaderId))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return Exception is null && loaders.Count == 1
+                ? $@"C:\ETL_Tools\DataLoaderPlatform\Log\{loaders[0]}.log"
                 : @"C:\ETL_Tools\DataLoaderPlatform\Log\<Loader>.log";
         }
     }
 
     public bool ShouldNotify =>
-        Exception is not null || StaleRowsClosed > 0 || Results.Any(r => !r.Success);
+        Exception is not null || StaleRowsClosed > 0 || Results.Any(r => !r.Success) || PostRunFailures.Count > 0;
 
     /// <summary>
     /// No subject prefix here — <see cref="FailureNotifier"/> prepends it on the
@@ -149,6 +162,16 @@ public sealed class RunFailureReport : INotificationPayload
             return $"FAILED: {failures.Count} loaders on {HostName}";
         }
 
+        // Every load succeeded but a post-run chain did not. When a load ALSO failed, the
+        // subject above is kept and the chain failure is in the body.
+        if (PostRunFailures.Count == 1)
+        {
+            var p = PostRunFailures[0];
+            return $"FAILED: post-run processing for {p.LoaderId} on {HostName} — {SubjectReason(p.Message)}";
+        }
+        if (PostRunFailures.Count > 1)
+            return $"FAILED: post-run processing for {PostRunFailures.Count} loaders on {HostName}";
+
         // Nothing failed now, so the only reason we are here is orphaned rows.
         return $"WARNING: {StaleRowsClosed} orphaned load-log row(s) on {HostName}";
     }
@@ -169,15 +192,32 @@ public sealed class RunFailureReport : INotificationPayload
     /// </summary>
     private static string SubjectReason(LoaderRunResult result)
     {
-        var text = ErrorTextRedactor.Redact(result.ErrorMessage)
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault() ?? string.Empty;
-        text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-
+        var text = SubjectText(result.ErrorMessage);
         if (text.Length == 0)
             return result.WorkUnitsSucceeded + result.WorkUnitsSkipped == 0
                 ? "failed before any work unit ran"
                 : "failed (no error message recorded)";
+        return CutSubject(text);
+    }
+
+    /// <summary><see cref="SubjectReason(LoaderRunResult)"/>'s rules for a post-run chain failure.</summary>
+    private static string SubjectReason(string? message)
+    {
+        var text = SubjectText(message);
+        return text.Length == 0 ? "failed (no error message recorded)" : CutSubject(text);
+    }
+
+    /// <summary>Redacted, first non-blank line only, whitespace collapsed.</summary>
+    private static string SubjectText(string? message)
+    {
+        var text = ErrorTextRedactor.Redact(message)
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault() ?? string.Empty;
+        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static string CutSubject(string text)
+    {
         if (text.Length <= MaxSubjectReasonChars) return text;
 
         var cut = MaxSubjectReasonChars;
@@ -237,6 +277,20 @@ public sealed class RunFailureReport : INotificationPayload
 
                 AppendFailedUnits(sb, r);
             }
+            sb.AppendLine();
+        }
+
+        if (PostRunFailures.Count > 0)
+        {
+            sb.AppendLine("Post-run processing (core.usp_RunAdditionalProcesses) — the load above is unaffected,");
+            sb.AppendLine("but what runs after it (e.g. the Mako merge) did not complete");
+            sb.AppendLine(new string('-', 60));
+            foreach (var p in PostRunFailures.OrderBy(p => p.LoaderId, StringComparer.OrdinalIgnoreCase))
+            {
+                sb.AppendLine($"  FAIL {p.LoaderId} after {FormatDuration(p.Elapsed)}");
+                sb.AppendLine($"       {ErrorTextRedactor.Clean(p.Message, MaxErrorChars)}");
+            }
+            sb.AppendLine("  Per-step detail: core.AdditionalProcesses_Log (ErrorMessage) for this run.");
             sb.AppendLine();
         }
 
