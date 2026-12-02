@@ -65,11 +65,15 @@ OnDemand requests. After the cutover the dispatcher starts the loaders and the `
 ```powershell
 $cred = Get-Credential 'ARM\sqltask_svc'
 $xml  = Get-Content -Raw -Encoding UTF8 'C:\ETL_Tools\DataLoaderPlatform\scripts\templates\Dispatcher.task.xml'
+$xml  = $xml -replace 'encoding="UTF-8"', 'encoding="UTF-16"'
 Register-ScheduledTask -TaskName 'Dispatcher' -TaskPath '\DLP\' -Xml $xml `
     -User $cred.UserName -Password $cred.GetNetworkCredential().Password
 ```
 
 - `-Encoding UTF8` is required: Windows PowerShell 5.1 reads a BOM-less UTF-8 file as ANSI otherwise.
+- The `-replace` line is required too: `-Xml` hands Task Scheduler a UTF-16 string, and a string that declares
+  `encoding="UTF-8"` fails with "The task XML is malformed. (1,40):: ERROR: unable to switch the encoding"
+  (seen on PROD 2026-12-02). The file keeps its UTF-8 declaration because it IS UTF-8 on disk.
 - **Register ONLY after the release and `Dispatcher.cmd` exist.** The XML's `StartBoundary` is in the past
   (2026-11-27) and `StartWhenAvailable` is on, so the first run happens immediately or at the next 5-minute mark.
   The file is on the server because `Release.ps1` syncs the whole `scripts\` folder, templates included.
