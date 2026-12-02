@@ -126,16 +126,21 @@ public class GridStatusIOSettingsTests
     }
 
     [Fact]
-    public void TheLoaderShipsBuildOnly()
+    public void TheLoaderShipsScheduledAndWatched()
     {
+        // Go-live 2026-12-02: scheduled hourly (its own task/dispatcher row passes the loader
+        // name, so it stays out of EnabledLoaders), watched with a 3-hour gap, 45-minute deadline
+        // (heaviest observed run, a backfill, took 10 minutes).
         using var doc = JsonDocument.Parse(File.ReadAllText(RepoPaths.AppSettings));
         var platform = doc.RootElement.GetProperty("Platform");
 
         var enabledLoaders = platform.GetProperty("EnabledLoaders").EnumerateArray().Select(e => e.GetString());
         Assert.DoesNotContain("GridStatusIO", enabledLoaders);
 
-        var watched = platform.GetProperty("Watchdog").GetProperty("Loaders").EnumerateObject().Select(p => p.Name);
-        Assert.DoesNotContain("GridStatusIO", watched);
+        var watched = platform.GetProperty("Watchdog").GetProperty("Loaders").GetProperty("GridStatusIO");
+        Assert.Equal(3, watched.GetProperty("MaxGapHours").GetInt32());
+
+        Assert.Equal(45, platform.GetProperty("RunDeadlineMinutes").GetProperty("GridStatusIO").GetInt32());
     }
 
     [Fact]

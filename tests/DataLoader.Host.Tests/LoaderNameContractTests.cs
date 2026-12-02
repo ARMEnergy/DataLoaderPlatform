@@ -23,7 +23,7 @@ public class LoaderNameContractTests
     }
 
     [Fact]
-    public void SeedFile_Has23Loaders() => Assert.Equal(23, SeedNames().Count);
+    public void SeedFile_Has24Loaders() => Assert.Equal(24, SeedNames().Count);
 
     [Fact]
     public void EverySeededLoader_IsADiscoveredModule_ExactCase()

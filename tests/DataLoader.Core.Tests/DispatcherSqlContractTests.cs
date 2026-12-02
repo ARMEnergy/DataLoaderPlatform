@@ -14,7 +14,7 @@ public sealed class DispatcherSqlContractTests
     private static readonly string[] ProductionLoaders =
     {
         "AGSI", "Argus", "CME", "Criterion", "CWG", "EIA", "EnergyAspects", "EOX", "EvolutionMarkets",
-        "Genscape", "ICE", "IHSPointLogic", "IIR", "Marex", "ModernCommodities", "NGI", "NGX", "NUCORE",
+        "Genscape", "GridStatusIO", "ICE", "IHSPointLogic", "IIR", "Marex", "ModernCommodities", "NGI", "NGX", "NUCORE",
         "OilX", "OPIS", "Platts", "StormVista", "Vulcan"
     };
 

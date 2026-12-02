@@ -9,7 +9,8 @@ public class RunDeadlineConfigTests
     private static readonly Dictionary<string, double> Expected = new(StringComparer.OrdinalIgnoreCase)
     {
         ["AGSI"] = 45, ["Argus"] = 30, ["CME"] = 30, ["Criterion"] = 150, ["CWG"] = 30, ["EIA"] = 135,
-        ["EnergyAspects"] = 195, ["EOX"] = 30, ["EvolutionMarkets"] = 30, ["Genscape"] = 30, ["ICE"] = 120,
+        ["EnergyAspects"] = 195, ["EOX"] = 30, ["EvolutionMarkets"] = 30, ["Genscape"] = 30, ["GridStatusIO"] = 45,
+        ["ICE"] = 120,
         ["IHSPointLogic"] = 50, ["IIR"] = 30, ["Marex"] = 30, ["ModernCommodities"] = 30, ["NGI"] = 30,
         ["NGX"] = 30, ["NUCORE"] = 180, ["OilX"] = 480, ["OPIS"] = 30, ["Platts"] = 60, ["StormVista"] = 45,
         ["Vulcan"] = 30
@@ -42,7 +43,7 @@ public class RunDeadlineConfigTests
     }
 
     [Fact]
-    public void ExactlyTheTwentyThreeScheduledLoaders_AreListed() =>
+    public void ExactlyTheTwentyFourScheduledLoaders_AreListed() =>
         Assert.Equal(Expected.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase),
             Shipped().RunDeadlineMinutes.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
 }

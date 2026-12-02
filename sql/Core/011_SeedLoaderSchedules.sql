@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 011_SeedLoaderSchedules.sql
--- Schedule rows and cron lines for the 23 production loaders. INSERT-IF-MISSING:
+-- Schedule rows and cron lines for the 24 production loaders. INSERT-IF-MISSING:
 -- an existing row or cron line is never changed, so re-running is a no-op and
 -- edits made in the table after the first run survive.
 --
@@ -8,7 +8,8 @@
 -- running the loader and the cron lines are idle until the cutover
 -- (scripts\Switch-LoadersToDispatcher.ps1). Cron lines are US Central WALL CLOCK
 -- all year. Source: the \DLP\ task triggers read 2026-11-27 (spec Part A.12).
--- No rows for GridStatusIO, PJM or MISO (R&D / build-only).
+-- No rows for PJM or MISO (build-only). GridStatusIO added 2026-12-02 at go-live
+-- (hourly at :10; re-running this file adds only rows that are missing).
 --
 -- 🔒 The owner reviews this before PROD. Requires 009 and 010.
 -- =============================================================================
@@ -31,6 +32,7 @@ INSERT @Seed (LoaderName, TaskName) VALUES
     ('EOX',               N'\DLP\EOX'),
     ('EvolutionMarkets',  N'\DLP\Evolution Markets'),
     ('Genscape',          N'\DLP\Genscape'),
+    ('GridStatusIO',      N'\DLP\GridStatusIO'),
     ('ICE',               N'\DLP\ICE'),
     ('IHSPointLogic',     N'\DLP\IHS PointLogic'),
     ('IIR',               N'\DLP\IIR'),
@@ -63,6 +65,7 @@ INSERT @Cron (LoaderName, CronExpression) VALUES
     ('EvolutionMarkets',  '0 14-23 * * *'),
     ('EvolutionMarkets',  '0 0-2 * * *'),
     ('Genscape',          '10 8 * * *'),
+    ('GridStatusIO',      '10 * * * *'),
     ('ICE',               '3,33 15-19 * * 1-5'),
     ('ICE',               '3 20 * * 1-5'),
     ('ICE',               '30 21 * * 1-5'),
