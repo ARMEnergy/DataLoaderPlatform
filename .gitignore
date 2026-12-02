@@ -50,3 +50,6 @@ appsettings.Local.json
 # negation is defensive -- no rule above matches them today, but a future blanket
 # *.dll rule would silently break the Marex build without it.
 !lib/neon/*.dll
+
+# Local working files (Claude scratchpad); never committed
+/scratchpad/

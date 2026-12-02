@@ -9,7 +9,9 @@
 -- (scripts\Switch-LoadersToDispatcher.ps1). Cron lines are US Central WALL CLOCK
 -- all year. Source: the \DLP\ task triggers read 2026-11-27 (spec Part A.12).
 -- No rows for PJM or MISO (build-only). GridStatusIO added 2026-12-02 at go-live
--- (hourly at :10; re-running this file adds only rows that are missing).
+-- (re-running this file adds only rows that are missing). Its cron line changed
+-- from '10 * * * *' the same day; prod was already seeded, so the change went in
+-- by hand (sql/Core/hotfixes/2026-12-02_GridStatusIOCron.sql).
 --
 -- 🔒 The owner reviews this before PROD. Requires 009 and 010.
 -- =============================================================================
@@ -65,7 +67,7 @@ INSERT @Cron (LoaderName, CronExpression) VALUES
     ('EvolutionMarkets',  '0 14-23 * * *'),
     ('EvolutionMarkets',  '0 0-2 * * *'),
     ('Genscape',          '10 8 * * *'),
-    ('GridStatusIO',      '10 * * * *'),
+    ('GridStatusIO',      '10 0,3,6,9,12,14,15,18,21 * * *'),
     ('ICE',               '3,33 15-19 * * 1-5'),
     ('ICE',               '3 20 * * 1-5'),
     ('ICE',               '30 21 * * 1-5'),
