@@ -54,6 +54,7 @@
     <ProjectReference Include="..\DataLoader.PJM\DataLoader.PJM.csproj" />
     <ProjectReference Include="..\DataLoader.MISO\DataLoader.MISO.csproj" />
     <ProjectReference Include="..\DataLoader.GridStatusIO\DataLoader.GridStatusIO.csproj" />
+    <ProjectReference Include="..\DataLoader.Hyperion\DataLoader.Hyperion.csproj" />
   </ItemGroup>
 
   <ItemGroup>

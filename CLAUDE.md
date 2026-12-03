@@ -302,7 +302,7 @@ Avoid large inline dumps of code, SQL, or logs.
 ## Build-only loaders
 
 IHSPointLogic, IIR, NGI, ModernCommodities, EvolutionMarkets, Argus, ICE, EOX, CME,
-Genscape, NGX, Marex, OilX are build-only unless explicitly deployed and run.
+Genscape, NGX, Marex, OilX, Hyperion are build-only unless explicitly deployed and run.
 Do not report data validation as passed when no live loaded database exists.
 
 ⚠ **EIA and NUCORE are NOT build-only — both are deployed and loaded** (EIA per its own
@@ -666,6 +666,29 @@ and **Flow's two usually-empty sub-country columns are load-bearing in that key*
 collapses 28,887 of its 232,311 rows. Unlike ICE/Genscape/EvolutionMarkets it ships
 `SettledAfterDays = 1`, because a published OilX day is immutable and all-hot would re-download
 ~6.5 GB per run for data that cannot change. See `docs/apis/OilX.md` §2 and `docs/design/OilX.md`.
+
+Hyperion (SynMax Hyperion API v3, 10 endpoints, `arm` schema, DB **`Hyperion`**) replaces the
+legacy `etl-tools\Hyperion_API` (tasks `\ETL Tools\Hyperion_API` and `… Hourly` on
+`ARMH-OPSDB01`, still live). Build-only; its SQL has never been deployed. 🔒 `dbo` next door holds
+~84M live rows in tables with **identical names**, so `999` must drop arm objects only. arm is
+**denormalised**: where dbo stores an id into the legacy `dims.*` lookups (`CountyId`), arm
+stores the name under the column the view already exposes (`County`), so the re-pointed views
+are a plain SELECT. arm never touches `dims`; only `cutover/01` reads it, to translate history.
+Everything under `sql/Hyperion/` and `HyperionColumns.Generated.cs`
+is **GENERATED** by `scripts\Generate-HyperionArmSchema.ps1` from the live catalog; never
+hand-edit it. The legacy loader was silently losing most data, and four vendor behaviours are
+silent if you get them wrong (all live-verified 2026-12-02):
+- **Data publishes days to months late.** The legacy loader asked for yesterday once, so ~98% of
+  requests returned 0 rows and were never re-asked. FracCrews also lost every row since 2026-05
+  to an INNER JOIN on the now-NULL `service_company`. Every endpoint now re-reads a correction
+  window, and a NULL dimension is kept as a NULL name.
+- **`pagination.total_count` is only true on the first page.** At `start=20000` it said `1`.
+- **A malformed body answers 200** with `"pagination": {}`, which looks like an empty day.
+- **ShortTermForecast serves only the latest vintage** for every forecast month. The loader keeps
+  dbo's semantics (a month takes vintages dated before its 16th; later ones are next month's,
+  published early), and stops after page 1 once arm holds the vintage's `total_count` rows.
+
+See `docs/apis/Hyperion.md` and `docs/design/Hyperion.md`.
 
 CWG (19 endpoints, `arm` schema, DB `CWG`) was **reshaped on 2026-10-05 so every arm fact mirrors
 its incumbent `dbo` twin** by name, primary key and column name/type — arm is now a drop-in for
