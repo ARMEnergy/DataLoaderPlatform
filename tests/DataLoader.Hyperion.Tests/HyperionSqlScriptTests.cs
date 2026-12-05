@@ -61,6 +61,36 @@ public class HyperionSqlScriptTests
         Assert.DoesNotMatch(new Regex(@"\bJOIN\b", RegexOptions.IgnoreCase), code);
     }
 
+    public static IEnumerable<object[]> Hotfixes() =>
+        Directory.GetFiles(Path.Combine(RepoPaths.SqlDirectory, "hotfixes"), "*.sql")
+                 .Select(p => new object[] { Path.GetFileName(p) });
+
+    [Theory]
+    [MemberData(nameof(Hotfixes))]
+    public void HotfixesOnlyChangeArmObjects(string file)
+    {
+        var code = Code(Path.Combine(RepoPaths.SqlDirectory, "hotfixes", file));
+        var targets = Regex.Matches(code,
+            @"\b(?:ALTER\s+TABLE|DROP\s+(?:PROCEDURE|TYPE|TABLE|VIEW)(?:\s+IF\s+EXISTS)?|CREATE\s+(?:TABLE|TYPE|PROCEDURE|VIEW))\s+(?<t>\S+)",
+            RegexOptions.IgnoreCase).Select(m => m.Groups["t"].Value).ToList();
+        Assert.NotEmpty(targets);
+        Assert.All(targets, t => Assert.StartsWith("[arm].", t));
+        Assert.DoesNotMatch(new Regex(@"\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b", RegexOptions.IgnoreCase), code);
+        Assert.DoesNotMatch(new Regex(@"\b(dbo|dims|raw)\.", RegexOptions.IgnoreCase), code);
+    }
+
+    [Fact]
+    public void TheWideningHotfixMatchesTheGeneratedTypes()
+    {
+        // The hotfix brings an already-deployed database to what 001/002 now create.
+        Assert.Equal(HyperionSqlType.Varchar, HyperionColumns.Rigs.Columns.Single(c => c.SqlName == "Wellpad_Id").SqlType);
+        Assert.Equal(HyperionSqlType.Varchar, HyperionColumns.Completions.Columns.Single(c => c.SqlName == "Wellpad_Id").SqlType);
+        Assert.All(new[] { "Gas_Daily", "Oil_Daily", "Water_Daily" }, n =>
+            Assert.Equal(HyperionSqlType.Float, HyperionColumns.ProductionByWell.Columns.Single(c => c.SqlName == n).SqlType));
+        var tables = File.ReadAllText(RepoPaths.TablesScript);
+        Assert.Matches(new Regex(@"\[Wellpad_Id\] VARCHAR\(50\) NOT NULL,\s+\[ModifiedAtUtc\][^\n]*\n\s+CONSTRAINT \[PK_arm_Rigs\]"), tables);
+    }
+
     [Fact]
     public void TheHistoryCopyOnlyReadsDims()
     {

@@ -669,7 +669,8 @@ collapses 28,887 of its 232,311 rows. Unlike ICE/Genscape/EvolutionMarkets it sh
 
 Hyperion (SynMax Hyperion API v3, 10 endpoints, `arm` schema, DB **`Hyperion`**) replaces the
 legacy `etl-tools\Hyperion_API` (tasks `\ETL Tools\Hyperion_API` and `… Hourly` on
-`ARMH-OPSDB01`, still live). Build-only; its SQL has never been deployed. 🔒 `dbo` next door holds
+`ARMH-OPSDB01`, still live). Its arm SQL (001–003) IS deployed on `ARMH-OPSDB01` (test rows only,
+2026-12-03), so a schema change there needs a hotfix — 001/002 are creation-guarded. 🔒 `dbo` next door holds
 ~84M live rows in tables with **identical names**, so `999` must drop arm objects only. arm is
 **denormalised**: where dbo stores an id into the legacy `dims.*` lookups (`CountyId`), arm
 stores the name under the column the view already exposes (`County`), so the re-pointed views
@@ -687,6 +688,11 @@ silent if you get them wrong (all live-verified 2026-12-02):
 - **ShortTermForecast serves only the latest vintage** for every forecast month. The loader keeps
   dbo's semantics (a month takes vintages dated before its 16th; later ones are next month's,
   published early), and stops after page 1 once arm holds the vintage's `total_count` rows.
+- **That 200 `"pagination": {}` empty body also arrives at random for a page that HAS rows**
+  (2026-12-03), so the reader retries an empty page past the first rather than failing it.
+- **Field types drifted from dbo's INT** (2026-12-03): `rigs.wellpad_id` is now `'C14924'`-style
+  and `productionbywell.*_daily` is fractional. Each is why the legacy CAST stopped that table.
+  arm widens them via the generator's `TypeOverride` (widening only).
 
 See `docs/apis/Hyperion.md` and `docs/design/Hyperion.md`.
 

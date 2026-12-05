@@ -36,7 +36,7 @@ IF TYPE_ID(N'[arm].[Completions_Type]') IS NULL
         [end_date] DATE NULL,
         [State] VARCHAR(150) NULL,
         [SubRegion] VARCHAR(150) NULL,
-        [Wellpad_Id] INT NULL,
+        [Wellpad_Id] VARCHAR(50) NULL,
         PRIMARY KEY ([api])
     );
 GO
@@ -115,9 +115,9 @@ IF TYPE_ID(N'[arm].[ProductionByWell_Type]') IS NULL
         [date] DATE NOT NULL,
         [Field] VARCHAR(150) NULL,
         [Formation] VARCHAR(150) NULL,
-        [Gas_Daily] INT NULL,
+        [Gas_Daily] FLOAT NULL,
         [Gas_Monthly] INT NULL,
-        [Oil_Daily] INT NULL,
+        [Oil_Daily] FLOAT NULL,
         [Oil_Monthly] INT NULL,
         [Operator] VARCHAR(150) NULL,
         [Production_Month] INT NULL,
@@ -127,7 +127,7 @@ IF TYPE_ID(N'[arm].[ProductionByWell_Type]') IS NULL
         [State] VARCHAR(150) NULL,
         [SubRegion] VARCHAR(150) NULL,
         [Township] VARCHAR(150) NULL,
-        [Water_Daily] INT NULL,
+        [Water_Daily] FLOAT NULL,
         [Water_Monthly] INT NULL,
         [Well_Name] VARCHAR(150) NULL,
         [Well_No] VARCHAR(150) NULL,
@@ -147,7 +147,7 @@ IF TYPE_ID(N'[arm].[Rigs_Type]') IS NULL
         [Class] VARCHAR(150) NULL,
         [State] VARCHAR(150) NULL,
         [SubRegion] VARCHAR(150) NULL,
-        [Wellpad_Id] INT NOT NULL,
+        [Wellpad_Id] VARCHAR(50) NOT NULL,
         PRIMARY KEY ([date], [Wellpad_Id])
     );
 GO

@@ -51,6 +51,15 @@ Set-StrictMode -Version Latest
 # operator_name -> 'N/A', dims.Operator Id 0) - needed because the field is in the key.
 # BatchColumn: the NOT NULL date column cutover\01 copies in monthly batches.
 # Compress: PAGE compression (repetitive name columns on the big tables).
+# TypeOverride: dbo column -> arm type, where the vendor's values no longer fit dbo's type.
+# WIDENING ONLY (integer -> FLOAT, integer -> VARCHAR(n) wide enough for any integer);
+# cutover\01 CASTs the dbo value. Each one is a live-verified vendor change (2026-12-03):
+#   * rigs.wellpad_id is a string, and since at least 2026-10 ~23% are 'C'-prefixed
+#     ('C14924') - CAST(... AS INT) is why dbo.Rigs stopped at 2026-11-14. FracCrews/Wells
+#     already store it as VARCHAR(50); Completions follows (also a JSON string today).
+#   * productionbywell.*_daily is monthly / days in month (oil_daily 6.966666666666667);
+#     dbo stored integers when the vendor sent integers, and CAST(... AS INT) on the
+#     fraction is why dbo.ProductionByWell has nothing after 2025-11.
 # ---------------------------------------------------------------------------------------
 $Spec = [ordered]@{
     Completions = @{
@@ -62,6 +71,7 @@ $Spec = [ordered]@{
             start_date = 'start_date'; end_date = 'end_date'; StateId = @('state_ab', 'State')
             SubRegionId = @('sub_region', 'Sub_Region'); Wellpad_Id = 'wellpad_id'
         }
+        TypeOverride = @{ Wellpad_Id = 'varchar(50)' }
     }
     DailyFrackedFeet = @{
         Endpoint = 'dailyfrackedfeet'; WindowField = 'date'; BatchColumn = 'date'
@@ -119,6 +129,7 @@ $Spec = [ordered]@{
             TownshipId = @('township', 'Township'); Water_Daily = 'water_daily'; Water_Monthly = 'water_monthly'
             Well_Name = 'well_name'; Well_No = 'well_no'
         }
+        TypeOverride = @{ Gas_Daily = 'float'; Oil_Daily = 'float'; Water_Daily = 'float' }
     }
     Rigs = @{
         Endpoint = 'rigs'; WindowField = 'date'; BatchColumn = 'date'
@@ -129,6 +140,7 @@ $Spec = [ordered]@{
             ClassId = @('rig_class', 'Class'); StateId = @('state_ab', 'State')
             SubRegionId = @('sub_region', 'Sub_Region'); Wellpad_Id = 'wellpad_id'
         }
+        TypeOverride = @{ Wellpad_Id = 'varchar(50)' }
     }
     ShortTermForecast = @{
         Endpoint = 'shorttermforecast'; WindowField = 'date'; BatchColumn = 'Forecast_Run_Date'; Compress = $true
@@ -311,15 +323,24 @@ foreach ($name in $Spec.Keys) {
             if (-not $DimColumnName.ContainsKey($dim)) { throw "No arm column name for dims.$dim." }
             $arm.Add([pscustomobject]@{
                 Name = $DimColumnName[$dim]; SqlType = "VARCHAR($DimNameLength)"; Cs = 'Varchar'; Length = $DimNameLength
-                IsKey = $isKey; Field = $field; NullAs = $nullAs[$field]; DboColumn = $col; Dim = $dim
+                IsKey = $isKey; Field = $field; NullAs = $nullAs[$field]; DboColumn = $col; Dim = $dim; Cast = $false
             })
         } else {
             $field = [string]$m
             $type = [string]$row.type_name; $len = [int]$row.max_length
+            $cast = $false
+            if ($s.ContainsKey('TypeOverride') -and $s.TypeOverride.ContainsKey($col)) {
+                $o = [string]$s.TypeOverride[$col]
+                if ($type -notin 'int', 'smallint', 'bigint') { throw "$name.$col override: only integer dbo columns may be widened (dbo is $type)." }
+                if ($o -eq 'float') { $type = 'float'; $len = 0 }
+                elseif ($o -match '^varchar\((\d+)\)$' -and [int]$Matches[1] -ge 20) { $type = 'varchar'; $len = [int]$Matches[1] }
+                else { throw "$name.$col override '$o' is not a widening (float, or varchar(n) with n >= 20)." }
+                $cast = $true
+            }
             $cs = switch ($type) { 'varchar' { 'Varchar' } 'bigint' { 'BigInt' } 'int' { 'Int' } 'smallint' { 'SmallInt' } 'float' { 'Float' } 'date' { 'Date' } 'datetime' { 'DateTime' } }
             $arm.Add([pscustomobject]@{
                 Name = $col; SqlType = (Format-SqlType $type $len); Cs = $cs; Length = $(if ($type -eq 'varchar') { $len } else { 0 })
-                IsKey = $isKey; Field = $field; NullAs = $nullAs[$field]; DboColumn = $col; Dim = $null
+                IsKey = $isKey; Field = $field; NullAs = $nullAs[$field]; DboColumn = $col; Dim = $null; Cast = $cast
             })
         }
         if ($usedFields.ContainsKey($field)) { throw "$name maps vendor field '$field' twice." }
@@ -611,6 +632,10 @@ foreach ($t in $tables) {
             $i++; $alias = "n$i"
             $sel.Add("$alias.[Name] AS $(Q $c.Name)")
             $joins.Add("            LEFT JOIN dims.$(Q $c.Dim) $alias ON $alias.[Id] = d.$(Q $c.DboColumn)")
+        } elseif ($c.Cast) {
+            # A widened column (TypeOverride): #batch must carry arm's type, or the NOT EXISTS
+            # key match would convert arm's VARCHAR back to INT and fail on 'C14924'.
+            $sel.Add("CAST(d.$(Q $c.Name) AS $($c.SqlType)) AS $(Q $c.Name)")
         } else {
             $sel.Add("d.$(Q $c.Name)")
         }

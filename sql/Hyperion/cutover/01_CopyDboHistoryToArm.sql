@@ -60,7 +60,7 @@ BEGIN
     SELECT x.*, ROW_NUMBER() OVER (PARTITION BY x.[api] ORDER BY x.[DboId] DESC) AS rn
     INTO #batch
     FROM (
-        SELECT d.[Id] AS [DboId], d.[api], n1.[Name] AS [Class], n2.[Name] AS [County], n3.[Name] AS [Operator], n4.[Name] AS [Region], d.[start_date], d.[end_date], n5.[Name] AS [State], n6.[Name] AS [SubRegion], d.[Wellpad_Id]
+        SELECT d.[Id] AS [DboId], d.[api], n1.[Name] AS [Class], n2.[Name] AS [County], n3.[Name] AS [Operator], n4.[Name] AS [Region], d.[start_date], d.[end_date], n5.[Name] AS [State], n6.[Name] AS [SubRegion], CAST(d.[Wellpad_Id] AS VARCHAR(50)) AS [Wellpad_Id]
         FROM dbo.[Completions] d
             LEFT JOIN dims.[Class] n1 ON n1.[Id] = d.[ClassId]
             LEFT JOIN dims.[County] n2 ON n2.[Id] = d.[CountyId]
@@ -306,7 +306,7 @@ BEGIN
     SELECT x.*, ROW_NUMBER() OVER (PARTITION BY x.[date], x.[api] ORDER BY x.[DboId] DESC) AS rn
     INTO #batch
     FROM (
-        SELECT d.[Id] AS [DboId], d.[api], n1.[Name] AS [County], d.[date], n2.[Name] AS [Field], n3.[Name] AS [Formation], d.[Gas_Daily], d.[Gas_Monthly], d.[Oil_Daily], d.[Oil_Monthly], n4.[Name] AS [Operator], d.[Production_Month], n5.[Name] AS [Range], n6.[Name] AS [Region], d.[Section], n7.[Name] AS [State], n8.[Name] AS [SubRegion], n9.[Name] AS [Township], d.[Water_Daily], d.[Water_Monthly], d.[Well_Name], d.[Well_No]
+        SELECT d.[Id] AS [DboId], d.[api], n1.[Name] AS [County], d.[date], n2.[Name] AS [Field], n3.[Name] AS [Formation], CAST(d.[Gas_Daily] AS FLOAT) AS [Gas_Daily], d.[Gas_Monthly], CAST(d.[Oil_Daily] AS FLOAT) AS [Oil_Daily], d.[Oil_Monthly], n4.[Name] AS [Operator], d.[Production_Month], n5.[Name] AS [Range], n6.[Name] AS [Region], d.[Section], n7.[Name] AS [State], n8.[Name] AS [SubRegion], n9.[Name] AS [Township], CAST(d.[Water_Daily] AS FLOAT) AS [Water_Daily], d.[Water_Monthly], d.[Well_Name], d.[Well_No]
         FROM dbo.[ProductionByWell] d
             LEFT JOIN dims.[County] n1 ON n1.[Id] = d.[CountyId]
             LEFT JOIN dims.[Field] n2 ON n2.[Id] = d.[FieldId]
@@ -352,7 +352,7 @@ BEGIN
     SELECT x.*, ROW_NUMBER() OVER (PARTITION BY x.[date], x.[Wellpad_Id] ORDER BY x.[DboId] DESC) AS rn
     INTO #batch
     FROM (
-        SELECT d.[Id] AS [DboId], n1.[Name] AS [County], d.[date], d.[Lat], d.[Long], n2.[Name] AS [Operator], n3.[Name] AS [Region], n4.[Name] AS [Class], n5.[Name] AS [State], n6.[Name] AS [SubRegion], d.[Wellpad_Id]
+        SELECT d.[Id] AS [DboId], n1.[Name] AS [County], d.[date], d.[Lat], d.[Long], n2.[Name] AS [Operator], n3.[Name] AS [Region], n4.[Name] AS [Class], n5.[Name] AS [State], n6.[Name] AS [SubRegion], CAST(d.[Wellpad_Id] AS VARCHAR(50)) AS [Wellpad_Id]
         FROM dbo.[Rigs] d
             LEFT JOIN dims.[County] n1 ON n1.[Id] = d.[CountyId]
             LEFT JOIN dims.[Operator] n2 ON n2.[Id] = d.[OperatorId]

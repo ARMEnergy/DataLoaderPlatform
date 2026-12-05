@@ -122,15 +122,58 @@ public class HyperionReaderTests
     }
 
     [Fact]
-    public async Task AnEmptyPageBeforeTheTotalIsReachedFailsTheUnit()
+    public async Task AnEmptyPageBeforeTheTotalIsReachedFailsTheUnitOnceRetriesAreSpent()
     {
         var http = new StubHandler((req, _) =>
             (HttpStatusCode.OK, req.Start == 0 ? Vendor.Page(FracFeetRows(10_000, Nov20), 0, 15_000) : Vendor.Page(Array.Empty<object>(), req.Start, 1)));
-        var (reader, _, _) = Make.Reader("dailyfrackedfeet", http);
+        var (reader, _, _) = Make.Reader("dailyfrackedfeet", http, Make.Settings(s => s.RetryCount = 2));
 
         var ex = await Assert.ThrowsAsync<HyperionContractException>(() =>
             reader.ReadAsync(Make.Unit("dailyfrackedfeet", Nov20, Nov20), new RecordingWriter().WriteAsync, CancellationToken.None));
-        Assert.Contains("unstable", ex.Message);
+        Assert.Contains("empty page at start=10,000", ex.Message);
+        Assert.Contains("gave up after 3 attempt(s)", ex.Message);
+        Assert.Equal(new[] { 0, 10_000, 10_000, 10_000 }, http.Requests.Select(r => r.Start));
+    }
+
+    [Fact]
+    public async Task AnIntermittentBlankPageMidUnitIsRetriedAndTheUnitCompletes()
+    {
+        // Live 2026-12-03: ShortTermForecast 2026-12 (758,301 rows) answered start=40,000 with
+        // 200 {"data":[],"pagination":{}}; the same page asked again returned 10,000 rows.
+        var all = FracFeetRows(25_000, Nov20);
+        var blanked = false;
+        var http = new StubHandler((req, _) =>
+        {
+            if (req.Start == 20_000 && !blanked) { blanked = true; return (HttpStatusCode.OK, Vendor.Malformed); }
+            return (HttpStatusCode.OK, Vendor.Page(all.Skip(req.Start).Take(10_000).ToList(), req.Start, req.Start == 0 ? 25_000 : 1));
+        });
+        var (reader, _, _) = Make.Reader("dailyfrackedfeet", http, Make.Settings(s => s.RetryCount = 1));
+        var writer = new RecordingWriter();
+
+        var result = await reader.ReadAsync(Make.Unit("dailyfrackedfeet", Nov20, Nov20), writer.WriteAsync, CancellationToken.None);
+
+        Assert.Equal(new[] { 0, 10_000, 20_000, 20_000 }, http.Requests.Select(r => r.Start));
+        Assert.Equal(25_000, result.RowsRead);
+        Assert.Equal(25_000, writer.Rows);
+    }
+
+    [Fact]
+    public async Task ABlankFirstPageIsRetriedButARealEmptyWindowIsNot()
+    {
+        var blank = new StubHandler((req, n) => n == 1
+            ? (HttpStatusCode.OK, Vendor.Malformed)
+            : (HttpStatusCode.OK, Vendor.Page(FracFeetRows(2, Nov20), 0, 2)));
+        var (reader, _, _) = Make.Reader("dailyfrackedfeet", blank, Make.Settings(s => s.RetryCount = 1));
+        var result = await reader.ReadAsync(Make.Unit("dailyfrackedfeet", Nov20, Nov20), new RecordingWriter().WriteAsync, CancellationToken.None);
+        Assert.Equal(2, blank.Requests.Count);
+        Assert.Equal(2, result.RowsRead);
+
+        // total_count 0 is the vendor's real "nothing in this window": one request, no retry.
+        var empty = new StubHandler((req, _) => (HttpStatusCode.OK, Vendor.Page(Array.Empty<object>(), 0, 0)));
+        var (reader2, _, _) = Make.Reader("dailyfrackedfeet", empty, Make.Settings(s => s.RetryCount = 3));
+        var ok = await reader2.ReadAsync(Make.Unit("dailyfrackedfeet", Nov20, Nov20, emptyFails: false), new RecordingWriter().WriteAsync, CancellationToken.None);
+        Assert.True(ok.EmptyRead);
+        Assert.Single(empty.Requests);
     }
 
     [Fact]
@@ -398,6 +441,51 @@ public class HyperionReaderTests
 
         Assert.Equal(3, http.Requests.Count);
         Assert.Equal(25_000, writer.Rows);
+    }
+
+    [Fact]
+    public void TheVendorsLiveValuesForWidenedColumnsAreStoredFaithfully()
+    {
+        // Live 2026-12-03 - each failed the unit while arm copied dbo's INT:
+        //   rigs.wellpad_id 'C14924' (dbo.Rigs stopped at 2026-11-14 on the legacy CAST AS INT);
+        //   productionbywell.oil_daily 6.966666666666667 = oil_monthly 209 / 30 days.
+        var rig = new HyperionRowBuilder(HyperionColumns.Rigs).Build(System.Text.Json.JsonDocument.Parse(
+            "{\"county\":\"REEVES\",\"date\":\"2026-11-14\",\"lat\":31.4,\"long\":-103.5,\"operator_name\":\"X\"," +
+            "\"region\":\"permian\",\"rig_class\":\"oil\",\"state_ab\":\"TX\",\"sub_region\":\"Delaware\",\"wellpad_id\":\"C14924\"}").RootElement,
+            true, new HashSet<string>(), "test");
+        Assert.Equal("C14924", rig.Values[Array.FindIndex(HyperionColumns.Rigs.Columns, c => c.Field == "wellpad_id")]);
+
+        var pbw = new HyperionRowBuilder(HyperionColumns.ProductionByWell).Build(System.Text.Json.JsonDocument.Parse(
+            "{\"api\":300310034,\"date\":\"2025-06-01\",\"oil_daily\":6.966666666666667,\"oil_monthly\":209," +
+            "\"gas_daily\":0.0,\"section\":\"10.0\",\"water_daily\":null}").RootElement,
+            true, new HashSet<string>(), "test");
+        double Pbw(string f) => (double)pbw.Values[Array.FindIndex(HyperionColumns.ProductionByWell.Columns, c => c.Field == f)];
+        Assert.Equal(6.966666666666667, Pbw("oil_daily"));
+        Assert.Equal(0.0, Pbw("gas_daily"));
+        Assert.Equal(DBNull.Value, pbw.Values[Array.FindIndex(HyperionColumns.ProductionByWell.Columns, c => c.Field == "water_daily")]);
+        Assert.Equal((short)10, pbw.Values[Array.FindIndex(HyperionColumns.ProductionByWell.Columns, c => c.Field == "section")]);
+    }
+
+    [Fact]
+    public void TheVendorsNanStringIsNullForNumberAndNameColumnsAlike()
+    {
+        // Live 2026-12-03: productionbywell 2026-06..09 failed on section 'nan'; range and
+        // township carry 'nan' on the same rows. dbo stores NULL for all three.
+        var t = HyperionColumns.ProductionByWell;
+        var row = new HyperionRowBuilder(t).Build(System.Text.Json.JsonDocument.Parse(
+            "{\"api\":4200000001,\"date\":\"2026-06-01\",\"section\":\"nan\",\"range\":\"nan\",\"township\":\"NaN \"," +
+            "\"oil_daily\":\"nan\",\"county\":\"REEVES\"}").RootElement,
+            true, new HashSet<string>(), "test");
+        object V(string f) => row.Values[Array.FindIndex(t.Columns, c => c.Field == f)];
+
+        Assert.All(new[] { "section", "range", "township", "oil_daily" }, f => Assert.Equal(DBNull.Value, V(f)));
+        Assert.Equal("REEVES", V("county"));
+
+        // A key field arriving as "nan" is a NULL key: the unit fails rather than inventing one.
+        var ex = Assert.Throws<HyperionContractException>(() => new HyperionRowBuilder(t).Build(
+            System.Text.Json.JsonDocument.Parse("{\"api\":\"nan\",\"date\":\"2026-06-01\"}").RootElement,
+            true, new HashSet<string>(), "test"));
+        Assert.Contains("key field 'api'", ex.Message);
     }
 
     [Theory]

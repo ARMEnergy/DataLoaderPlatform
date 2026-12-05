@@ -55,7 +55,7 @@ BEGIN
         [end_date] DATE NULL,
         [State] VARCHAR(150) NULL,   -- dbo.StateId via dims.State
         [SubRegion] VARCHAR(150) NULL,   -- dbo.SubRegionId via dims.Sub_Region
-        [Wellpad_Id] INT NULL,
+        [Wellpad_Id] VARCHAR(50) NULL,
         [ModifiedAtUtc] DATETIME2(3) NOT NULL CONSTRAINT [DF_arm_Completions_ModifiedAtUtc] DEFAULT (SYSUTCDATETIME()),
         CONSTRAINT [PK_arm_Completions] PRIMARY KEY CLUSTERED ([api]),
         CONSTRAINT [UQ_arm_Completions_Id] UNIQUE NONCLUSTERED ([Id])
@@ -183,9 +183,9 @@ BEGIN
         [date] DATE NOT NULL,
         [Field] VARCHAR(150) NULL,   -- dbo.FieldId via dims.Field
         [Formation] VARCHAR(150) NULL,   -- dbo.FormationId via dims.Formation
-        [Gas_Daily] INT NULL,
+        [Gas_Daily] FLOAT NULL,
         [Gas_Monthly] INT NULL,
-        [Oil_Daily] INT NULL,
+        [Oil_Daily] FLOAT NULL,
         [Oil_Monthly] INT NULL,
         [Operator] VARCHAR(150) NULL,   -- dbo.OperatorId via dims.Operator
         [Production_Month] INT NULL,
@@ -195,7 +195,7 @@ BEGIN
         [State] VARCHAR(150) NULL,   -- dbo.StateId via dims.State
         [SubRegion] VARCHAR(150) NULL,   -- dbo.SubRegionId via dims.Sub_Region
         [Township] VARCHAR(150) NULL,   -- dbo.TownshipId via dims.Township
-        [Water_Daily] INT NULL,
+        [Water_Daily] FLOAT NULL,
         [Water_Monthly] INT NULL,
         [Well_Name] VARCHAR(150) NULL,
         [Well_No] VARCHAR(150) NULL,
@@ -223,7 +223,7 @@ BEGIN
         [Class] VARCHAR(150) NULL,   -- dbo.ClassId via dims.Class
         [State] VARCHAR(150) NULL,   -- dbo.StateId via dims.State
         [SubRegion] VARCHAR(150) NULL,   -- dbo.SubRegionId via dims.Sub_Region
-        [Wellpad_Id] INT NOT NULL,
+        [Wellpad_Id] VARCHAR(50) NOT NULL,
         [ModifiedAtUtc] DATETIME2(3) NOT NULL CONSTRAINT [DF_arm_Rigs_ModifiedAtUtc] DEFAULT (SYSUTCDATETIME()),
         CONSTRAINT [PK_arm_Rigs] PRIMARY KEY CLUSTERED ([date], [Wellpad_Id]),
         CONSTRAINT [UQ_arm_Rigs_Id] UNIQUE NONCLUSTERED ([Id])

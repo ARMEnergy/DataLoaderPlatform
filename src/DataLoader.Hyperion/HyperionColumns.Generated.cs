@@ -25,7 +25,7 @@ internal static partial class HyperionColumns
             new("end_date", "end_date", HyperionSqlType.Date, 0, IsKey: false, NullAs: null),
             new("State", "state_ab", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("SubRegion", "sub_region", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
-            new("Wellpad_Id", "wellpad_id", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
+            new("Wellpad_Id", "wellpad_id", HyperionSqlType.Varchar, 50, IsKey: false, NullAs: null),
         });
 
     public static readonly HyperionTable DailyFrackedFeet = new(
@@ -110,9 +110,9 @@ internal static partial class HyperionColumns
             new("date", "date", HyperionSqlType.Date, 0, IsKey: true, NullAs: null),
             new("Field", "field_name", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("Formation", "formation", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
-            new("Gas_Daily", "gas_daily", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
+            new("Gas_Daily", "gas_daily", HyperionSqlType.Float, 0, IsKey: false, NullAs: null),
             new("Gas_Monthly", "gas_monthly", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
-            new("Oil_Daily", "oil_daily", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
+            new("Oil_Daily", "oil_daily", HyperionSqlType.Float, 0, IsKey: false, NullAs: null),
             new("Oil_Monthly", "oil_monthly", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
             new("Operator", "operator_name", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("Production_Month", "production_month", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
@@ -122,7 +122,7 @@ internal static partial class HyperionColumns
             new("State", "state_ab", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("SubRegion", "sub_region", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("Township", "township", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
-            new("Water_Daily", "water_daily", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
+            new("Water_Daily", "water_daily", HyperionSqlType.Float, 0, IsKey: false, NullAs: null),
             new("Water_Monthly", "water_monthly", HyperionSqlType.Int, 0, IsKey: false, NullAs: null),
             new("Well_Name", "well_name", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("Well_No", "well_no", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
@@ -143,7 +143,7 @@ internal static partial class HyperionColumns
             new("Class", "rig_class", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("State", "state_ab", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
             new("SubRegion", "sub_region", HyperionSqlType.Varchar, 150, IsKey: false, NullAs: null),
-            new("Wellpad_Id", "wellpad_id", HyperionSqlType.Int, 0, IsKey: true, NullAs: null),
+            new("Wellpad_Id", "wellpad_id", HyperionSqlType.Varchar, 50, IsKey: true, NullAs: null),
         });
 
     public static readonly HyperionTable ShortTermForecast = new(

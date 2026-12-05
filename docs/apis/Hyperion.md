@@ -33,6 +33,28 @@ slash, `//v3/`; the single-slash form works the same.)
 | Bad key: **401**, empty body | |
 | Unknown endpoint: 404, HTML | |
 | Offset paging is stable over a complete large pull | productionbywell 2026-10: 19 pages, 181,475 rows = `total_count`, 181,475 distinct `(api, date)` |
+| ⚠ The `{"data":[],"pagination":{}}` shape ALSO arrives **intermittently for a valid page that has rows**; the same page asked again returns them (2026-12-03) | shorttermforecast 2026-12 (758,301 rows): a loader run got it at `start=40000`, a probe at `start=50000`; both returned 10,000 rows on the next request. The reader retries an empty page that cannot be legitimate (any page after the first, or a first page without `total_count`) up to `RetryCount` times |
+
+### Field types that drifted from dbo (2026-12-03)
+
+The legacy procs `CAST` these to `INT`, so each drift silently stopped the legacy load
+(`API_Info_Log` kept saying processed):
+
+| Field | Now | Evidence | arm |
+|---|---|---|---|
+| `rigs.wellpad_id` | JSON string; ~23% `'C'`-prefixed (`C14924`) | 2,151 of 9,517 rows 11-20..12-02; 763 of 3,768 in 10-01..10-05; `raw.Rigs` has them from 2026-11-13 (dbo.Rigs stops 11-14) | `VARCHAR(50)` (as FracCrews/Wells) |
+| `completions.wellpad_id` | JSON string, all digits so far | 1,642 rows 10-01..12-02 | `VARCHAR(50)` pre-emptively |
+| `productionbywell.gas_daily` / `oil_daily` / `water_daily` | fractional = monthly ÷ days (`oil_daily` 6.966666666666667 = 209 / 30) | every month probed (2025-06, 2026-10); dbo held integers (331 / 31 → 10) until it stopped after 2025-11 | `FLOAT` |
+
+⚠ **A missing value can arrive as the STRING `"nan"`** (pandas), not JSON null: productionbywell
+rows without a survey location carry `section`, `range` and `township` all `"nan"` (13 of 10,000
+rows on a 2026-06 page; failed months 2026-06..09). dbo holds NULL for these (no `dims` member
+is 'nan'), so the loader reads a whole-value, case-insensitive `"nan"` as NULL in every column.
+None of the other endpoints showed it (rigs, fraccrews, completions, wells, ducsbyoperator,
+shorttermforecast, 2026-11/12 pages).
+
+`section` arrives as `"10.0"` in older months and `"10"` in recent ones; both are integral and
+load into `SMALLINT`. `*_monthly`, `production_month`, `ducsbyoperator.count` are still integers.
 
 ## Endpoints (the 10 active ones)
 

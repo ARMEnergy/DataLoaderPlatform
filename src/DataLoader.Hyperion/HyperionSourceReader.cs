@@ -273,7 +273,10 @@ internal sealed class HyperionSourceReader
             string? transient;
             try
             {
-                return await FetchOnceAsync(unit, page, start, ct).ConfigureAwait(false);
+                var document = await FetchOnceAsync(unit, page, start, ct).ConfigureAwait(false);
+                transient = BlankPageReason(document.RootElement, page, start);
+                if (transient is null) return document;
+                document.Dispose();
             }
             catch (BodyReadTimeoutException)
             {
@@ -296,6 +299,33 @@ internal sealed class HyperionSourceReader
                 unit.DisplayName, page, transient, attempt + 1, delay.TotalMilliseconds);
             await Task.Delay(delay, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// ⚠ The vendor intermittently answers a page that HAS rows with HTTP 200 and
+    /// <c>{"data":[],"pagination":{}}</c>; asked again, the same page returns its 10,000 rows
+    /// (live, 2026-12-03: ShortTermForecast 2026-12, 758,301 rows, failed at start=40,000 in a
+    /// run and at start=50,000 in a probe, both fine on the next request). So an empty page
+    /// is retried when it cannot be a legitimate answer: any page after the first (a unit
+    /// stops requesting once it has read total_count rows), or a first page without a numeric
+    /// total_count. A real empty window answers <c>total_count: 0</c> and is not retried.
+    /// A persistently malformed request still fails, after <c>RetryCount</c> retries.
+    /// </summary>
+    internal static string? BlankPageReason(JsonElement root, int page, int start)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array ||
+            data.GetArrayLength() > 0)
+            return null;
+
+        var hasTotal = root.TryGetProperty("pagination", out var p) && p.ValueKind == JsonValueKind.Object &&
+                       p.TryGetProperty("total_count", out var t) && t.ValueKind == JsonValueKind.Number;
+        if (page > 1)
+            return $"empty page at start={start:N0} before the first page's total_count was reached " +
+                   $"(pagination {(hasTotal ? "present" : "empty")}); the vendor serves these intermittently";
+        return hasTotal
+            ? null
+            : "empty first page with no pagination.total_count (\"pagination\": {}); intermittent, or a malformed request";
     }
 
     private sealed class BodyReadTimeoutException : Exception { }

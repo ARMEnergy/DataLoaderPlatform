@@ -115,7 +115,7 @@ internal sealed class HyperionRowBuilder
 
     private object Convert(HyperionColumn column, JsonElement value, string where)
     {
-        if (value.ValueKind == JsonValueKind.Null) return DBNull.Value;
+        if (value.ValueKind == JsonValueKind.Null || IsNanMarker(value)) return DBNull.Value;
 
         if (value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             throw Fail(where, $"'{column.Field}' is a JSON {value.ValueKind}; a scalar was expected");
@@ -132,6 +132,20 @@ internal sealed class HyperionRowBuilder
             _ => throw Fail(where, $"'{column.Field}' has unsupported type {column.SqlType}")
         };
     }
+
+    /// <summary>
+    /// ⚠ The vendor serialises a pandas missing value as the STRING <c>"nan"</c> rather than JSON
+    /// null (live 2026-12-03: productionbywell rows without a survey location carry
+    /// <c>section</c>, <c>range</c> and <c>township</c> all <c>"nan"</c> - 13 of 10,000 on a 2026-06
+    /// page). The legacy data holds NULL for these (no <c>dims.Range</c>/<c>dims.Township</c>
+    /// member is 'nan'; 760k dbo rows have NULL Range/Section), so it is NULL for every column
+    /// type: a number column would otherwise fail the unit, and a name column would store the
+    /// literal 'nan'. Whole value only, case-insensitive; a key field that arrives as "nan" is
+    /// still a NULL key and fails the unit.
+    /// </summary>
+    internal static bool IsNanMarker(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String &&
+        string.Equals(value.GetString()!.Trim(), "nan", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsBlank(JsonElement value) =>
         value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString());
