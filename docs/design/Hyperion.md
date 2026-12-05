@@ -126,11 +126,16 @@ cutover/01 copies whatever `dbo.DailyProduction` holds when it runs.
 
 ## 4. Work units
 
-The loader runs **hourly, Central 05:00–18:00** (the legacy daily 05:15 plus the hourly
-07:15–18:15). Central = `America/Chicago`; `today` is the Central date of the run's start.
-A daily unit's key carries the Central run date, so the first run on/after
-`EarliestHourCentral` (5) does it, later runs that day skip it, and a failed one is retried on
-the next run.
+The loader runs **hourly at :15, Central 05:15–20:15** (owner, 2026-12-04; the legacy ran
+daily 05:15 plus hourly 07:15–18:15). Every run is the same command; nothing tells a run
+whether it is "daily" or "hourly". The work-unit keys decide:
+- a **daily** unit's key carries the Central DATE (`run=yyyyMMdd`), so the first run on/after
+  `EarliestHourCentral` (5), normally 05:15, does it, every later run that day finds it done and
+  skips it before any request, and a failed one is retried by the next hourly run;
+- the **hourly** unit (DailyProduction, `Intraday`) carries the Central HOUR (`run=yyyyMMddHH`),
+  so every run from `EarliestHourCentral` to `IntradayLastHourCentral` (20) gets a fresh one.
+
+Central = `America/Chicago`; `today` is the Central date of the run's start.
 
 | Endpoint | Mode | Units per scheduled run | Resume key |
 |---|---|---|---|
@@ -229,13 +234,24 @@ many distinct names as rows, 2026-12-02).
 ShortTermForecast's PK is ordered `(Forecast_Run_Date, date, api)` so the vintage check (§4) is
 a range seek.
 
+**Type overrides (2026-12-03).** Three dbo types no longer fit the vendor's values (see
+`docs/apis/Hyperion.md`, "Field types that drifted"), so the spec's `TypeOverride` widens them:
+`Rigs.Wellpad_Id` and `Completions.Wellpad_Id` INT → `VARCHAR(50)`, `ProductionByWell`
+`Gas_Daily`/`Oil_Daily`/`Water_Daily` INT → `FLOAT`. Only widenings are accepted by the
+generator. cutover/01 `CAST`s those dbo columns into `#batch`, so the key match compares
+VARCHAR to VARCHAR and never converts arm's `'C14924'` back to INT. The re-pointed views
+`v_Rigs`, `v_Completions` and `v_ProductionByWell` therefore change those columns' types:
+a consumer that relies on them being INT (e.g. a Power BI column type) must accept it.
+A database deployed before this change needs `sql/Hyperion/hotfixes/2026-12-03_WidenVendorDriftedColumns.sql`,
+then 002 and 003 again.
+
 ## 6. Cutover and backfill
 
 1. **DEPLOY SQL** 001 → 002 → 003 (empty arm objects; nothing that is read changes).
 2. **Insert** the access key into `core.Param(LoaderName='Hyperion', ParamName='AccessKey')`
    (copy of `Hyperion.dbo.API_Parameters.Access_Token`; the owner does it, never via chat).
 3. **Release**; enable `Hyperion`; add it to `Platform:Watchdog:Loaders` and the dispatcher
-   schedule (cron `15 5-18 * * *`). Shadow-run alongside the legacy tasks; compare.
+   schedule (cron `15 5-20 * * *`). Shadow-run alongside the legacy tasks; compare.
 4. **Backfill** (one run each, off-peak): ProductionByWell `BackfillFrom=2025-10-01`
    (~10.3M rows, ~11 h); FracCrews from `2026-05-01`; the rest from `2026-11-01`.
 5. **Disable** both `\ETL Tools\Hyperion_API*` tasks.
@@ -255,7 +271,7 @@ a range seek.
 `ConnectionString` (`Database=Hyperion`, Integrated Security) · `AccessKey: "SEE_DB"` ·
 `BaseUrl https://hyperion.api.synmax.com/v3` · `HttpTimeoutSeconds 300` · `RetryCount 3` ·
 `RetryDelayMs 5000` · `RequestDelayMs 250` · `MaxPages 150` · `WorkUnitTimeoutSeconds 10800` ·
-`MaxConcurrentWorkUnits 1` · `EarliestHourCentral 5` · `IntradayLastHourCentral 18` ·
+`MaxConcurrentWorkUnits 1` · `EarliestHourCentral 5` · `IntradayLastHourCentral 20` ·
 `DaysBack 10` · `IntradayDaysBack 15` · `ProductionHotMonths 6` ·
 `ProductionRefreshDay Saturday` · `ProductionHistoryStart 2018-01-01` · `VintageCutoffDays 15` · `BackfillFrom`/`BackfillTo`/`BackfillEndpoints` (empty) ·
 `BackfillChunkDays 30` · `BatchSize 20000` · `FailOnUnknownColumns true` · `EndpointEnabled`.

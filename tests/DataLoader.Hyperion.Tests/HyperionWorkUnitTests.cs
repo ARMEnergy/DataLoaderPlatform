@@ -27,8 +27,9 @@ public class HyperionWorkUnitTests
     [Theory]
     [InlineData(4, 0)]    // before EarliestHourCentral
     [InlineData(5, 1)]
-    [InlineData(18, 1)]   // IntradayLastHourCentral
-    [InlineData(19, 0)]
+    [InlineData(18, 1)]
+    [InlineData(20, 1)]   // IntradayLastHourCentral
+    [InlineData(21, 0)]
     public void DailyProductionRunsOnlyInsideItsCentralHours(int hour, int expected) =>
         Assert.Equal(expected, Units("dailyproduction", new DateTime(2026, 12, 2, hour, 15, 0)).Count);
 

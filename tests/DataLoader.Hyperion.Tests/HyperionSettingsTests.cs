@@ -86,13 +86,22 @@ public class HyperionSettingsTests
     }
 
     [Fact]
-    public void TheLoaderShipsBuildOnly()
+    public void TheLoaderShipsScheduledAndWatched()
     {
+        // Go-live 2026-12-04: scheduled at :15, Central 05-20. Its own task/dispatcher row passes the
+        // loader name, so it stays out of EnabledLoaders. Watched with an 11-hour gap: the overnight
+        // 20:15 -> 05:15 gap is 9 h, plus two missed runs. 180-minute deadline: the Saturday
+        // ProductionByWell refresh re-reads 6 months (~15 min each) plus ShortTermForecast.
         using var doc = JsonDocument.Parse(File.ReadAllText(RepoPaths.AppSettings),
             new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
-        var enabled = doc.RootElement.GetProperty("Platform").GetProperty("EnabledLoaders")
-            .EnumerateArray().Select(e => e.GetString()).ToList();
+        var platform = doc.RootElement.GetProperty("Platform");
+        var enabled = platform.GetProperty("EnabledLoaders").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.DoesNotContain("Hyperion", enabled);
+
+        var watched = platform.GetProperty("Watchdog").GetProperty("Loaders").GetProperty("Hyperion");
+        Assert.Equal(11, watched.GetProperty("MaxGapHours").GetInt32());
+
+        Assert.Equal(180, platform.GetProperty("RunDeadlineMinutes").GetProperty("Hyperion").GetInt32());
     }
 
     [Fact]

@@ -49,7 +49,7 @@ internal sealed class HyperionSettings : LoaderSettingsBase
     public int EarliestHourCentral { get; set; } = 5;
 
     /// <summary>The last Central hour in which the intraday (DailyProduction) unit is built.</summary>
-    public int IntradayLastHourCentral { get; set; } = 18;
+    public int IntradayLastHourCentral { get; set; } = 20;
 
     /// <summary>
     /// Correction horizon for <see cref="HyperionMode.DailyWindow"/> endpoints:

@@ -203,7 +203,7 @@ the whole time. There is no partial/broken state for a scheduled task to hit.
 
 ### Loader dispatcher releases
 
-A release now carries `Platform:RunDeadlineMinutes` for all 24 loaders; they apply immediately, to Task Scheduler
+A release now carries `Platform:RunDeadlineMinutes` for all 25 loaders; they apply immediately, to Task Scheduler
 and manual runs too (lift one for a manual backfill with `DATALOADER_Platform__RunDeadlineMinutes__<Loader>=0` in
 that console; in PowerShell `$env:DATALOADER_Platform__RunDeadlineMinutes__EIA = '0'`). A release does not
 regenerate launchers, so `Dispatcher.cmd` must be created once on the server, before `\DLP\Dispatcher` is registered,

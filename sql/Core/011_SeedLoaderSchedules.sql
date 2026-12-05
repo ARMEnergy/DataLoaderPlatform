@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 011_SeedLoaderSchedules.sql
--- Schedule rows and cron lines for the 24 production loaders. INSERT-IF-MISSING:
+-- Schedule rows and cron lines for the 25 production loaders. INSERT-IF-MISSING:
 -- an existing row or cron line is never changed, so re-running is a no-op and
 -- edits made in the table after the first run survive.
 --
@@ -11,7 +11,9 @@
 -- No rows for PJM or MISO (build-only). GridStatusIO added 2026-12-02 at go-live
 -- (re-running this file adds only rows that are missing). Its cron line changed
 -- from '10 * * * *' the same day; prod was already seeded, so the change went in
--- by hand (sql/Core/hotfixes/2026-12-02_GridStatusIOCron.sql).
+-- by hand (sql/Core/hotfixes/2026-12-02_GridStatusIOCron.sql). Hyperion added
+-- 2026-12-04 at go-live: hourly at :15, Central 05-20 (dailies at 05:15, the
+-- hourly DailyProduction every run). Re-running adds only its rows.
 --
 -- 🔒 The owner reviews this before PROD. Requires 009 and 010.
 -- =============================================================================
@@ -35,6 +37,7 @@ INSERT @Seed (LoaderName, TaskName) VALUES
     ('EvolutionMarkets',  N'\DLP\Evolution Markets'),
     ('Genscape',          N'\DLP\Genscape'),
     ('GridStatusIO',      N'\DLP\GridStatusIO'),
+    ('Hyperion',          N'\DLP\Hyperion'),
     ('ICE',               N'\DLP\ICE'),
     ('IHSPointLogic',     N'\DLP\IHS PointLogic'),
     ('IIR',               N'\DLP\IIR'),
@@ -68,6 +71,7 @@ INSERT @Cron (LoaderName, CronExpression) VALUES
     ('EvolutionMarkets',  '0 0-2 * * *'),
     ('Genscape',          '10 8 * * *'),
     ('GridStatusIO',      '10 0,3,6,9,12,14,15,18,21 * * *'),
+    ('Hyperion',          '15 5-20 * * *'),
     ('ICE',               '3,33 15-19 * * 1-5'),
     ('ICE',               '3 20 * * 1-5'),
     ('ICE',               '30 21 * * 1-5'),

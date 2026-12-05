@@ -1,6 +1,6 @@
 # Loader dispatcher runbook
 
-How the loader dispatcher works, how the owner moves the 24 scheduled loaders onto it, and what to do when it misbehaves.
+How the loader dispatcher works, how the owner moves the 25 scheduled loaders onto it, and what to do when it misbehaves.
 Spec: `docs/superpowers/specs/2026-11-27-loader-dispatcher-design.md`. Watchdog signals:
 `docs/runbooks/watchdog-findings.md` ("DISPATCHER_SILENT and DISPATCH_FAILED"). Deploy mechanics:
 `docs/runbooks/deployment.md`.
@@ -303,7 +303,7 @@ on-demand reruns.
 ## 11. Run deadlines
 
 - Rule: `max(30, ceil-to-15(2 x the slowest successful run in 90 days))` minutes; IHSPointLogic keeps its deliberate 50.
-  Shipped in `src/DataLoader.Host/appsettings.json` under `Platform:RunDeadlineMinutes` for all 24 loaders.
+  Shipped in `src/DataLoader.Host/appsettings.json` under `Platform:RunDeadlineMinutes` for all 25 loaders.
 - The deadline is measured from the start of the host run and cancels the loader itself (an ordinary closed failure,
   with the failure email). A dispatcher-started run is also killed at deadline + `AdditionalProcessesTimeoutSeconds`
   (30 minutes) + 15 minutes, fixed when it launches (`core.LoaderRunRequest.KillAfterAt`); a config change does not
