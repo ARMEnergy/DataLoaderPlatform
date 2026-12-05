@@ -199,6 +199,28 @@ Two-digit years are widened to `20yy` before parsing
 (`EoxCsv.ExpandTwoDigitYear`) — see `docs/apis/EOX.md` §3.3 for the 1950 trap this
 avoids.
 
+### 3.5 ⚠ Location-code remap: WTI 1st Line is `EP` in the file, `A1` everywhere else
+
+EOX publishes `Financial_WTI 1st Line` as `EP`. Every consumer knows it as `A1`:
+`dbo.CrudeOil` holds 188k `A1` rows and no `EP`, and Mako's `armor`/`fundamentals`
+readers look up `market_code`. `EoxLocationRemap` rewrites the row in the reader,
+before the merge, to `LocationCode = 'A1'` and `Code = yyyyMMdd_A1_<TimeKey>`.
+
+**The rename must happen before the merge, never after it.** It used to be post-run
+step 19 (`EOX.arm.wti_1st_line_code`, a copy of the legacy `dbo.wti_1st_line_code`),
+an `UPDATE` of `LocationCode`. `LocationCode` is in the primary key, and the loader
+re-reads 30 days every run, so each run re-inserted `EP` beside the renamed `A1`. The
+`UPDATE` then hit a PK violation on every run from ~2026-10-01. Steps 20 and 21 kept
+succeeding, so for two months Mako got WTI 1st Line as `EP` and no `A1` after
+2026-09-28, while every run reported success. Repair:
+`sql/EOX/hotfixes/2026-12-03_WtiFirstLineToA1.sql`, which also disables step 19.
+
+**`Code` is zero-padded, unlike the legacy proc's `CONCAT(YEAR, MONTH, DAY, …)`.**
+That form is ambiguous: 2026-01-12 and 2026-11-02 both give `2026112_A1_C01`. `code` is
+the primary key of `Mako.vendor.eox_raw_oil`, so the ambiguity would eventually fail
+the Mako merge. Mako rows already stored keep their unpadded codes: `merge_eox` matches
+on (date, location code, time key) and never updates `code`.
+
 ---
 
 ## 4. Loading

@@ -248,6 +248,9 @@ public sealed class EoxSourceReader : ISourceReader<EoxWorkUnit, EoxRow>
             if (curveDateOrdinal >= 0 && values[curveDateOrdinal] is DateTime actual && actual != expectedCurveDate)
                 curveDateMismatch++;
 
+            // Rename before the merge so the row lands under its final key (see EoxLocationRemap).
+            EoxLocationRemap.Apply(feed, values);
+
             rows.Add(new EoxRow(values));
         }
 
