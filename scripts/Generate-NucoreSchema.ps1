@@ -3,7 +3,7 @@
     Generates the NUCORE column contract: the C# descriptor file and all four .sql files.
 
 .DESCRIPTION
-    NUCORE lands 481 columns across seven tables. Each column has to appear, in the SAME
+    NUCORE lands 655 columns across ten tables. Each column has to appear, in the SAME
     ORDER and with the SAME TYPE, in four places:
 
         1. dbo.<Table>                       (sql/NUCORE/001)
@@ -236,6 +236,74 @@ $Endpoints = @(
         KeyColumns    = @('systemDate','prsSpecId','tradeMonth','startFlowDate','localStartFlowHour')
         ScopeColumns  = @()
         ClusterColumns = @()
+    },
+    [ordered]@{
+        Name          = 'CurveScalars'
+        Dto           = 'CurveScalarsViewDto'
+        Path          = '/Integration/api/risk/CurveScalars/Get'
+        # A single SystemDate. Omitted, it answers with the latest system date (698 rows on
+        # 2026-12-08) rather than an error - the same trap as the other single-date endpoints,
+        # so the row's echoed systemDate must be asserted against the requested one.
+        # Weekends answer 200 with zero rows; history starts between 2024-11-01 (empty) and
+        # 2025-01-02 (148 rows).
+        DateParam     = 'SystemDate'
+        DateColumn    = 'SystemDate'
+        Partition     = 'Date'
+        WriteMode     = 'Merge'
+        # Verified UNIQUE 2026-12-08 over FIVE complete days (148 / 138 / 138 / 598 / 698
+        # rows, 1,720 total) spanning 2025-01 to 2026-12, each reconciling against the
+        # envelope's totalRecords. systemDate leads the key, so the union is unique too.
+        # curveScalarDef (Weekday / Weekend/Holidays) is load-bearing: without it every
+        # row collides with exactly one other (860 groups).
+        KeyColumns    = @('systemDate','tradeMonth','curveScalarType','curveScalarDef')
+        ScopeColumns  = @()
+        ClusterColumns = @()
+    },
+    [ordered]@{
+        Name          = 'RtHourlyPositions'
+        Dto           = 'RtHourlyPositionsDto'
+        Path          = '/Integration/api/risk/RtHourlyPositions/Get'
+        # Sent as FlowDateFrom / FlowDateTo. There is NO system date: this is the CURRENT
+        # position per flow hour, so a flow date's rows change as trades are booked,
+        # amended or settle (realizedFlag N -> Y). Flow dates run from 2025-07-01 to
+        # 2030-02-28 (3,639,241 rows in total on 2026-12-08).
+        DateParam     = 'FlowDate'
+        DateColumn    = 'FlowDate'
+        Partition     = 'Date'
+        # ⚠ NO natural key exists. Over 11 complete flow days (10,822 rows, both 2026 DST
+        # days included) (pdThTradeId, detailId, flowDate, hour) has 375 colliding groups,
+        # and they are NOT exact duplicates: 186 differ only in amount, 72 in
+        # direction/productSpec, 15 also in actualQuantity. De-duplicating would destroy
+        # real positions. The DST fall-back day also repeats hour '0200' with nothing to
+        # tell the two apart. So a flow date is replaced wholesale.
+        WriteMode     = 'ReplaceByDate'
+        KeyColumns    = @()
+        ScopeColumns  = @('flowDate')
+        ClusterColumns = @('FlowDate','PdThTradeId','Hour')
+    },
+    [ordered]@{
+        Name          = 'TradeBlotterView'
+        Dto           = 'TradeBlotterDto'
+        Path          = '/Integration/api/risk/TradeBlotterView/Get'
+        # Sent as TradeDateFrom / TradeDateTo. Omitted, it answers with the current month.
+        # The whole history is small (9,914 trades from 2025-01-01 to 2026-12-08), but every
+        # row is a CURRENT-STATE snapshot - status, mktPrice, ttlPnl, percOfMkt move daily.
+        DateParam     = 'TradeDate'
+        DateColumn    = 'TradeDate'
+        Partition     = 'Date'
+        # tradeId looks like a key and is NOT one: over the COMPLETE population (9,914
+        # rows) 73 tradeIds appear 2 or 3 times (178 rows). Every one of those groups is
+        # byte-identical today, but betting a primary key on that is the PnlExplain /
+        # PositionDetails mistake, so a trade date is replaced wholesale instead.
+        WriteMode     = 'ReplaceByDate'
+        KeyColumns    = @()
+        ScopeColumns  = @('tradeDate')
+        ClusterColumns = @('TradeDate','TradeId')
+        # Nested collections and one nested object, all EMPTY / null in all 9,914 rows of
+        # the complete population, so there is nothing to size or model. positionDetails
+        # would duplicate the PositionDetails endpoint anyway. The reader must FAIL a unit
+        # if any of these arrives populated, rather than drop it silently.
+        ExcludedProperties = @('significantNewTradeViolations','tradeAnomalyAlerts','positionDetails','tradeAttributeValues','doddFrankAttributes')
     }
 )
 
@@ -295,7 +363,11 @@ function Get-VarcharSize([int] $observedMax, [bool] $neverPopulated) {
     if ($observedMax -le 50)  { return 200 }
     if ($observedMax -le 100) { return 400 }
     if ($observedMax -le 250) { return 1000 }
-    return 4000
+    # TradeBlotterView.pricing reaches 4,941 chars (a multi-leg pricing description), past
+    # VARCHAR(4000). The cut-over at 2000 leaves every column that already lands in 4000
+    # where it is (none observed above 250 when this tier was added).
+    if ($observedMax -le 2000) { return 4000 }
+    return 'MAX'
 }
 
 # Byte cost of one column inside an index key, for the 900-byte check.
@@ -335,8 +407,16 @@ function Resolve-Columns($endpoint) {
 
     $columns = New-Object System.Collections.Generic.List[object]
 
+    $excluded = if ($endpoint.Contains('ExcludedProperties')) { @($endpoint.ExcludedProperties) } else { @() }
+    foreach ($x in $excluded) {
+        if (-not ($dto.properties.PSObject.Properties.Name -contains $x)) {
+            throw "$($endpoint.Name): excluded property '$x' is not a property of $($endpoint.Dto)"
+        }
+    }
+
     foreach ($p in $dto.properties.PSObject.Properties) {
         $json = $p.Name
+        if ($json -in $excluded) { continue }
         $t    = if ($p.Value.PSObject.Properties.Name -contains 'type')     { $p.Value.type }     else { $null }
         $fmt  = if ($p.Value.PSObject.Properties.Name -contains 'format')   { $p.Value.format }   else { $null }
         $nul  = if ($p.Value.PSObject.Properties.Name -contains 'nullable') { [bool]$p.Value.nullable } else { $false }
@@ -350,8 +430,16 @@ function Resolve-Columns($endpoint) {
         $keyOrdinal = if ($isKey) { $keySet[$json] } else { 0 }
 
         if ($null -eq $t) {
-            # `recordState` is the only property the vendor declares without a type; it is an
-            # enum $ref and arrives as a small integer (constant 0 in every row observed).
+            # A property without a type is a $ref. `recordState` is one - an integer ENUM
+            # (constant 0 in every row observed) - and lands as INT. Any other $ref must be
+            # an integer enum too, or it is a nested OBJECT (TradeBlotterDto's
+            # doddFrankAttributes) that silently becoming an INT column would hide.
+            $ref = if ($p.Value.PSObject.Properties.Name -contains '$ref') { $p.Value.'$ref' } else { $null }
+            $target = if ($ref) { $spec.components.schemas.($ref.Split('/')[-1]) } else { $null }
+            $isIntEnum = $target -and ($target.PSObject.Properties.Name -contains 'enum') -and $target.type -eq 'integer'
+            if (-not $isIntEnum) {
+                throw "$($endpoint.Name).$json is a `$ref to '$ref', which is not an integer enum. Model it or add it to ExcludedProperties."
+            }
             $sqlType = 'INT'; $clr = 'int'; $kind = 'Int32'
         }
         elseif ($t -eq 'string' -and $fmt -eq 'date-time') {

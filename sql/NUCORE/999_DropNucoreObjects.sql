@@ -22,6 +22,9 @@ DROP PROCEDURE IF EXISTS [dbo].[usp_MergePositionDetails];
 DROP PROCEDURE IF EXISTS [dbo].[usp_MergeVolatilities];
 DROP PROCEDURE IF EXISTS [dbo].[usp_MergeSettlementPublicationIndexPrices];
 DROP PROCEDURE IF EXISTS [dbo].[usp_MergeProductSpecCurves];
+DROP PROCEDURE IF EXISTS [dbo].[usp_MergeCurveScalars];
+DROP PROCEDURE IF EXISTS [dbo].[usp_MergeRtHourlyPositions];
+DROP PROCEDURE IF EXISTS [dbo].[usp_MergeTradeBlotterView];
 DROP PROCEDURE IF EXISTS [dbo].[usp_GetPositionDetailsWatermark];
 GO
 
@@ -32,6 +35,9 @@ DROP TYPE IF EXISTS [dbo].[PositionDetailsType];
 DROP TYPE IF EXISTS [dbo].[VolatilitiesType];
 DROP TYPE IF EXISTS [dbo].[SettlementPublicationIndexPricesType];
 DROP TYPE IF EXISTS [dbo].[ProductSpecCurvesType];
+DROP TYPE IF EXISTS [dbo].[CurveScalarsType];
+DROP TYPE IF EXISTS [dbo].[RtHourlyPositionsType];
+DROP TYPE IF EXISTS [dbo].[TradeBlotterViewType];
 GO
 
 DROP TABLE IF EXISTS [dbo].[VarResults];
@@ -41,5 +47,8 @@ DROP TABLE IF EXISTS [dbo].[PositionDetails];
 DROP TABLE IF EXISTS [dbo].[Volatilities];
 DROP TABLE IF EXISTS [dbo].[SettlementPublicationIndexPrices];
 DROP TABLE IF EXISTS [dbo].[ProductSpecCurves];
+DROP TABLE IF EXISTS [dbo].[CurveScalars];
+DROP TABLE IF EXISTS [dbo].[RtHourlyPositions];
+DROP TABLE IF EXISTS [dbo].[TradeBlotterView];
 GO
 

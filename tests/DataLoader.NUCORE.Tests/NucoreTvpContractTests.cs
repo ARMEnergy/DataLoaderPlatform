@@ -190,7 +190,8 @@ public class NucoreTvpContractTests
     public void EveryReplaceProcedureDeletesOnlyTheScopesInItsBatch()
     {
         var replacing = NucoreDescriptors.All.Where(e => e.IsReplaceMode).ToList();
-        Assert.Equal(3, replacing.Count);
+        // PositionSummary, PnlExplain, PositionDetails, RtHourlyPositions, TradeBlotterView.
+        Assert.Equal(5, replacing.Count);
 
         foreach (var endpoint in replacing)
         {

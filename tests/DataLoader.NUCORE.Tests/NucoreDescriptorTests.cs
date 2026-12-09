@@ -12,9 +12,9 @@ public class NucoreDescriptorTests
     public void RegistryValidates() => NucoreDescriptors.Validate();
 
     [Fact]
-    public void AllSevenEndpointsArePresent()
+    public void AllTenEndpointsArePresent()
     {
-        Assert.Equal(7, NucoreDescriptors.All.Count);
+        Assert.Equal(10, NucoreDescriptors.All.Count);
 
         foreach (var name in new[]
                  {
@@ -22,7 +22,10 @@ public class NucoreDescriptorTests
                      NucoreDescriptors.PnlExplain, NucoreDescriptors.PositionDetails,
                      NucoreDescriptors.Volatilities,
                      NucoreDescriptors.SettlementPublicationIndexPrices,
-                     NucoreDescriptors.ProductSpecCurves
+                     NucoreDescriptors.ProductSpecCurves,
+                     NucoreDescriptors.CurveScalars,
+                     NucoreDescriptors.RtHourlyPositions,
+                     NucoreDescriptors.TradeBlotterView
                  })
             Assert.NotNull(NucoreDescriptors.Find(name));
     }
@@ -40,6 +43,10 @@ public class NucoreDescriptorTests
         Assert.Equal(15,  NucoreDescriptors.Find("Volatilities")!.Columns.Count);
         Assert.Equal(20,  NucoreDescriptors.Find("SettlementPublicationIndexPrices")!.Columns.Count);
         Assert.Equal(25,  NucoreDescriptors.Find("ProductSpecCurves")!.Columns.Count);
+        Assert.Equal(52,  NucoreDescriptors.Find("CurveScalars")!.Columns.Count);
+        Assert.Equal(54,  NucoreDescriptors.Find("RtHourlyPositions")!.Columns.Count);
+        // 73 vendor properties minus the 5 always-empty nested ones (UnmodelledProperties).
+        Assert.Equal(68,  NucoreDescriptors.Find("TradeBlotterView")!.Columns.Count);
     }
 
     /// <summary>
@@ -106,6 +113,10 @@ public class NucoreDescriptorTests
     [InlineData("PositionSummary", "ReplaceByDate",  new[] { "SystemDate" })]
     [InlineData("PnlExplain",      "ReplaceByDate",  new[] { "CurDate" })]
     [InlineData("PositionDetails", "ReplaceByScope", new[] { "TradeMonth", "SystemDate" })]
+    // 375 colliding groups over 11 complete flow days, differing in amount/quantity/product.
+    [InlineData("RtHourlyPositions", "ReplaceByDate", new[] { "FlowDate" })]
+    // 73 tradeIds repeat (byte-identical) over the complete 9,914-trade population.
+    [InlineData("TradeBlotterView",  "ReplaceByDate", new[] { "TradeDate" })]
     public void KeylessEndpointsAreReplacedOverTheirScope(
         string endpointName, string expectedMode, string[] expectedScope)
     {
@@ -130,6 +141,8 @@ public class NucoreDescriptorTests
     // BeginningUtc is load-bearing: LocalTime repeats on a DST fall-back day (2026-11-01).
     [InlineData("SettlementPublicationIndexPrices", new[] { "LocalTime", "BeginningUtc", "SpiSettlementPublicationIndexId", "SpifSettlementPublicationIndexFrequencyId" })]
     [InlineData("ProductSpecCurves", new[] { "SystemDate", "PrsSpecId", "TradeMonth", "StartFlowDate", "LocalStartFlowHour" })]
+    // 5 complete days, 1,720 rows (148 / 138 / 138 / 598 / 698), 2025-01 -> 2026-12.
+    [InlineData("CurveScalars", new[] { "SystemDate", "TradeMonth", "CurveScalarType", "CurveScalarDef" })]
     public void OnlyKeysVerifiedOverCompletePopulationsSurvive(string endpointName, string[] expected)
     {
         // Re-verified over COMPLETE days, not samples:
@@ -162,7 +175,7 @@ public class NucoreDescriptorTests
             .ToArray();
 
         Assert.Equal(
-            new[] { "ProductSpecCurves", "SettlementPublicationIndexPrices", "VarResults", "Volatilities" },
+            new[] { "CurveScalars", "ProductSpecCurves", "SettlementPublicationIndexPrices", "VarResults", "Volatilities" },
             merging);
     }
 
@@ -252,14 +265,86 @@ public class NucoreDescriptorTests
     /// without counting rows.
     /// </summary>
     [Fact]
-    public void OnlySettlementPublicationIndexPricesPublishesOnWeekends()
+    public void OnlyTheEndpointsWithWeekendDataOptOutOfTheWeekendSkip()
     {
+        // SPIP: full settlement days on Sat/Sun. RtHourlyPositions: power flows every day.
+        // TradeBlotterView: 41 of 9,914 trades carry a weekend trade date.
         var weekendPublishers = NucoreDescriptors.All
             .Where(e => e.PublishesOnWeekends)
             .Select(e => e.Name)
+            .OrderBy(x => x, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(new[] { "SettlementPublicationIndexPrices" }, weekendPublishers);
+        Assert.Equal(
+            new[] { "RtHourlyPositions", "SettlementPublicationIndexPrices", "TradeBlotterView" },
+            weekendPublishers);
+    }
+
+    /// <summary>
+    /// TradeBlotterView rows are CURRENT state - P&amp;L, market price and status move daily
+    /// for every open trade - so none of its dates may ever settle. Nothing else is like it.
+    /// </summary>
+    [Fact]
+    public void OnlyTheTradeBlotterIsAlwaysHot()
+    {
+        Assert.Equal(
+            new[] { "TradeBlotterView" },
+            NucoreDescriptors.All.Where(e => e.AlwaysHot).Select(e => e.Name).ToArray());
+    }
+
+    /// <summary>
+    /// RtHourlyPositions runs years ahead (2030-02-28 on 2026-12-08) and the horizon moves
+    /// as trades are booked, so the window follows the vendor's latest flow date.
+    /// </summary>
+    [Fact]
+    public void OnlyRtHourlyPositionsTakesItsHorizonFromTheVendor()
+    {
+        Assert.Equal(
+            new[] { "RtHourlyPositions" },
+            NucoreDescriptors.All.Where(e => e.ForwardHorizonFromVendor).Select(e => e.Name).ToArray());
+
+        var endpoint = NucoreDescriptors.Find("RtHourlyPositions")!;
+        Assert.Equal("flowDate", endpoint.DateColumnJsonName);
+        Assert.True(endpoint.MinSettledAfterDays >= 10);
+    }
+
+    /// <summary>
+    /// The properties the generator leaves out of the table and the properties the reader
+    /// asserts empty must be the SAME list - a name in one and not the other is either a
+    /// column that is asserted empty or data that is dropped without the guard.
+    /// </summary>
+    [Fact]
+    public void UnmodelledPropertiesMatchTheGeneratorsExclusions()
+    {
+        var script = File.ReadAllText(Path.Combine(RepoRoot(), "scripts", "Generate-NucoreSchema.ps1"));
+
+        foreach (var endpoint in NucoreDescriptors.All)
+        {
+            var block = System.Text.RegularExpressions.Regex.Match(
+                script,
+                $@"Name\s*=\s*'{endpoint.Name}'(?<body>.*?)\n\s*\}}",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(block.Success, $"No generator block for {endpoint.Name}.");
+
+            var excluded = System.Text.RegularExpressions.Regex.Match(
+                block.Groups["body"].Value, @"ExcludedProperties\s*=\s*@\((?<list>[^)]*)\)");
+            var fromScript = excluded.Success
+                ? System.Text.RegularExpressions.Regex.Matches(excluded.Groups["list"].Value, "'([^']+)'")
+                    .Select(m => m.Groups[1].Value).OrderBy(x => x, StringComparer.Ordinal).ToArray()
+                : Array.Empty<string>();
+
+            Assert.Equal(
+                fromScript,
+                endpoint.UnmodelledProperties.OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        }
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "DataLoaderPlatform.sln")))
+            dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("Repository root not found.");
     }
 
     /// <summary>
@@ -311,6 +396,9 @@ public class NucoreDescriptorTests
     [InlineData("Volatilities",                    "SingleDate")]
     [InlineData("SettlementPublicationIndexPrices","DateTimeRange")]
     [InlineData("ProductSpecCurves",               "DateRange")]
+    [InlineData("CurveScalars",                    "SingleDate")]
+    [InlineData("RtHourlyPositions",               "DateRange")]
+    [InlineData("TradeBlotterView",                "DateRange")]
     public void EachEndpointDeclaresTheDateShapeTheVendorActuallyAccepts(
         string endpointName, string expectedStyle)
     {

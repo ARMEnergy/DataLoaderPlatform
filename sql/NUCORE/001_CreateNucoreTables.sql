@@ -636,3 +636,247 @@ BEGIN
 END
 GO
 
+-- ------------------------------------------------------------------------------------
+-- CurveScalars  (52 vendor columns)
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[CurveScalars]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[CurveScalars]
+    (
+        [SystemDate] DATETIME2(7) NOT NULL,
+        [TradeMonth] VARCHAR(50) NOT NULL,
+        [CurveScalarType] VARCHAR(50) NOT NULL,
+        [CurveScalarDef] VARCHAR(100) NOT NULL,
+        [He1] DECIMAL(28,12) NULL,
+        [PriorHe1] DECIMAL(28,12) NULL,
+        [He2] DECIMAL(28,12) NULL,
+        [PriorHe2] DECIMAL(28,12) NULL,
+        [He3] DECIMAL(28,12) NULL,
+        [PriorHe3] DECIMAL(28,12) NULL,
+        [He4] DECIMAL(28,12) NULL,
+        [PriorHe4] DECIMAL(28,12) NULL,
+        [He5] DECIMAL(28,12) NULL,
+        [PriorHe5] DECIMAL(28,12) NULL,
+        [He6] DECIMAL(28,12) NULL,
+        [PriorHe6] DECIMAL(28,12) NULL,
+        [He7] DECIMAL(28,12) NULL,
+        [PriorHe7] DECIMAL(28,12) NULL,
+        [He8] DECIMAL(28,12) NULL,
+        [PriorHe8] DECIMAL(28,12) NULL,
+        [He9] DECIMAL(28,12) NULL,
+        [PriorHe9] DECIMAL(28,12) NULL,
+        [He10] DECIMAL(28,12) NULL,
+        [PriorHe10] DECIMAL(28,12) NULL,
+        [He11] DECIMAL(28,12) NULL,
+        [PriorHe11] DECIMAL(28,12) NULL,
+        [He12] DECIMAL(28,12) NULL,
+        [PriorHe12] DECIMAL(28,12) NULL,
+        [He13] DECIMAL(28,12) NULL,
+        [PriorHe13] DECIMAL(28,12) NULL,
+        [He14] DECIMAL(28,12) NULL,
+        [PriorHe14] DECIMAL(28,12) NULL,
+        [He15] DECIMAL(28,12) NULL,
+        [PriorHe15] DECIMAL(28,12) NULL,
+        [He16] DECIMAL(28,12) NULL,
+        [PriorHe16] DECIMAL(28,12) NULL,
+        [He17] DECIMAL(28,12) NULL,
+        [PriorHe17] DECIMAL(28,12) NULL,
+        [He18] DECIMAL(28,12) NULL,
+        [PriorHe18] DECIMAL(28,12) NULL,
+        [He19] DECIMAL(28,12) NULL,
+        [PriorHe19] DECIMAL(28,12) NULL,
+        [He20] DECIMAL(28,12) NULL,
+        [PriorHe20] DECIMAL(28,12) NULL,
+        [He21] DECIMAL(28,12) NULL,
+        [PriorHe21] DECIMAL(28,12) NULL,
+        [He22] DECIMAL(28,12) NULL,
+        [PriorHe22] DECIMAL(28,12) NULL,
+        [He23] DECIMAL(28,12) NULL,
+        [PriorHe23] DECIMAL(28,12) NULL,
+        [He24] DECIMAL(28,12) NULL,
+        [PriorHe24] DECIMAL(28,12) NULL,
+        [FileLogId]     BIGINT NULL,
+        [ModifiedAtUtc] DATETIME2(3) NOT NULL CONSTRAINT [DF_CurveScalars_ModifiedAtUtc] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_CurveScalars] PRIMARY KEY CLUSTERED ([SystemDate], [TradeMonth], [CurveScalarType], [CurveScalarDef])
+    );
+END
+GO
+
+-- ------------------------------------------------------------------------------------
+-- RtHourlyPositions  (54 vendor columns)
+--
+-- No trustworthy natural key exists for this feed, so rows are REPLACED per
+-- (FlowDate) rather than merged: the proc DELETEs every row for the scopes
+-- present in the batch and re-INSERTs. The identity column exists only so the table
+-- has a primary key; it carries no business meaning and is NOT stable across reloads,
+-- so nothing downstream may join on it.
+--
+-- ModifiedAtUtc therefore means 'when this scope was last loaded', not 'when this row
+-- last changed' - there is no row identity to track change against.
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[RtHourlyPositions]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[RtHourlyPositions]
+    (
+        [RtHourlyPositionsId]        BIGINT IDENTITY(1,1) NOT NULL,
+        [EntityName] VARCHAR(100) NULL,
+        [PdThTradeId] INT NOT NULL,
+        [TradeId] INT NULL,
+        [RealizedFlag] VARCHAR(50) NULL,
+        [DetailId] INT NOT NULL,
+        [TradeMonth] VARCHAR(50) NULL,
+        [FlowDate] DATETIME2(7) NOT NULL,
+        [FlowDateOnly] VARCHAR(50) NULL,
+        [Hour] VARCHAR(50) NULL,
+        [DayType] VARCHAR(100) NULL,
+        [TradeStatus] VARCHAR(50) NULL,
+        [IntercompanyTradeFlag] VARCHAR(50) NULL,
+        [WhatIfFlag] VARCHAR(50) NULL,
+        [CCounterpartyId] INT NOT NULL,
+        [CShortName] VARCHAR(100) NULL,
+        [CLegalName] VARCHAR(200) NULL,
+        [CIleId] INT NOT NULL,
+        [IleShortName] VARCHAR(50) NULL,
+        [IleLegalName] VARCHAR(100) NULL,
+        [Direction] VARCHAR(50) NULL,
+        [ItInstrumentTypeId] INT NOT NULL,
+        [InstrumentType] VARCHAR(50) NULL,
+        [PriceType] VARCHAR(100) NULL,
+        [TbTradeBookId] INT NOT NULL,
+        [TradeBook] VARCHAR(100) NULL,
+        [SStrategyId] INT NULL,
+        [TsTradeSourceId] INT NOT NULL,
+        [TradeSource] VARCHAR(50) NULL,
+        [AreaName] VARCHAR(100) NULL,
+        [PrsSpecId] INT NOT NULL,
+        [ProdProductID] INT NOT NULL,
+        [ProductSpec] VARCHAR(100) NULL,
+        [Product] VARCHAR(100) NULL,
+        [TradeDate] DATETIME2(7) NOT NULL,
+        [ActualQuantity] DECIMAL(28,12) NOT NULL,
+        [Amount] DECIMAL(28,12) NOT NULL,
+        [VuVolumetricUnitId] INT NOT NULL,
+        [VolumetricUnit] VARCHAR(50) NULL,
+        [PsCurrencySpecId] INT NOT NULL,
+        [Currency] VARCHAR(50) NULL,
+        [ParentInstrumentTypeId] INT NOT NULL,
+        [ParentInstrumentType] VARCHAR(255) NULL,
+        [PowerLocationId] INT NOT NULL,
+        [LocationName] VARCHAR(255) NULL,
+        [InstrumentSubTypeId] INT NOT NULL,
+        [InstrumentSubType] VARCHAR(50) NULL,
+        [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
+        [ModifiedBy] INT NOT NULL,
+        [CreatedBy] INT NOT NULL,
+        [ModifiedAt] DATETIMEOFFSET(7) NOT NULL,
+        [OriginalModifiedAt] DATETIMEOFFSET(7) NOT NULL,
+        [RecordState] INT NOT NULL,
+        [Guid] UNIQUEIDENTIFIER NOT NULL,
+        [Id] BIGINT NOT NULL,
+        [FileLogId]     BIGINT NULL,
+        [ModifiedAtUtc] DATETIME2(3) NOT NULL CONSTRAINT [DF_RtHourlyPositions_ModifiedAtUtc] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_RtHourlyPositions] PRIMARY KEY NONCLUSTERED ([RtHourlyPositionsId])
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'CIX_RtHourlyPositions' AND object_id = OBJECT_ID(N'[dbo].[RtHourlyPositions]'))
+    CREATE CLUSTERED INDEX [CIX_RtHourlyPositions] ON [dbo].[RtHourlyPositions] ([FlowDate], [PdThTradeId], [Hour]);
+GO
+
+-- ------------------------------------------------------------------------------------
+-- TradeBlotterView  (68 vendor columns)
+--
+-- No trustworthy natural key exists for this feed, so rows are REPLACED per
+-- (TradeDate) rather than merged: the proc DELETEs every row for the scopes
+-- present in the batch and re-INSERTs. The identity column exists only so the table
+-- has a primary key; it carries no business meaning and is NOT stable across reloads,
+-- so nothing downstream may join on it.
+--
+-- ModifiedAtUtc therefore means 'when this scope was last loaded', not 'when this row
+-- last changed' - there is no row identity to track change against.
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[TradeBlotterView]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[TradeBlotterView]
+    (
+        [TradeBlotterViewId]        BIGINT IDENTITY(1,1) NOT NULL,
+        [CreatedBy] INT NOT NULL,
+        [CreatedAt] DATETIMEOFFSET(7) NOT NULL,
+        [ModifiedBy] INT NOT NULL,
+        [ModifiedAt] DATETIMEOFFSET(7) NOT NULL,
+        [OriginalModifiedAt] DATETIMEOFFSET(7) NOT NULL,
+        [RecordState] INT NOT NULL,
+        [Guid] UNIQUEIDENTIFIER NOT NULL,
+        [Id] BIGINT NOT NULL,
+        [EntityName] VARCHAR(100) NULL,
+        [TradeId] INT NOT NULL,
+        [TradeStatus] VARCHAR(50) NULL,
+        [ParentTradeId] INT NOT NULL,
+        [IntercompanyTradeFlag] VARCHAR(50) NULL,
+        [WhatIfFlag] BIT NOT NULL,
+        [ExtTradeId] VARCHAR(400) NULL,
+        [ClearingAccount] VARCHAR(50) NULL,
+        [CIleId] INT NOT NULL,
+        [IleLegalName] VARCHAR(200) NULL,
+        [IleShortName] VARCHAR(200) NULL,
+        [CCounterpartyId] INT NOT NULL,
+        [CpartyLegalName] VARCHAR(200) NULL,
+        [CpartyShortName] VARCHAR(200) NULL,
+        [StartDate] DATETIME2(7) NOT NULL,
+        [EndDate] DATETIME2(7) NOT NULL,
+        [TradeDate] DATETIME2(7) NOT NULL,
+        [ApuTraderId] INT NOT NULL,
+        [Trader] VARCHAR(100) NULL,
+        [CcContactId] INT NOT NULL,
+        [CprtyContact] VARCHAR(100) NULL,
+        [Direction] VARCHAR(50) NULL,
+        [ItInstrumentTypeId] INT NOT NULL,
+        [InstrumentType] VARCHAR(100) NULL,
+        [Comments] VARCHAR(400) NULL,
+        [InternalNotes] VARCHAR(255) NULL,
+        [InstrumentSubType] VARCHAR(100) NULL,
+        [FinPhysFlag] VARCHAR(50) NULL,
+        [CrtContractId] INT NULL,
+        [ContractName] VARCHAR(100) NULL,
+        [TbTradeBookId] INT NOT NULL,
+        [TradeBook] VARCHAR(100) NULL,
+        [SStrategyId] INT NULL,
+        [Strategy] VARCHAR(100) NULL,
+        [TsTradeSourceId] INT NOT NULL,
+        [TradeSource] VARCHAR(50) NULL,
+        [Icon] VARCHAR(50) NULL,
+        [ServiceLevel] VARCHAR(100) NULL,
+        [PowerTradeType] VARCHAR(50) NULL,
+        [EnergySource] VARCHAR(255) NULL,
+        [IsRenewableSource] BIT NOT NULL,
+        [ReceivedFlag] BIT NOT NULL,
+        [PowerMarketArea] VARCHAR(100) NULL,
+        [Product] VARCHAR(200) NULL,
+        [Pricing] VARCHAR(MAX) NULL,
+        [TtlActualQuantity] DECIMAL(28,12) NOT NULL,
+        [TtlAmount] DECIMAL(28,12) NOT NULL,
+        [FloatingPrice] VARCHAR(200) NULL,
+        [ProductCode] VARCHAR(50) NULL,
+        [TtlPnl] DECIMAL(28,12) NOT NULL,
+        [PercOfMkt] DECIMAL(28,12) NOT NULL,
+        [OneMonthQuantity] DECIMAL(28,12) NOT NULL,
+        [TradeTenor] INT NOT NULL,
+        [TradeTerm] INT NOT NULL,
+        [TradeLeadTime] INT NOT NULL,
+        [WaPrice] DECIMAL(28,12) NOT NULL,
+        [MktPrice] DECIMAL(28,12) NULL,
+        [Quantity] DECIMAL(28,12) NULL,
+        [SignificantNewTradeAlert] BIT NOT NULL,
+        [TradeAnomalyAlert] BIT NOT NULL,
+        [FileLogId]     BIGINT NULL,
+        [ModifiedAtUtc] DATETIME2(3) NOT NULL CONSTRAINT [DF_TradeBlotterView_ModifiedAtUtc] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_TradeBlotterView] PRIMARY KEY NONCLUSTERED ([TradeBlotterViewId])
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'CIX_TradeBlotterView' AND object_id = OBJECT_ID(N'[dbo].[TradeBlotterView]'))
+    CREATE CLUSTERED INDEX [CIX_TradeBlotterView] ON [dbo].[TradeBlotterView] ([TradeDate], [TradeId]);
+GO
+

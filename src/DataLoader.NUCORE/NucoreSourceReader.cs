@@ -127,6 +127,8 @@ internal sealed class NucoreSourceReader
             {
                 rowsOnPage++;
 
+                EnsureUnmodelledPropertiesEmpty(element, unit);
+
                 var row = _builder.TryBuild(element, out var error);
                 if (row is null)
                 {
@@ -338,6 +340,89 @@ internal sealed class NucoreSourceReader
             success.ValueKind == JsonValueKind.False)
             throw new NucoreContractException(
                 $"{unit.DisplayName}: the response envelope reports success=false.");
+    }
+
+    /// <summary>
+    /// Fails the unit if a property the loader deliberately does not store arrives with
+    /// content. Those properties were empty across the complete population when they were
+    /// left out (<see cref="NucoreEndpoint.MustBeEmptyProperties"/>); a populated one means
+    /// the vendor started sending data this table cannot hold, and dropping it quietly is the
+    /// one outcome that must not happen.
+    /// </summary>
+    private void EnsureUnmodelledPropertiesEmpty(JsonElement element, NucoreWorkUnit unit)
+    {
+        foreach (var name in _endpoint.UnmodelledProperties)
+        {
+            if (!element.TryGetProperty(name, out var value)) continue;
+
+            var empty = value.ValueKind switch
+            {
+                JsonValueKind.Null => true,
+                JsonValueKind.Array => value.GetArrayLength() == 0,
+                _ => false
+            };
+
+            if (!empty)
+                throw new NucoreContractException(
+                    $"{unit.DisplayName}: '{name}' arrived populated ({value.ValueKind}). It is " +
+                    "not stored because it was empty across the whole population when the table " +
+                    "was designed; storing this row would silently drop that data. Model it in " +
+                    "scripts/Generate-NucoreSchema.ps1 (or a child table) before loading.");
+        }
+    }
+
+    /// <summary>
+    /// The latest date this endpoint holds on or after <paramref name="from"/>, or null when
+    /// it holds none. One <c>pageSize=1</c> request sorted newest-first. Used by
+    /// <see cref="NucoreEndpoint.ForwardHorizonFromVendor"/> so the forward window follows
+    /// the data rather than a constant.
+    /// </summary>
+    public async Task<DateTime?> ProbeLatestDateAsync(DateTime from, CancellationToken ct)
+    {
+        var uri = BuildHorizonProbeUri(from);
+        _logger.LogDebug("NUCORE horizon probe GET {Uri}", uri);
+
+        using var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct)
+                                        .ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException(
+                NucoreHttp.Redact($"NUCORE {_endpoint.Name}: horizon probe answered HTTP {(int)response.StatusCode}."),
+                null, response.StatusCode);
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, default, ct).ConfigureAwait(false);
+        var root = document.RootElement;
+
+        if (root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False)
+            throw new NucoreContractException($"{_endpoint.Name}: horizon probe reports success=false.");
+
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            throw new NucoreContractException($"{_endpoint.Name}: horizon probe response has no 'data' array.");
+
+        if (data.GetArrayLength() == 0) return null;
+
+        var json = _endpoint.DateColumnJsonName!;
+        if (!data[0].TryGetProperty(json, out var value) || value.ValueKind != JsonValueKind.String ||
+            !DateTime.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var latest))
+            throw new NucoreContractException(
+                $"{_endpoint.Name}: horizon probe row has no parseable '{json}'.");
+
+        return latest.Date;
+    }
+
+    internal string BuildHorizonProbeUri(DateTime from)
+    {
+        // To is far enough out that no booked trade can exceed it; the sort puts the newest
+        // date on the single row returned.
+        var query = new[]
+        {
+            "pageSize=1",
+            "page=1",
+            $"{_endpoint.DateParam}From={NucoreTime.FormatDate(from)}",
+            $"{_endpoint.DateParam}To=2099-12-31",
+            $"SortFields=-{_endpoint.DateColumnJsonName}"
+        };
+        return $"{_settings.BaseUrl.TrimEnd('/')}{_endpoint.Path}?{string.Join("&", query)}";
     }
 
     private bool EchoedDateMatches(NucoreRow row, DateTime requested, out DateTime echoed)

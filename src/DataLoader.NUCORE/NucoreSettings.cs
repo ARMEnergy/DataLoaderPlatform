@@ -246,6 +246,12 @@ internal sealed class NucoreSettings : LoaderSettingsBase
         NucoreDescriptors.PositionDetails,
         NucoreDescriptors.Volatilities,
         NucoreDescriptors.SettlementPublicationIndexPrices,
-        NucoreDescriptors.ProductSpecCurves
+        NucoreDescriptors.ProductSpecCurves,
+        // ⚠ Added 2026-12-08. The config binder APPENDS appsettings' list to this one, so
+        // these run as soon as the release that carries them is live - deploy their SQL
+        // (sql/NUCORE 001 -> 002 -> 003) BEFORE that release. docs/design/NUCORE.md §6.
+        NucoreDescriptors.CurveScalars,
+        NucoreDescriptors.RtHourlyPositions,
+        NucoreDescriptors.TradeBlotterView
     };
 }

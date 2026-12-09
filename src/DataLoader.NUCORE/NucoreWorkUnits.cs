@@ -65,11 +65,19 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
         _logger = logger;
     }
 
-    public Task<IReadOnlyList<NucoreWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context)
+    public Task<IReadOnlyList<NucoreWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context) =>
+        GetWorkUnitsAsync(context, vendorHorizon: null);
+
+    /// <param name="vendorHorizon">
+    /// For an endpoint with <see cref="NucoreEndpoint.ForwardHorizonFromVendor"/>: the latest
+    /// date the vendor holds, from <see cref="NucoreSourceReader.ProbeLatestDateAsync"/>. The
+    /// window then runs to it. Ignored when the run has an explicit window.
+    /// </param>
+    public Task<IReadOnlyList<NucoreWorkUnit>> GetWorkUnitsAsync(LoaderRunContext context, DateTime? vendorHorizon)
     {
         var units = _endpoint.Partition == NucorePartition.TradeMonth
             ? BuildTradeMonthUnits(context)
-            : BuildDateUnits(context);
+            : BuildDateUnits(context, vendorHorizon);
 
         _logger.LogInformation(
             "NUCORE {Endpoint}: {Total} work unit(s) - {Hot} hot, {Settled} settled",
@@ -78,10 +86,15 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
         return Task.FromResult<IReadOnlyList<NucoreWorkUnit>>(units);
     }
 
-    private List<NucoreWorkUnit> BuildDateUnits(LoaderRunContext context)
+    private List<NucoreWorkUnit> BuildDateUnits(LoaderRunContext context, DateTime? vendorHorizon)
     {
         var today = NucoreTime.Today();
         var (from, to) = ResolveWindow(context, today);
+
+        // RtHourlyPositions: run forward to the vendor's own latest flow date. Only ever
+        // WIDENS the window, and never when the operator gave an explicit one.
+        if (vendorHorizon is { } horizon && !HasExplicitWindow(context) && horizon.Date > to)
+            to = horizon.Date;
 
         // ⚠ SkipWeekends is a platform-wide SETTING, but "there is no weekend data" is not a
         // platform-wide FACT. SettlementPublicationIndexPrices carries a full 1,823 rows on
@@ -108,7 +121,9 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
                 day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
                 continue;
 
-            var isHot = day > today.AddDays(-settledAfterDays);
+            // AlwaysHot: current-state data (TradeBlotterView) never settles - see
+            // NucoreEndpoint.AlwaysHot.
+            var isHot = _endpoint.AlwaysHot || day > today.AddDays(-settledAfterDays);
 
             units.Add(new NucoreWorkUnit
             {
@@ -162,11 +177,14 @@ internal sealed class NucoreWorkUnitProvider : IWorkUnitProvider<NucoreWorkUnit>
         return units;
     }
 
+    internal static bool HasExplicitWindow(LoaderRunContext context) =>
+        context.DateFrom is not null && context.DateTo is not null;
+
     private (DateTime From, DateTime To) ResolveWindow(LoaderRunContext context, DateTime today)
     {
         // An explicit run window always wins - that is how a targeted backfill is driven.
-        if (context.DateFrom is not null && context.DateTo is not null)
-            return (context.DateFrom.Value.Date, context.DateTo.Value.Date);
+        if (context.DateFrom is { } explicitFrom && context.DateTo is { } explicitTo)
+            return (explicitFrom.Date, explicitTo.Date);
 
         // Most endpoints report on a closed business day and stop at today.
         // SettlementPublicationIndexPrices publishes DAY-AHEAD prices, so its window has to

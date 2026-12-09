@@ -380,6 +380,181 @@ END
 GO
 
 -- ------------------------------------------------------------------------------------
+-- usp_MergeCurveScalars
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[usp_MergeCurveScalars]', N'P') IS NULL
+    EXEC(N'CREATE PROCEDURE [dbo].[usp_MergeCurveScalars] AS BEGIN SET NOCOUNT ON; END');
+GO
+
+ALTER PROCEDURE [dbo].[usp_MergeCurveScalars]
+    @Records [dbo].[CurveScalarsType] READONLY,
+    @FileLogId BIGINT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Changed INT = 0;
+
+    MERGE [dbo].[CurveScalars] AS t
+    USING @Records AS s
+       ON t.[SystemDate] = s.[SystemDate]
+     AND t.[TradeMonth] = s.[TradeMonth]
+     AND t.[CurveScalarType] = s.[CurveScalarType]
+     AND t.[CurveScalarDef] = s.[CurveScalarDef]
+    WHEN MATCHED AND EXISTS (
+             -- EXCEPT treats NULL as equal to NULL, so this yields a row only when the
+             -- values genuinely differ and ModifiedAtUtc tracks real change. A plain
+             -- "t.col <> s.col OR ..." chain is UNKNOWN wherever either side is NULL,
+             -- which silently stops detecting changes into and out of NULL.
+             SELECT t.[He1], t.[PriorHe1], t.[He2], t.[PriorHe2], t.[He3], t.[PriorHe3], t.[He4], t.[PriorHe4], t.[He5], t.[PriorHe5], t.[He6], t.[PriorHe6], t.[He7], t.[PriorHe7], t.[He8], t.[PriorHe8], t.[He9], t.[PriorHe9], t.[He10], t.[PriorHe10], t.[He11], t.[PriorHe11], t.[He12], t.[PriorHe12], t.[He13], t.[PriorHe13], t.[He14], t.[PriorHe14], t.[He15], t.[PriorHe15], t.[He16], t.[PriorHe16], t.[He17], t.[PriorHe17], t.[He18], t.[PriorHe18], t.[He19], t.[PriorHe19], t.[He20], t.[PriorHe20], t.[He21], t.[PriorHe21], t.[He22], t.[PriorHe22], t.[He23], t.[PriorHe23], t.[He24], t.[PriorHe24]
+             EXCEPT
+             SELECT s.[He1], s.[PriorHe1], s.[He2], s.[PriorHe2], s.[He3], s.[PriorHe3], s.[He4], s.[PriorHe4], s.[He5], s.[PriorHe5], s.[He6], s.[PriorHe6], s.[He7], s.[PriorHe7], s.[He8], s.[PriorHe8], s.[He9], s.[PriorHe9], s.[He10], s.[PriorHe10], s.[He11], s.[PriorHe11], s.[He12], s.[PriorHe12], s.[He13], s.[PriorHe13], s.[He14], s.[PriorHe14], s.[He15], s.[PriorHe15], s.[He16], s.[PriorHe16], s.[He17], s.[PriorHe17], s.[He18], s.[PriorHe18], s.[He19], s.[PriorHe19], s.[He20], s.[PriorHe20], s.[He21], s.[PriorHe21], s.[He22], s.[PriorHe22], s.[He23], s.[PriorHe23], s.[He24], s.[PriorHe24]
+         )
+    THEN UPDATE SET
+             t.[He1] = s.[He1],
+             t.[PriorHe1] = s.[PriorHe1],
+             t.[He2] = s.[He2],
+             t.[PriorHe2] = s.[PriorHe2],
+             t.[He3] = s.[He3],
+             t.[PriorHe3] = s.[PriorHe3],
+             t.[He4] = s.[He4],
+             t.[PriorHe4] = s.[PriorHe4],
+             t.[He5] = s.[He5],
+             t.[PriorHe5] = s.[PriorHe5],
+             t.[He6] = s.[He6],
+             t.[PriorHe6] = s.[PriorHe6],
+             t.[He7] = s.[He7],
+             t.[PriorHe7] = s.[PriorHe7],
+             t.[He8] = s.[He8],
+             t.[PriorHe8] = s.[PriorHe8],
+             t.[He9] = s.[He9],
+             t.[PriorHe9] = s.[PriorHe9],
+             t.[He10] = s.[He10],
+             t.[PriorHe10] = s.[PriorHe10],
+             t.[He11] = s.[He11],
+             t.[PriorHe11] = s.[PriorHe11],
+             t.[He12] = s.[He12],
+             t.[PriorHe12] = s.[PriorHe12],
+             t.[He13] = s.[He13],
+             t.[PriorHe13] = s.[PriorHe13],
+             t.[He14] = s.[He14],
+             t.[PriorHe14] = s.[PriorHe14],
+             t.[He15] = s.[He15],
+             t.[PriorHe15] = s.[PriorHe15],
+             t.[He16] = s.[He16],
+             t.[PriorHe16] = s.[PriorHe16],
+             t.[He17] = s.[He17],
+             t.[PriorHe17] = s.[PriorHe17],
+             t.[He18] = s.[He18],
+             t.[PriorHe18] = s.[PriorHe18],
+             t.[He19] = s.[He19],
+             t.[PriorHe19] = s.[PriorHe19],
+             t.[He20] = s.[He20],
+             t.[PriorHe20] = s.[PriorHe20],
+             t.[He21] = s.[He21],
+             t.[PriorHe21] = s.[PriorHe21],
+             t.[He22] = s.[He22],
+             t.[PriorHe22] = s.[PriorHe22],
+             t.[He23] = s.[He23],
+             t.[PriorHe23] = s.[PriorHe23],
+             t.[He24] = s.[He24],
+             t.[PriorHe24] = s.[PriorHe24],
+             t.[FileLogId]     = @FileLogId,
+             t.[ModifiedAtUtc] = SYSUTCDATETIME()
+    WHEN NOT MATCHED BY TARGET THEN
+        INSERT ([SystemDate], [TradeMonth], [CurveScalarType], [CurveScalarDef], [He1], [PriorHe1], [He2], [PriorHe2], [He3], [PriorHe3], [He4], [PriorHe4], [He5], [PriorHe5], [He6], [PriorHe6], [He7], [PriorHe7], [He8], [PriorHe8], [He9], [PriorHe9], [He10], [PriorHe10], [He11], [PriorHe11], [He12], [PriorHe12], [He13], [PriorHe13], [He14], [PriorHe14], [He15], [PriorHe15], [He16], [PriorHe16], [He17], [PriorHe17], [He18], [PriorHe18], [He19], [PriorHe19], [He20], [PriorHe20], [He21], [PriorHe21], [He22], [PriorHe22], [He23], [PriorHe23], [He24], [PriorHe24], [FileLogId])
+        VALUES (s.[SystemDate], s.[TradeMonth], s.[CurveScalarType], s.[CurveScalarDef], s.[He1], s.[PriorHe1], s.[He2], s.[PriorHe2], s.[He3], s.[PriorHe3], s.[He4], s.[PriorHe4], s.[He5], s.[PriorHe5], s.[He6], s.[PriorHe6], s.[He7], s.[PriorHe7], s.[He8], s.[PriorHe8], s.[He9], s.[PriorHe9], s.[He10], s.[PriorHe10], s.[He11], s.[PriorHe11], s.[He12], s.[PriorHe12], s.[He13], s.[PriorHe13], s.[He14], s.[PriorHe14], s.[He15], s.[PriorHe15], s.[He16], s.[PriorHe16], s.[He17], s.[PriorHe17], s.[He18], s.[PriorHe18], s.[He19], s.[PriorHe19], s.[He20], s.[PriorHe20], s.[He21], s.[PriorHe21], s.[He22], s.[PriorHe22], s.[He23], s.[PriorHe23], s.[He24], s.[PriorHe24], @FileLogId);
+
+    SET @Changed = @@ROWCOUNT;
+
+    SELECT @Changed;
+END
+GO
+
+-- ------------------------------------------------------------------------------------
+-- usp_MergeRtHourlyPositions
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[usp_MergeRtHourlyPositions]', N'P') IS NULL
+    EXEC(N'CREATE PROCEDURE [dbo].[usp_MergeRtHourlyPositions] AS BEGIN SET NOCOUNT ON; END');
+GO
+
+ALTER PROCEDURE [dbo].[usp_MergeRtHourlyPositions]
+    @Records [dbo].[RtHourlyPositionsType] READONLY,
+    @FileLogId BIGINT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Changed INT = 0;
+
+    BEGIN TRANSACTION;
+
+    -- Replace by (FlowDate). Only the scopes actually present in this
+    -- batch are touched, so a partial load cannot blank data it was not given.
+    --
+    -- ⚠ This is only correct because the loader never splits one scope across two
+    -- calls. If it did, the second call would DELETE the rows the first had just
+    -- INSERTed. NucoreSourceReader enforces that and throws if a scope repeats.
+    DELETE t
+    FROM [dbo].[RtHourlyPositions] AS t
+    WHERE EXISTS (SELECT 1 FROM @Records AS r WHERE r.[FlowDate] = t.[FlowDate]);
+
+    INSERT INTO [dbo].[RtHourlyPositions] ([EntityName], [PdThTradeId], [TradeId], [RealizedFlag], [DetailId], [TradeMonth], [FlowDate], [FlowDateOnly], [Hour], [DayType], [TradeStatus], [IntercompanyTradeFlag], [WhatIfFlag], [CCounterpartyId], [CShortName], [CLegalName], [CIleId], [IleShortName], [IleLegalName], [Direction], [ItInstrumentTypeId], [InstrumentType], [PriceType], [TbTradeBookId], [TradeBook], [SStrategyId], [TsTradeSourceId], [TradeSource], [AreaName], [PrsSpecId], [ProdProductID], [ProductSpec], [Product], [TradeDate], [ActualQuantity], [Amount], [VuVolumetricUnitId], [VolumetricUnit], [PsCurrencySpecId], [Currency], [ParentInstrumentTypeId], [ParentInstrumentType], [PowerLocationId], [LocationName], [InstrumentSubTypeId], [InstrumentSubType], [CreatedAt], [ModifiedBy], [CreatedBy], [ModifiedAt], [OriginalModifiedAt], [RecordState], [Guid], [Id], [FileLogId])
+    SELECT s.[EntityName], s.[PdThTradeId], s.[TradeId], s.[RealizedFlag], s.[DetailId], s.[TradeMonth], s.[FlowDate], s.[FlowDateOnly], s.[Hour], s.[DayType], s.[TradeStatus], s.[IntercompanyTradeFlag], s.[WhatIfFlag], s.[CCounterpartyId], s.[CShortName], s.[CLegalName], s.[CIleId], s.[IleShortName], s.[IleLegalName], s.[Direction], s.[ItInstrumentTypeId], s.[InstrumentType], s.[PriceType], s.[TbTradeBookId], s.[TradeBook], s.[SStrategyId], s.[TsTradeSourceId], s.[TradeSource], s.[AreaName], s.[PrsSpecId], s.[ProdProductID], s.[ProductSpec], s.[Product], s.[TradeDate], s.[ActualQuantity], s.[Amount], s.[VuVolumetricUnitId], s.[VolumetricUnit], s.[PsCurrencySpecId], s.[Currency], s.[ParentInstrumentTypeId], s.[ParentInstrumentType], s.[PowerLocationId], s.[LocationName], s.[InstrumentSubTypeId], s.[InstrumentSubType], s.[CreatedAt], s.[ModifiedBy], s.[CreatedBy], s.[ModifiedAt], s.[OriginalModifiedAt], s.[RecordState], s.[Guid], s.[Id], @FileLogId
+    FROM @Records AS s;
+
+    SET @Changed = @@ROWCOUNT;
+
+    COMMIT TRANSACTION;
+
+    SELECT @Changed;
+END
+GO
+
+-- ------------------------------------------------------------------------------------
+-- usp_MergeTradeBlotterView
+-- ------------------------------------------------------------------------------------
+IF OBJECT_ID(N'[dbo].[usp_MergeTradeBlotterView]', N'P') IS NULL
+    EXEC(N'CREATE PROCEDURE [dbo].[usp_MergeTradeBlotterView] AS BEGIN SET NOCOUNT ON; END');
+GO
+
+ALTER PROCEDURE [dbo].[usp_MergeTradeBlotterView]
+    @Records [dbo].[TradeBlotterViewType] READONLY,
+    @FileLogId BIGINT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Changed INT = 0;
+
+    BEGIN TRANSACTION;
+
+    -- Replace by (TradeDate). Only the scopes actually present in this
+    -- batch are touched, so a partial load cannot blank data it was not given.
+    --
+    -- ⚠ This is only correct because the loader never splits one scope across two
+    -- calls. If it did, the second call would DELETE the rows the first had just
+    -- INSERTed. NucoreSourceReader enforces that and throws if a scope repeats.
+    DELETE t
+    FROM [dbo].[TradeBlotterView] AS t
+    WHERE EXISTS (SELECT 1 FROM @Records AS r WHERE r.[TradeDate] = t.[TradeDate]);
+
+    INSERT INTO [dbo].[TradeBlotterView] ([CreatedBy], [CreatedAt], [ModifiedBy], [ModifiedAt], [OriginalModifiedAt], [RecordState], [Guid], [Id], [EntityName], [TradeId], [TradeStatus], [ParentTradeId], [IntercompanyTradeFlag], [WhatIfFlag], [ExtTradeId], [ClearingAccount], [CIleId], [IleLegalName], [IleShortName], [CCounterpartyId], [CpartyLegalName], [CpartyShortName], [StartDate], [EndDate], [TradeDate], [ApuTraderId], [Trader], [CcContactId], [CprtyContact], [Direction], [ItInstrumentTypeId], [InstrumentType], [Comments], [InternalNotes], [InstrumentSubType], [FinPhysFlag], [CrtContractId], [ContractName], [TbTradeBookId], [TradeBook], [SStrategyId], [Strategy], [TsTradeSourceId], [TradeSource], [Icon], [ServiceLevel], [PowerTradeType], [EnergySource], [IsRenewableSource], [ReceivedFlag], [PowerMarketArea], [Product], [Pricing], [TtlActualQuantity], [TtlAmount], [FloatingPrice], [ProductCode], [TtlPnl], [PercOfMkt], [OneMonthQuantity], [TradeTenor], [TradeTerm], [TradeLeadTime], [WaPrice], [MktPrice], [Quantity], [SignificantNewTradeAlert], [TradeAnomalyAlert], [FileLogId])
+    SELECT s.[CreatedBy], s.[CreatedAt], s.[ModifiedBy], s.[ModifiedAt], s.[OriginalModifiedAt], s.[RecordState], s.[Guid], s.[Id], s.[EntityName], s.[TradeId], s.[TradeStatus], s.[ParentTradeId], s.[IntercompanyTradeFlag], s.[WhatIfFlag], s.[ExtTradeId], s.[ClearingAccount], s.[CIleId], s.[IleLegalName], s.[IleShortName], s.[CCounterpartyId], s.[CpartyLegalName], s.[CpartyShortName], s.[StartDate], s.[EndDate], s.[TradeDate], s.[ApuTraderId], s.[Trader], s.[CcContactId], s.[CprtyContact], s.[Direction], s.[ItInstrumentTypeId], s.[InstrumentType], s.[Comments], s.[InternalNotes], s.[InstrumentSubType], s.[FinPhysFlag], s.[CrtContractId], s.[ContractName], s.[TbTradeBookId], s.[TradeBook], s.[SStrategyId], s.[Strategy], s.[TsTradeSourceId], s.[TradeSource], s.[Icon], s.[ServiceLevel], s.[PowerTradeType], s.[EnergySource], s.[IsRenewableSource], s.[ReceivedFlag], s.[PowerMarketArea], s.[Product], s.[Pricing], s.[TtlActualQuantity], s.[TtlAmount], s.[FloatingPrice], s.[ProductCode], s.[TtlPnl], s.[PercOfMkt], s.[OneMonthQuantity], s.[TradeTenor], s.[TradeTerm], s.[TradeLeadTime], s.[WaPrice], s.[MktPrice], s.[Quantity], s.[SignificantNewTradeAlert], s.[TradeAnomalyAlert], @FileLogId
+    FROM @Records AS s;
+
+    SET @Changed = @@ROWCOUNT;
+
+    COMMIT TRANSACTION;
+
+    SELECT @Changed;
+END
+GO
+
+-- ------------------------------------------------------------------------------------
 -- usp_GetPositionDetailsWatermark
 --
 -- PositionDetails has NO date parameter, so the loader cannot ask for one day. It instead

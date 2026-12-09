@@ -41,7 +41,7 @@ reads it rather than assuming it.
 
 ---
 
-## 2. The seven endpoints
+## 2. The ten endpoints
 
 | Endpoint | Date parameter | Rows / day | Columns |
 |---|---|---:|---:|
@@ -52,6 +52,9 @@ reads it rather than assuming it.
 | `/Integration/api/risk/Volatilities/Get` | `SystemDate` | 147,908 | 15 |
 | `/Integration/api/risk/SettlementPublicationIndexPrices/Get` | **`LocalTimeFrom`/`LocalTimeTo`** | 1,823 | 20 |
 | `/Integration/api/risk/ProductSpecCurves/Get` | **`SystemDateFrom`/`SystemDateTo`** | 44,351 | 25 |
+| `/Integration/api/risk/CurveScalars/Get` | `SystemDate` | 698 | 52 |
+| `/Integration/api/risk/RtHourlyPositions/Get` | **`FlowDateFrom`/`FlowDateTo`** | 5,128 *(per flow date)* | 54 |
+| `/Integration/api/risk/TradeBlotterView/Get` | **`TradeDateFrom`/`TradeDateTo`** | 9,914 *(all trades)* | 68 *(of 73)* |
 
 Every endpoint also accepts `Page`, `PageSize` and `SortFields`. Several accept extra
 filters the loader does not use (`TradeStatus`, `Trader`, `ProductSpec`, `InstrumentType`,
@@ -76,6 +79,49 @@ in total, and the daily volume has grown sharply (6,933 rows on 2024-12-04 again
 Neither DTO carries `id`, `guid`, `recordState` or `entityName`, so §3.5 does not apply to
 them. `SettlementPublicationIndexPrices` does expose a real vendor surrogate,
 `settlementPublicationIndexPriceId` — see §5 for why it is still not the key.
+
+### 2.2 The three endpoints added 2026-12-08
+
+All three were profiled and key-checked against complete populations on 2026-12-08 (samples
+in `NUCORE.observed-profile.json`). Each answers `200` with zero rows for an empty date, and
+each accepts the exact `SortFields` the loader sends.
+
+**`CurveScalars`** — ERCOT hourly shaping scalars per trade month: `he1`…`he24` with the
+prior value of each (`priorHe1`…`priorHe24`), by `curveScalarType` (`ERCOT`, `Houston`,
+`North`, `PLN_ALL`, `South`, `West`) and `curveScalarDef` (`Weekday`, `Weekend/Holidays`).
+A single `SystemDate`; **omitted, it answers with the latest system date** (§3.3 applies).
+Weekends are empty. History starts between 2024-11-01 (empty) and 2025-01-02 (148 rows); the
+day's size has grown with the types (138 rows through 2026-03, 698 on 2026-12-07). **Merges**
+on `(systemDate, tradeMonth, curveScalarType, curveScalarDef)`, unique over 5 complete days
+(1,720 rows); without `curveScalarDef` every row collides with exactly one other.
+
+**`RtHourlyPositions`** — real-time hourly power positions per trade detail and flow hour.
+⚠ **There is no system date: every row is the CURRENT position**, so a flow date's rows change
+as trades are booked, amended and realised (`realizedFlag` N → Y). Flow dates run from
+**2025-07-01 to 2030-02-28** (3,639,241 rows on 2026-12-08), and the far end moves whenever a
+longer trade is booked. `FlowDateFrom`/`FlowDateTo` are whole dates, both inclusive; day
+slicing is lossless (2026-12-07's 5,128 + 2026-12-08's 4,744 = the two-day window's 9,872).
+Unfiltered it does NOT default to "today + 30 days" as the spec says. It returned 139,627
+rows. `hour` is a 4-character hour-ending label (`0100`…`2400`); spring-forward has 23 of them
+and fall-back repeats `0200`, with nothing on the row to tell the two `0200`s apart.
+⚠ **No usable key.** Over 11 complete flow days (10,822 rows, both 2026 DST days included)
+`(pdThTradeId, detailId, flowDate, hour)` has 375 colliding groups. Only 115 of them are exact
+duplicates: 186 differ only in `amount`, 72 in `direction`/`productSpec`/`product`, and 15 in
+`actualQuantity` too. De-duplicating would destroy real positions, so a flow date is
+**replaced** wholesale. `pdThTradeId` equals `tradeId` on every row seen.
+
+**`TradeBlotterView`** — one row per trade, with its terms, counterparties and CURRENT
+valuation (`ttlPnl`, `mktPrice`, `percOfMkt`, `tradeStatus`). These change daily for every open
+trade, however old its trade date. `TradeDateFrom`/`TradeDateTo` are inclusive. Omitted, it
+answers with the current month. Day slicing is lossless (29 + 56 = 85). The whole history is
+small: **9,914 trades from 2025-01-01**, one request. ⚠ **41 trades carry a Saturday or Sunday
+trade date.** ⚠ **`tradeId` is not a key:** over the complete population 73 ids appear 2–3
+times (178 rows). Every copy is byte-identical today, the same pattern as `PnlExplain`, so trade
+dates are **replaced** rather than merged. `pricing` is a free-text leg description up to
+**4,941 chars**, hence `VARCHAR(MAX)`. Five declared properties are **not stored**, because they
+were empty/null on all 9,914 rows: `significantNewTradeViolations`, `tradeAnomalyAlerts`,
+`positionDetails`, `tradeAttributeValues` (arrays) and `doddFrankAttributes` (object). The
+reader **fails the unit** if any of them arrives populated.
 
 ---
 

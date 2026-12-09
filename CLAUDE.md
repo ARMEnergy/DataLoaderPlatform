@@ -309,7 +309,7 @@ Do not report data validation as passed when no live loaded database exists.
 paragraph below; NUCORE holds 16.5M rows on `ARMH-OPSDB01`). An earlier version of this line
 listed both as build-only. Their `999` drop scripts are destructive against real data.
 
-NUCORE (ARM's own risk system via `NUCORE.IntegrationService`, **7 endpoints**, **`dbo` schema**,
+NUCORE (ARM's own risk system via `NUCORE.IntegrationService`, **10 endpoints** (3 added 2026-12-08), **`dbo` schema**,
 DB **`NUCORE`**) is the only loader reading an *internal* ARM API, and the only one whose
 target schema is `dbo` rather than `arm`. Its read path is live-verified end to end (225,677
 rows across the original five endpoints, zero dropped). ⚠ **`ARMH-OPSDB01`/`NUCORE` IS
@@ -400,6 +400,26 @@ Both endpoints have history from **2024-11-01**, two months before the shipped
 fall-back days the vendor maps local 00:00 and 01:00 to the same UTC. Migration:
 `sql/NUCORE/hotfixes/2026-11-09_SpipKeyAddBeginningUtc.sql`, then 003, then the release.
 A key verified without a DST day in the sample is not verified for a local-time column.
+
+⚠ **Three endpoints added 2026-12-08 — `CurveScalars` (Merge), `RtHourlyPositions` and
+`TradeBlotterView` (both Replace).** Their tables are **not in production yet**, and they ship
+in the class-default `EnabledEndpoints`, so **run 001 → 002 → 003 before the release** (all 8
+existing procs verified byte-identical to prod; see `docs/design/NUCORE.md` §6). Four traps:
+- **`RtHourlyPositions` is CURRENT state with no system date.** Flow dates run 2025-07-01 →
+  2030-02-28 and the far end moves as trades are booked. So the window runs to the vendor's latest flow
+  date, probed per run (`ForwardHorizonFromVendor`), and a failed probe fails the endpoint.
+  Its "key" collides in 375 groups that differ in `amount`/quantity/product, and fall-back
+  repeats hour `0200`.
+- **`TradeBlotterView` is current state too** (`ttlPnl`, `mktPrice`, status), so it is
+  `AlwaysHot` and re-reads every trade date every run.
+- **`tradeId` repeats** (73 ids, byte-identical copies), and **41 trades have weekend trade
+  dates**, so `PublishesOnWeekends` must stay on.
+- **Five nested properties of `TradeBlotterDto` are NOT stored**, because they were empty on
+  all 9,914 rows. The generator's `ExcludedProperties` and the descriptor's
+  `MustBeEmptyProperties` must list the same names (a test enforces it), and the reader fails
+  a unit if one arrives populated. `pricing` reaches 4,941 chars, hence the generator's new
+  `VARCHAR(MAX)` tier (> 2000).
+A `$ref` that is not an integer enum now throws in the generator instead of becoming an INT.
 
 NUCORE's `RunHour`/`RunDate` hot token now follows the run's slot, else its START time (it used to read
 `DateTime.UtcNow` at enumeration, so a long run keyed later endpoints with the next hour).

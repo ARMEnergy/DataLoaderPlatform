@@ -219,6 +219,37 @@ internal enum NucoreWriteMode
 /// without a request ever being made.
 /// </para>
 /// </param>
+/// <param name="AlwaysHot">
+/// True when NO date of this endpoint ever settles, so every unit is re-read on every run.
+///
+/// <para>
+/// <c>TradeBlotterView</c> only. Each row is the CURRENT state of a trade - status,
+/// <c>mktPrice</c>, <c>ttlPnl</c>, <c>percOfMkt</c> move daily for every open trade, however
+/// old its trade date - so settling a trade date would freeze those values the day it
+/// settled. The whole history is small (9,914 trades over ~390 trade dates on 2026-12-08),
+/// so a full refresh per run is cheap.
+/// </para>
+/// </param>
+/// <param name="ForwardHorizonFromVendor">
+/// True when the window must run forward to the vendor's own latest date, asked for once per
+/// run, rather than to a fixed <paramref name="DaysAhead"/>.
+///
+/// <para>
+/// <c>RtHourlyPositions</c> only. It holds positions for every future flow date of every
+/// booked trade - through 2030-02-28 on 2026-12-08, 1,178 days out - and that horizon moves
+/// whenever a longer trade is booked. A fixed constant would either read years of empty days
+/// or silently drop the flow dates past it; nothing would fail. The probe is one
+/// <c>pageSize=1</c> request sorted newest-first (~3s), and if it fails the endpoint fails
+/// rather than falling back to a guess.
+/// </para>
+/// </param>
+/// <param name="MustBeEmptyProperties">
+/// JSON properties the vendor declares that are deliberately NOT modelled because they were
+/// empty across the complete population (see <c>ExcludedProperties</c> in
+/// <c>scripts/Generate-NucoreSchema.ps1</c>, which must list the same names). The reader
+/// FAILS a unit if any of them arrives populated, so a vendor change surfaces as an error
+/// rather than as data that is silently not stored.
+/// </param>
 internal sealed record NucoreEndpoint(
     string Name,
     string Path,
@@ -232,8 +263,23 @@ internal sealed record NucoreEndpoint(
     NucoreDateParamStyle DateParamStyle = NucoreDateParamStyle.SingleDate,
     bool PublishesOnWeekends = false,
     int DaysAhead = 0,
-    int MinSettledAfterDays = 0)
+    int MinSettledAfterDays = 0,
+    bool AlwaysHot = false,
+    bool ForwardHorizonFromVendor = false,
+    IReadOnlyList<string>? MustBeEmptyProperties = null)
 {
+    /// <summary>Never null; see <see cref="MustBeEmptyProperties"/>.</summary>
+    public IReadOnlyList<string> UnmodelledProperties { get; } =
+        MustBeEmptyProperties ?? Array.Empty<string>();
+
+    /// <summary>
+    /// The vendor's JSON name for <see cref="DateColumn"/>, which is what <c>SortFields</c>
+    /// takes. Null if the date column is absent, which <see cref="NucoreDescriptors.Validate"/>
+    /// already rejects.
+    /// </summary>
+    public string? DateColumnJsonName =>
+        Columns.FirstOrDefault(c => string.Equals(c.Name, DateColumn, StringComparison.Ordinal))?.JsonName;
+
     public string TableName => $"dbo.{Name}";
     public string TvpType   => $"dbo.{Name}Type";
     public string MergeProc => $"dbo.usp_Merge{Name}";
@@ -304,6 +350,9 @@ internal static class NucoreDescriptors
     public const string Volatilities    = "Volatilities";
     public const string SettlementPublicationIndexPrices = "SettlementPublicationIndexPrices";
     public const string ProductSpecCurves                = "ProductSpecCurves";
+    public const string CurveScalars                     = "CurveScalars";
+    public const string RtHourlyPositions                = "RtHourlyPositions";
+    public const string TradeBlotterView                 = "TradeBlotterView";
 
     public static readonly IReadOnlyList<NucoreEndpoint> All = new[]
     {
@@ -407,10 +456,78 @@ internal static class NucoreDescriptors
             Columns:    NucoreColumns.ProductSpecCurves,
             ScopeColumns: Array.Empty<string>(),
             SortFields: "systemDate,prsSpecId,tradeMonth,startFlowDate,localStartFlowHour",
-            DateParamStyle: NucoreDateParamStyle.DateRange)
+            DateParamStyle: NucoreDateParamStyle.DateRange),
             // Weekends really are empty here (verified 0 rows on both 2026-10-17 and -18),
             // and a closed day stops changing within a day, so the platform defaults for
             // SkipWeekends / DaysAhead / SettledAfterDays are all correct as they stand.
+
+        new NucoreEndpoint(
+            Name:       CurveScalars,
+            Path:       "/Integration/api/risk/CurveScalars/Get",
+            // A single SystemDate. Omitted, it answers 200 with the LATEST system date, so
+            // the date-echo guard is what catches a wrong parameter.
+            DateParam:  "SystemDate",
+            DateColumn: "SystemDate",
+            Partition:  NucorePartition.Date,
+            // Key verified unique over 5 complete days (1,720 rows), 2025-01 -> 2026-12.
+            WriteMode:  NucoreWriteMode.Merge,
+            Columns:    NucoreColumns.CurveScalars,
+            ScopeColumns: Array.Empty<string>(),
+            SortFields: "systemDate,tradeMonth,curveScalarType,curveScalarDef"),
+            // Weekends are empty (2026-12-05 and -06: 0 rows) and history starts between
+            // 2024-11-01 (empty) and 2025-01-02, so the platform defaults apply.
+
+        new NucoreEndpoint(
+            Name:       RtHourlyPositions,
+            Path:       "/Integration/api/risk/RtHourlyPositions/Get",
+            // Sent as FlowDateFrom / FlowDateTo over whole dates, both inclusive. Day slicing
+            // verified lossless: 2026-12-07 (5,128) + 2026-12-08 (4,744) = the two-day
+            // window's 9,872.
+            DateParam:  "FlowDate",
+            DateColumn: "FlowDate",
+            Partition:  NucorePartition.Date,
+            // ⚠ No usable key - see the generator. A flow date is replaced wholesale.
+            WriteMode:  NucoreWriteMode.ReplaceByDate,
+            Columns:    NucoreColumns.RtHourlyPositions,
+            ScopeColumns: new[] { "FlowDate" },
+            // flowDate leads so a unit's single scope stays contiguous; the rest makes the
+            // order as total as the data allows for stable paging.
+            SortFields: "flowDate,pdThTradeId,detailId,hour,prsSpecId",
+            DateParamStyle: NucoreDateParamStyle.DateRange,
+            // Power flows every day: weekend flow dates carry full positions.
+            PublishesOnWeekends: true,
+            // A past flow date keeps being corrected for a while after it flows (realized
+            // amounts, late amendments). 10 days is the house correction horizon.
+            MinSettledAfterDays: 10,
+            // Future flow dates are always hot (they are after today), and the window runs to
+            // the vendor's own latest flow date - see ForwardHorizonFromVendor.
+            ForwardHorizonFromVendor: true),
+
+        new NucoreEndpoint(
+            Name:       TradeBlotterView,
+            Path:       "/Integration/api/risk/TradeBlotterView/Get",
+            // Sent as TradeDateFrom / TradeDateTo, both inclusive. Omitted, it answers with
+            // the current month. Day slicing verified lossless: 2026-12-01 (29) +
+            // 2026-12-02 (56) = the two-day window's 85.
+            DateParam:  "TradeDate",
+            DateColumn: "TradeDate",
+            Partition:  NucorePartition.Date,
+            // ⚠ tradeId repeats (73 ids, byte-identical copies) - see the generator.
+            WriteMode:  NucoreWriteMode.ReplaceByDate,
+            Columns:    NucoreColumns.TradeBlotterView,
+            ScopeColumns: new[] { "TradeDate" },
+            SortFields: "tradeDate,tradeId",
+            DateParamStyle: NucoreDateParamStyle.DateRange,
+            // ⚠ 41 of 9,914 trades carry a Saturday or Sunday trade date. The platform-wide
+            // weekend skip would drop them without an error.
+            PublishesOnWeekends: true,
+            // Every row is current state (P&L, market price, status), so no date settles.
+            AlwaysHot: true,
+            MustBeEmptyProperties: new[]
+            {
+                "significantNewTradeViolations", "tradeAnomalyAlerts", "positionDetails",
+                "tradeAttributeValues", "doddFrankAttributes"
+            })
     };
 
     public static NucoreEndpoint? Find(string name) =>
@@ -522,6 +639,24 @@ internal static class NucoreDescriptors
                     $"NUCORE {e.Name}: DaysAhead is {e.DaysAhead} but MinSettledAfterDays is " +
                     $"{e.MinSettledAfterDays}. A day enumerated ahead of today must stay hot " +
                     "longer than it is in the future, or it settles while still incomplete.");
+
+            // The horizon probe asks for From=today&To=<far future>, which only a From/To
+            // date pair can express.
+            if (e.ForwardHorizonFromVendor && e.DateParamStyle != NucoreDateParamStyle.DateRange)
+                throw new InvalidOperationException(
+                    $"NUCORE {e.Name}: ForwardHorizonFromVendor needs DateParamStyle DateRange, not {e.DateParamStyle}.");
+
+            if (e.ForwardHorizonFromVendor && e.DateColumnJsonName is null)
+                throw new InvalidOperationException(
+                    $"NUCORE {e.Name}: ForwardHorizonFromVendor needs a resolvable date column.");
+
+            // An unmodelled property that is ALSO a column would be both stored and asserted
+            // empty - one of the two is a mistake.
+            var clash = e.UnmodelledProperties.FirstOrDefault(p =>
+                e.Columns.Any(c => string.Equals(c.JsonName, p, StringComparison.Ordinal)));
+            if (clash is not null)
+                throw new InvalidOperationException(
+                    $"NUCORE {e.Name}: '{clash}' is listed as unmodelled but is also a column.");
         }
     }
 }

@@ -405,6 +405,57 @@ No `appsettings.json` change is required beyond the two names already added to
 Settled resume keys do not vary, so adding this later simply loads the extra days on the
 next run and re-reads nothing already stored.
 
+#### The three endpoints added 2026-12-08 — `CurveScalars`, `RtHourlyPositions`, `TradeBlotterView`
+
+Behaviours and evidence are in `docs/apis/NUCORE.md` §2.2. In short:
+
+| Endpoint | Write mode | Units | Hot |
+|---|---|---|---|
+| `CurveScalars` | Merge on `(SystemDate, TradeMonth, CurveScalarType, CurveScalarDef)` | business days | last 3 (platform default) |
+| `RtHourlyPositions` | **Replace** per `FlowDate` | every calendar day, `StartDate` → the vendor's **latest flow date** | every future flow date, plus the last **10** past ones |
+| `TradeBlotterView` | **Replace** per `TradeDate` | every calendar day, `StartDate` → today | **all of them, every run** (`AlwaysHot`) |
+
+Two enumeration behaviours were added for them, both on the descriptor:
+
+- **`ForwardHorizonFromVendor`** (`RtHourlyPositions`). Before enumerating, the pipeline asks
+  `FlowDateFrom=today&FlowDateTo=2099-12-31&SortFields=-flowDate&pageSize=1` (~3 s) and runs
+  the window to the date it returns (2030-02-28 on 2026-12-08). A fixed horizon would read
+  years of empty days or silently drop flow dates past it, so **a failed probe fails the
+  endpoint** instead of falling back. An explicit run window (`DateFrom`/`DateTo`) wins.
+- **`AlwaysHot`** (`TradeBlotterView`). Its rows are current state, so no trade date ever
+  settles and the whole history is re-read every run. Each date is replaced from scratch.
+
+**Expected cost.** `CurveScalars`: ~500 business days of at most ~700 rows, so it is trivial.
+`RtHourlyPositions`: the first run is ~1,880 units / ~3.6M rows. After that each run re-reads
+~1,180 future flow dates plus 10 past ones, roughly 2M rows in ~1–2 s requests, about 10 min at
+`MaxConcurrentWorkUnits` 4. `TradeBlotterView`: ~710 units of a few dozen rows each per run,
+growing by one a day.
+
+**Known limits.** A trade date or flow date that the vendor *empties* (every trade on it moved
+or deleted) keeps its old rows, because a replace only touches dates present in the batch.
+This is the same limit as `PositionSummary`/`PnlExplain`. `TradeBlotterView.Comments`
+(`VARCHAR(400)`) and `InternalNotes` (`VARCHAR(255)`, never seen populated) are sized from
+observation. A longer note drops that row, and the run logs the count; it does not truncate.
+
+**Deploying.** 🔒 A WRITE to `ARMH-OPSDB01`, for a person to run. Unlike the 2026-11-05
+endpoints, **these are in the class-default `EnabledEndpoints` and in appsettings**, and the
+binder appends appsettings to the default. So the release that carries them starts loading at
+the next scheduled run, and **the SQL must be deployed first**:
+
+```sql
+-- In SSMS against ARMH-OPSDB01. Each script carries its own USE [NUCORE].
+--   sql\NUCORE\001_CreateNucoreTables.sql      adds dbo.CurveScalars, dbo.RtHourlyPositions, dbo.TradeBlotterView
+--   sql\NUCORE\002_CreateNucoreTvpTypes.sql    adds the three matching TVP types
+--   sql\NUCORE\003_CreateNucoreProcedures.sql  adds the three merge procs, re-ALTERs the eight existing ones unchanged
+```
+
+then grant the service account the same rights as on the existing tables/types/procs, then
+`scripts\Release.ps1`. Re-running is safe, and that was **verified** on 2026-12-08:
+
+- 001/002 are creation-guarded, and prod holds exactly the 7 existing tables and 7 TVP types.
+- All 8 existing procedures in 003 are **byte-identical** to prod's `sys.sql_modules`.
+- Regenerating added 809 lines and removed none.
+
 ---
 
 ## 7. Known gaps

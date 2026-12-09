@@ -71,7 +71,20 @@ internal sealed class NucorePipeline : INucorePipeline
         IReadOnlyList<NucoreWorkUnit> units;
         try
         {
-            units = await _units.GetWorkUnitsAsync(context).ConfigureAwait(false);
+            // ⚠ A failed probe fails the endpoint. Falling back to a fixed horizon would
+            // silently stop loading every flow date past it.
+            DateTime? horizon = null;
+            if (_endpoint.ForwardHorizonFromVendor && !NucoreWorkUnitProvider.HasExplicitWindow(context))
+            {
+                horizon = await _reader.ProbeLatestDateAsync(NucoreTime.Today(), context.CancellationToken)
+                                       .ConfigureAwait(false);
+                _logger.LogInformation(
+                    "NUCORE {Endpoint}: vendor's latest {DateColumn} is {Horizon}",
+                    _endpoint.Name, _endpoint.DateColumn,
+                    horizon?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "(none after today)");
+            }
+
+            units = await _units.GetWorkUnitsAsync(context, horizon).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
