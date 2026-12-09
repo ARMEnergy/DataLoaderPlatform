@@ -139,7 +139,8 @@ in `appsettings.json`, not from the folder name: CME's database is **`CMEGroup`*
 and `sql/Core/`'s is **`DataLoaderPlatform`**. These scripts are run by hand in
 SSMS against a server holding every loader's database side by side, several with
 identically-named objects, so a missing `USE` runs the script wherever the editor
-was last pointed. Always apply `.claude/skills/sql-use-database/SKILL.md`.
+was last pointed. Always apply `.claude/skills/sql-use-database/SKILL.md`, and lay out
+every `IF` and `SELECT` per `.claude/skills/sql-formatting/SKILL.md`.
 
 ## arm-to-dbo reconciliation (`004_Create<Loader>Comparison.sql`)
 
@@ -186,6 +187,7 @@ Project skills are under `.claude/skills/`:
 - `compact-stage-reporting`
 - `resume-key-and-status-matrix-check`
 - `sql-use-database` (required for every `.sql` file)
+- `sql-formatting` (required for every `.sql` file: `IF (...)` with indented `BEGIN`/`END`; `FROM`/`WHERE` one level under `SELECT`)
 
 Use relevant skills on demand; do not load unrelated guidance.
 
