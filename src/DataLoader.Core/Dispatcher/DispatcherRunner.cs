@@ -490,10 +490,13 @@ public sealed class DispatcherRunner
         }
 
         var detail = LaunchDetail(launched);
-        // Starting inside the \DLP\Dispatcher task's job is the NORMAL case: Task Scheduler's job forbids
-        // breakaway. Acceptance test 1 (2026-11-27) showed the loader survives both the task's normal end
-        // and its time-limit termination (0x41306), and the task returns to Ready while the loader runs, so
-        // this is recorded in Detail only and is not a pass error.
+        // All three job outcomes are normal and are recorded in Detail only, never as a pass error:
+        // - "no job": the dispatcher is in no job object. This is what ARMH-OPSDB01 shows under the
+        //   \DLP\Dispatcher task (every launch from 2026-12-05 on), so the loader is simply its own process.
+        // - "inside the dispatcher's job": the task's job forbids breakaway. Seen in acceptance test 1
+        //   (2026-11-27, not on PROD); the loader still survived the task's normal end and its time-limit
+        //   termination (0x41306), and the task returned to Ready while the loader ran.
+        // - "left the dispatcher's job": the job allowed CREATE_BREAKAWAY_FROM_JOB.
         if (launched.StartedAt is null)
             _logger.LogWarning("{Loader} (pid {Pid}, request {RequestId}): start time unknown; this run cannot be killed at its run deadline",
                 q.LoaderName, launched.ProcessId, q.RequestId);

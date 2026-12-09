@@ -13,9 +13,10 @@ namespace DataLoader.Core.Dispatcher;
 /// <param name="StartedAt">Its creation time (Central, full precision); null when it could not be read after the
 /// process was created, in which case the run cannot be killed at its deadline.</param>
 /// <param name="BrokeAwayFromJob">The child left the dispatcher's job object.</param>
-/// <param name="DispatcherInJob">The dispatcher itself runs in a job (the <c>\DLP\Dispatcher</c> task's).
-/// In a job and not broken away is the normal case under Task Scheduler (its job forbids breakaway); acceptance
-/// test 1 showed the loader survives the task ending, normally or at its time limit.</param>
+/// <param name="DispatcherInJob">The dispatcher itself runs in a job object. On <c>ARMH-OPSDB01</c> it does not
+/// (Detail "no job" on every launch from 2026-12-05 on). Where it does and the job forbids breakaway (acceptance
+/// test 1, 2026-11-27, not on PROD), the loader starts inside the job and still survives the task ending, normally
+/// or at its time limit. Every outcome is normal.</param>
 public sealed record LaunchedProcess(int ProcessId, DateTimeOffset? StartedAt, bool BrokeAwayFromJob, bool DispatcherInJob);
 
 public interface ILoaderProcessLauncher
@@ -33,9 +34,10 @@ public interface ILoaderProcessLauncher
 /// <c>CreateProcessW</c> rather than <see cref="System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo)"/>:
 /// no handles are inherited (so the loader never holds <c>Log\Dispatcher.log</c> open). It first tries to
 /// start the child outside the <c>\DLP\Dispatcher</c> task's job object (<c>CREATE_BREAKAWAY_FROM_JOB</c>) and
-/// falls back to starting it inside the job when the job forbids breakaway, as Task Scheduler's does. Per
-/// acceptance test 1 (2026-11-27), a loader inside the job survives the task ending, both normally and at its
-/// time limit, so either outcome is normal and is recorded in Detail only.
+/// falls back to starting it inside the job when the job forbids breakaway (acceptance test 1, 2026-11-27). Per
+/// that test, a loader inside the job survives the task ending, both normally and at its time limit. On
+/// <c>ARMH-OPSDB01</c> the dispatcher runs in no job at all, so neither applies there. Every outcome is normal
+/// and is recorded in Detail only.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class LoaderProcessLauncher : ILoaderProcessLauncher

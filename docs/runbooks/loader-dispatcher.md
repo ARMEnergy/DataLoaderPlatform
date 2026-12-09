@@ -28,6 +28,10 @@ Everything not so marked is a read.
   variables, no process id and no kill;
 - records itself in `core.DispatcherPass` (the heartbeat).
 
+A source-2 launch's request Detail reads `pid <n> (<job>)`. On `ARMH-OPSDB01` it is always `(no job)`: the
+dispatcher's task runs in no Windows job object, so the loader is an independent process that outlives the pass.
+`(inside the dispatcher's job)` and `(left the dispatcher's job)` are normal too, elsewhere. None of them is an error.
+
 It never loads data and never takes a loader lock: the loader's own SQL app lock still prevents two runs of one
 loader. Exit codes: 0 pass completed (also when the dispatcher is disabled or another pass holds the lock), 1 error
 (also when any request Failed), 2 cancelled. Settings: `Platform:Dispatcher` in `appsettings.json`

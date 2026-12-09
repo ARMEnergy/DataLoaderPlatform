@@ -162,6 +162,10 @@ Result (2026-11-27): Task Scheduler's job forbids breakaway, so the loader start
 the task's normal exit and its time-limit termination, and the task returns to `Ready` while the loader runs. So
 "inside the dispatcher's job" is normal: it is noted in Detail and is not an error. See the plan index for details;
 production confirms it with a one-loader canary (Plan 5).
+Production (2026-12-05 to 2026-12-08): on `ARMH-OPSDB01` the `\DLP\Dispatcher` task's process is in **no job
+object**, so every launch records Detail `pid <n> (no job)` and the loader is simply its own process. The OPIS
+canary and the next ten scheduled runs (OPIS, ModernCommodities, Marex, GridStatusIO, Vulcan, Genscape) all ran
+to completion under `ARM\sqltask_svc`. "no job" is normal too.
 
 ---
 
