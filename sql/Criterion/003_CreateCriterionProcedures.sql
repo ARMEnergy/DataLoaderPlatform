@@ -178,6 +178,18 @@ GO
 -- This is the highest-volume proc in the loader -- hundreds of thousands of
 -- rows per call. It is kept to a single MERGE with no OUTPUT clause for that
 -- reason.
+--
+-- ⚠ UPDATE ONLY ON A REAL CHANGE (2026-12-09,
+--   hotfixes/2026-12-09_FinancialSeriesData_UpdateOnlyOnChange.sql).
+--   Every day in the 30-day window is hot, and each source row carries a
+--   series' WHOLE history, so the daily re-read sends ~168M rows. An
+--   unconditional WHEN MATCHED re-stamped every one of them nightly. That cost
+--   ~168M physical writes a day, and it made ModifiedAtUtc useless to
+--   Mako.DLP.merge_criterion_financial (step 12), which selects on it.
+--   The EXCEPT test is NULL-safe ([Value] is a nullable FLOAT). As a result,
+--   @@ROWCOUNT, and therefore RecordsProcessed / core.LoaderRun_Summary.TotalRecords,
+--   counts only inserted + changed rows. A near-zero count on a reload is
+--   CORRECT, not a fault.
 -- ----------------------------------------------------------------------------
 CREATE OR ALTER PROCEDURE arm.usp_BulkMergeFinancialSeriesData
     @Records arm.FinancialSeriesDataTvp READONLY
@@ -197,7 +209,7 @@ BEGIN
     USING (SELECT * FROM src WHERE rn = 1) AS s
        ON  tgt.FinancialJsonId = s.FinancialJsonId
        AND tgt.[Date]          = s.[Date]
-    WHEN MATCHED THEN UPDATE SET
+    WHEN MATCHED AND EXISTS (SELECT s.[Value] EXCEPT SELECT tgt.[Value]) THEN UPDATE SET
         [Value]       = s.[Value],
         ModifiedAtUtc = SYSUTCDATETIME()
     WHEN NOT MATCHED BY TARGET THEN
