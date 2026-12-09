@@ -95,10 +95,11 @@ because `iso`). `Kind` ∈ {EIA,ISO}, `Description`.
 Natural key `(RegionSetCode, TypeSlug)`, both FKs to the dimension UNIQUE keys.
 EIA `{3,5,9}×{ew_cdd,gw_hdd,pw_cdd}` (9) + `iso×{pw_cdd,pw_hdd}` (2).
 
-### `dbo.Region` — 38 rows
+### `dbo.Region` — 44 rows
 Natural key `(RegionSetCode, RegionName VARCHAR(30))` (names scoped to their
 set). `Ordinal INT` (unique within a set) preserves the wide-CSV column order.
-FK to `dbo.RegionSet`. Counts: `3`→3, `5`→5, `9`→9, `iso`→21.
+FK to `dbo.RegionSet`. Counts: `3`→3, `5`→5, `9`→9, `iso`→27 (21 until the
+2026-12-09 hotfix added the six regions StormVista introduced on 2026-12-04).
 
 ---
 
@@ -266,7 +267,7 @@ backed). Observational only.
 | `dbo.WddType` | 4 |
 | `dbo.RegionSet` | 4 |
 | `dbo.RegionSetWddType` | 11 |
-| `dbo.Region` | 38 |
+| `dbo.Region` | 44 |
 
 ---
 

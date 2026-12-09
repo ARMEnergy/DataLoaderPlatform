@@ -520,7 +520,7 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (src.RegionSetCode, src.TypeSlug);
 GO
 
--- ---- dbo.Region : ordered region names per set (reg3=3, reg5=5, reg9=9, regiso=21) = 38 ----
+-- ---- dbo.Region : ordered region names per set (reg3=3, reg5=5, reg9=9, regiso=27) = 44 ----
 MERGE dbo.Region AS tgt
 USING (VALUES
     -- reg3 (gas-market)
@@ -564,7 +564,14 @@ USING (VALUES
     ('iso', 'lowmiso',         18),
     ('iso', 'southwest',       19),
     ('iso', 'caisonorth',      20),
-    ('iso', 'caisosouth',      21)
+    ('iso', 'caisosouth',      21),
+    -- added by StormVista with the 2026-12-04 init date (hotfixes/2026-12-09_SeedSixNewIsoRegions.sql)
+    ('iso', 'caisonorthwest',  22),
+    ('iso', 'canada',          23),
+    ('iso', 'frcc',            24),
+    ('iso', 'northwest',       25),
+    ('iso', 'southeast',       26),
+    ('iso', 'sppwest',         27)
 ) AS src (RegionSetCode, RegionName, Ordinal)
    ON tgt.RegionSetCode = src.RegionSetCode AND tgt.RegionName = src.RegionName
 WHEN MATCHED THEN UPDATE SET

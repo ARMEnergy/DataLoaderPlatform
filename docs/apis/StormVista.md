@@ -110,7 +110,7 @@ init date, no observed/normal rows, no flag column). Region columns per set:
 | `reg3` | `West`, `East`, `Producing` (gas-market regions) | 3 |
 | `reg5` | `Mountain`, `East`, `Midwest`, `South Central`, `Pacific` (EIA-5) | 5 |
 | `reg9` | `Mountain`, `W S Central`, `South Atlantic`, `W N Central`, `New England`, `Pacific`, `Middle Atlantic`, `E N Central`, `E S Central` (census divisions) | 9 |
-| `regiso` | `bpa`, `miso`, `nyiso`, `west-pjm`, `ercot`, `spp`, `caiso`, `aeso`, `ieso`, `upmiso`, `nepool`, `wecc`, `serc`, `pjm`, `east-pjm`, `tva`, `quebec`, `lowmiso`, `southwest`, `caisonorth`, `caisosouth` (ISO/RTO) | up to 21 |
+| `regiso` | `bpa`, `miso`, `nyiso`, `west-pjm`, `ercot`, `spp`, `caiso`, `aeso`, `ieso`, `upmiso`, `nepool`, `wecc`, `serc`, `pjm`, `east-pjm`, `tva`, `quebec`, `lowmiso`, `southwest`, `caisonorth`, `caisosouth`, `caisonorthwest`, `canada`, `frcc`, `northwest`, `southeast`, `sppwest` (ISO/RTO) | up to 27 |
 
 Region names are **scoped to their set** (`East` in `reg3` ≠ `East` in `reg5`; ISO uses
 lowercase ISO/RTO codes). On load this file must be **unpivoted** to long rows: one
@@ -123,6 +123,12 @@ lowercase ISO/RTO codes). On load this file must be **unpivoted** to long rows: 
 > validation **tolerates missing** seeded regions (maps the columns that are present)
 > and fails only on an **unknown/extra** column (a new region → reseed `dbo.Region`) or
 > a duplicate. Older files are NOT an error.
+>
+> **It grew again with the 2026-12-04 init date:** `caisonorthwest`, `canada`, `frcc`,
+> `northwest`, `southeast`, `sppwest` (21 → 27). Not every model switched at once (28 of
+> 160 regiso units per init date still carried the old 21 on 12-05..12-08). The column
+> order of the new six is taken from the loader's error, not from a fetched file.
+> Hotfix: `sql/StormVista/hotfixes/2026-12-09_SeedSixNewIsoRegions.sql`.
 
 Example (ecmwf-weekly/20240804/00z, reg3):
 ```
