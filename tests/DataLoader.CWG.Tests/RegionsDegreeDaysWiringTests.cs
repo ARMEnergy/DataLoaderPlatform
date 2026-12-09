@@ -44,8 +44,8 @@ public class RegionsDegreeDaysWiringTests
     [Fact]
     public void All_And_AllIds_Contain_The_Degree_Day_Endpoints_ExactlyOnce()
     {
-        Assert.Equal(19, CwgDescriptors.All.Length);
-        Assert.Equal(19, CwgDescriptors.AllIds.Length);
+        Assert.Equal(20, CwgDescriptors.All.Length);
+        Assert.Equal(20, CwgDescriptors.AllIds.Length);
 
         foreach (var id in new[] { "Regions5DegreeDays", "Regions9DegreeDays", "ISODegreeDays", "StateDegreeDayObservation" })
         {

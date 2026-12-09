@@ -716,7 +716,7 @@ silent if you get them wrong (all live-verified 2026-12-02):
 
 See `docs/apis/Hyperion.md` and `docs/design/Hyperion.md`.
 
-CWG (19 endpoints, `arm` schema, DB `CWG`) was **reshaped on 2026-10-05 so every arm fact mirrors
+CWG (20 endpoints, `arm` schema, DB `CWG`) was **reshaped on 2026-10-05 so every arm fact mirrors
 its incumbent `dbo` twin** by name, primary key and column name/type — arm is now a drop-in for
 dbo. Facts lost `FileLogId`/`DateCreated` and gained `RecordHash CHAR(32)`, an MD5 over the
 non-key value columns computed **only in the merge proc**; the MERGE updates solely when the hash
@@ -754,7 +754,11 @@ is a NULL column on a kept row rather than a dropped record. `StateDegreeDayObse
 **19th endpoint added and live-verified 2026-10-05** (`northamerica_state_wdd_observations_{date}.csv`
 — its OWN filename, *not* the `{subregion}` wdd family; 48 rows, one `DATES` = the filename date,
 **no `END.` footer** unlike its siblings).
-See `docs/apis/CWG.md` §19 and the 2026-10-05 addendum at the top of `docs/design/CWG.md`.
+`CityForecast16To30` is a **20th endpoint, added 2026-12-08**. It reads
+`city16-30dfcst_{region}_{date}_{units}.csv`, with days +15…+29 and the same layout and units
+rule as CityForecast. It lands in its OWN `arm.CityForecast16To30` table, which has no dbo twin,
+and its HDD/CDD are fractional. Its objects ship in `sql/CWG/hotfixes/2026-12-08_AddCityForecast16To30.sql`.
+See `docs/apis/CWG.md` §19–§20 and the 2026-10-05 addendum at the top of `docs/design/CWG.md`.
 
 **CWG's SQL IS deployed — corrected 2026-10-06** (earlier notes here claimed it never had been;
 that was wrong, verified against the live catalog). `ARMH-OPSDB01`/`CWG` holds the **pre-reshape**

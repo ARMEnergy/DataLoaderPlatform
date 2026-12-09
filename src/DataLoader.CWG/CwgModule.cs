@@ -9,12 +9,12 @@ namespace DataLoader.CWG;
 
 /// <summary>
 /// Plugin entry point for the CWG (Commodity Weather Group) loader. One module,
-/// nineteen closed per-endpoint pipelines (design §1), toggled by
+/// twenty closed per-endpoint pipelines (design §1), toggled by
 /// <c>EnabledEndpoints[]</c>. Each pipeline is assembled explicitly in a factory
 /// closure that <c>new</c>s a descriptor-bound provider + reader + per-endpoint
 /// sink, so the shared <see cref="CwgWorkUnit"/> generics are never resolved by
 /// the container — avoiding the shared-generic-service DI collision (§1.1). All
-/// 19 share one rate-limited <see cref="HttpClient"/> and run sequentially.
+/// 20 share one rate-limited <see cref="HttpClient"/> and run sequentially.
 /// </summary>
 public sealed class CwgModule : ILoaderModule
 {
@@ -22,7 +22,7 @@ public sealed class CwgModule : ILoaderModule
     public const string HttpClientName = "CWG";
 
     public string LoaderId => Id;
-    public string DisplayName => "Commodity Weather Group (HTTP/CSV — 19 forecast/observation/renewable endpoints)";
+    public string DisplayName => "Commodity Weather Group (HTTP/CSV — 20 forecast/observation/renewable endpoints)";
 
     public void RegisterServices(IServiceCollection services, IConfiguration configuration)
     {
@@ -61,11 +61,14 @@ public sealed class CwgModule : ILoaderModule
 
         services.AddSingleton<ICwgFileLog, SqlCwgFileLog>();
 
-        // The 19 closed per-endpoint pipelines, built explicitly. Each line names its
+        // The 20 closed per-endpoint pipelines, built explicitly. Each line names its
         // descriptor, the shared shape parser its ParseShape selects, its typed row
         // factory (the only mapping code) and its per-endpoint sink.
         Add(services, CwgDescriptors.CityForecast, CwgShapeParsers.A, CityForecastRow.From,
             sp => new CityForecastSqlSink(Opt(sp), Log<CityForecastSqlSink>(sp)));
+        // Same file layout as CityForecast, so the same row factory; its own sink and table.
+        Add(services, CwgDescriptors.CityForecast16To30, CwgShapeParsers.A, CityForecastRow.From,
+            sp => new CityForecast16To30SqlSink(Opt(sp), Log<CityForecast16To30SqlSink>(sp)));
         Add(services, CwgDescriptors.CityGasForecast, CwgShapeParsers.A, CityGasForecastRow.From,
             sp => new CityGasForecastSqlSink(Opt(sp), Log<CityGasForecastSqlSink>(sp)));
         Add(services, CwgDescriptors.CityObservation, CwgShapeParsers.A, CityObservationRow.From,
@@ -132,7 +135,7 @@ public sealed class CwgModule : ILoaderModule
     /// <summary>
     /// Constructs a descriptor-bound provider + reader + per-endpoint sink and wraps
     /// them in a <see cref="CwgEndpointPipeline{TRow}"/>. The generic provider/reader
-    /// are never resolved from the container, so all 19 endpoints coexist without a
+    /// are never resolved from the container, so all 20 endpoints coexist without a
     /// shared-generic-service collision (design §1.1).
     /// </summary>
     private static ICwgEndpointPipeline BuildPipeline<TRecord, TRow>(

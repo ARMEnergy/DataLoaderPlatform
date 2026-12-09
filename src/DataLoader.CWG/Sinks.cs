@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 namespace DataLoader.CWG;
 
 // =============================================================================
-// Per-endpoint SQL sinks (×19). Each bulk-merges its rows into arm.<Table> via
+// Per-endpoint SQL sinks (×20). Each bulk-merges its rows into arm.<Table> via
 // arm.usp_BulkMerge<Table>(@Records arm.<Table>Tvp).
 //
 // Column NAME + ORDER + TYPE in every BuildTable mirrors sql/CWG/002 EXACTLY —
@@ -76,7 +76,13 @@ public sealed class CityForecastSqlSink : CwgSqlSinkBase<CityForecastRow>
     protected override string StoredProcedureName => "arm.usp_BulkMergeCityForecast";
     protected override string TableValuedParameterType => "arm.CityForecastTvp";
 
-    protected override DataTable BuildTable(IReadOnlyList<CityForecastRow> rows)
+    protected override DataTable BuildTable(IReadOnlyList<CityForecastRow> rows) => Build(rows);
+
+    /// <summary>
+    /// Shared with <see cref="CityForecast16To30SqlSink"/>: arm.CityForecastTvp and
+    /// arm.CityForecast16To30Tvp have the same column NAME + ORDER + TYPE contract.
+    /// </summary>
+    internal static DataTable Build(IReadOnlyList<CityForecastRow> rows)
     {
         var deduped = rows
             .GroupBy(r => (r.ProductionDate, r.Date, r.Station))
@@ -102,6 +108,19 @@ public sealed class CityForecastSqlSink : CwgSqlSinkBase<CityForecastRow>
                 V(r.NormMin), V(r.NormMax), V(r.HDD), V(r.CDD));
         return t;
     }
+}
+
+// -------------------------------------------------------------------- 1b. CityForecast16To30
+/// <summary>
+/// The 16-30 day city forecast: CityForecast's row type and TVP column contract
+/// (key ProductionDate, Date, Station), written to its own table arm.CityForecast16To30.
+/// </summary>
+public sealed class CityForecast16To30SqlSink : CwgSqlSinkBase<CityForecastRow>
+{
+    public CityForecast16To30SqlSink(IOptions<CwgSettings> settings, ILogger<CityForecast16To30SqlSink> logger) : base(settings, logger) { }
+    protected override string StoredProcedureName => "arm.usp_BulkMergeCityForecast16To30";
+    protected override string TableValuedParameterType => "arm.CityForecast16To30Tvp";
+    protected override DataTable BuildTable(IReadOnlyList<CityForecastRow> rows) => CityForecastSqlSink.Build(rows);
 }
 
 // -------------------------------------------------------------------- 2. CityGasForecast

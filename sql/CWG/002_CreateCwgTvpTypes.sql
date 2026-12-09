@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 002_CreateCwgTvpTypes.sql
--- Table-valued parameter types for the 19 CWG bulk merges (schema [arm]).
+-- Table-valued parameter types for the 20 CWG bulk merges (schema [arm]).
 --
 -- Column ORDER here is the C# sink contract: the target table's key columns
 -- first, then its value columns, in the SAME ORDER as 001. Each sink's
@@ -34,6 +34,29 @@ GO
 IF TYPE_ID('arm.CityForecastTvp') IS NULL
 BEGIN
     CREATE TYPE arm.CityForecastTvp AS TABLE
+    (
+        ProductionDate DATE         NOT NULL,
+        [Date]         DATE         NOT NULL,
+        Station        VARCHAR(50)  NOT NULL,
+        ForecastMin    DECIMAL(9,4) NULL,
+        ForecastMax    DECIMAL(9,4) NULL,
+        ForecastAvg    DECIMAL(9,4) NULL,
+        NormMin        DECIMAL(9,4) NULL,
+        NormMax        DECIMAL(9,4) NULL,
+        HDD            DECIMAL(9,4) NULL,
+        CDD            DECIMAL(9,4) NULL
+    );
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- 1b. arm.CityForecast16To30Tvp → arm.usp_BulkMergeCityForecast16To30.
+--     Same NAME + ORDER + TYPE contract as arm.CityForecastTvp (one C# builder
+--     serves both sinks), so the two must change together.
+-- ----------------------------------------------------------------------------
+IF TYPE_ID('arm.CityForecast16To30Tvp') IS NULL
+BEGIN
+    CREATE TYPE arm.CityForecast16To30Tvp AS TABLE
     (
         ProductionDate DATE         NOT NULL,
         [Date]         DATE         NOT NULL,

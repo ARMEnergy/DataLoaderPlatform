@@ -41,9 +41,9 @@ namespace DataLoader.CWG;
 /// count are NOT dropped — missing (trailing) fields are read as NULL (Station tolerates truncated rows).</param>
 /// <param name="RegionMergedTarget">The target table has NO region column, so every geography's rows
 /// MERGE into one table — exactly as the incumbent dbo tables have always held them. True for
-/// CityForecast / CityObservation / Station.
-/// <para>This is safe because all three targets key on the station — Station(Identifier),
-/// CityObservation(Date, Station), CityForecast(ProductionDate, Date, Station) — and CWG's station
+/// CityForecast / CityForecast16To30 / CityObservation / Station.
+/// <para>This is safe because all four targets key on the station — Station(Identifier),
+/// CityObservation(Date, Station), CityForecast and CityForecast16To30(ProductionDate, Date, Station) — and CWG's station
 /// identifiers are globally unique, so no two geographies can reach the same primary key. Verified
 /// against the live incumbent data on 2026-10-12: dbo.Station holds 891 rows with 891 DISTINCT
 /// Identifiers spanning 51 countries, and dbo.CityForecast has carried US (19.47M rows) alongside
@@ -79,7 +79,7 @@ public sealed record CwgEndpointDescriptor(
     public bool IsHot => !Dated;
 }
 
-/// <summary>The 19 concrete CWG endpoint descriptors (design §2.1) — the static discovery result.</summary>
+/// <summary>The 20 concrete CWG endpoint descriptors (design §2.1) — the static discovery result.</summary>
 public static class CwgDescriptors
 {
     private static readonly (string, string[])[] NoExtras = System.Array.Empty<(string, string[])>();
@@ -134,6 +134,22 @@ public static class CwgDescriptors
         CwgRegionKind.Geography, "region", CityForecastRegions, NoExtras,
         null, 0, null,
         "arm.CityForecast", "arm.CityForecastTvp", "arm.usp_BulkMergeCityForecast",
+        ExpectedColumns: 10, RegionUnits: CityForecastUnits, RegionMergedTarget: true);
+
+    public static readonly CwgEndpointDescriptor CityForecast16To30 = new(
+        // The 16-30 day extension of CityForecast (added 2026-12-08, verified against the live
+        // 2026-12-07/08 files). It has an IDENTICAL 10-column header, M/d/yy dates and per-geography
+        // units (northamerica _F, europe _C), so it reuses CityForecastRow. A file holds forecast days
+        // ProductionDate+15 .. +29 (427 NA / 469 europe stations x 15 days), so it never overlaps the
+        // 15-day file's +0 .. +14. It lands in its OWN table because arm.CityForecast mirrors
+        // dbo.CityForecast 1:1 and this feed has no dbo twin.
+        // Unlike the 15-day file, HDD/CDD are FRACTIONAL here (36.5); DECIMAL(9,4) holds them.
+        // The vendor keeps ~6 months with gaps: 2026-10-24 and dates over a year old answer 404.
+        "CityForecast16To30", "City 16-30 Day Forecast", CwgParseShape.A,
+        "city16-30dfcst_{region}_{date}_{units}.csv", true, CwgDateToken.Ymd, 0,
+        CwgRegionKind.Geography, "region", CityForecastRegions, NoExtras,
+        null, 0, null,
+        "arm.CityForecast16To30", "arm.CityForecast16To30Tvp", "arm.usp_BulkMergeCityForecast16To30",
         ExpectedColumns: 10, RegionUnits: CityForecastUnits, RegionMergedTarget: true);
 
     public static readonly CwgEndpointDescriptor CityGasForecast = new(
@@ -286,13 +302,14 @@ public static class CwgDescriptors
         "arm.StateDegreeDayObservation", "arm.StateDegreeDayObservationTvp",
         "arm.usp_BulkMergeStateDegreeDayObservation", ExpectedColumns: 15);
 
-    /// <summary>All 19 descriptors in registration order.</summary>
+    /// <summary>All 20 descriptors in registration order.</summary>
     public static readonly CwgEndpointDescriptor[] All =
     {
         CityForecast, CityGasForecast, CityObservation, DailyNormal, SolarForecast,
         SolarForecastChange, SolarHourly, NationalDegreeDays, WindForecast, WindForecastSubRegion,
         WindHourly, WindTotalCapacityClimatology, WindTotalCapacityMW, WindTotalCapacityPct, Station,
-        Regions5DegreeDays, Regions9DegreeDays, ISODegreeDays, StateDegreeDayObservation
+        Regions5DegreeDays, Regions9DegreeDays, ISODegreeDays, StateDegreeDayObservation,
+        CityForecast16To30
     };
 
     /// <summary>
@@ -336,12 +353,13 @@ public static class CwgDescriptors
         }
     }
 
-    /// <summary>The 19 endpoint ids (default <see cref="CwgSettings.EnabledEndpoints"/>).</summary>
+    /// <summary>The 20 endpoint ids (default <see cref="CwgSettings.EnabledEndpoints"/>).</summary>
     public static readonly string[] AllIds =
     {
         "CityForecast", "CityGasForecast", "CityObservation", "DailyNormal", "SolarForecast",
         "SolarForecastChange", "SolarHourly", "NationalDegreeDays", "WindForecast", "WindForecastSubRegion",
         "WindHourly", "WindTotalCapacityClimatology", "WindTotalCapacityMW", "WindTotalCapacityPct", "Station",
-        "Regions5DegreeDays", "Regions9DegreeDays", "ISODegreeDays", "StateDegreeDayObservation"
+        "Regions5DegreeDays", "Regions9DegreeDays", "ISODegreeDays", "StateDegreeDayObservation",
+        "CityForecast16To30"
     };
 }

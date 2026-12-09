@@ -2,7 +2,7 @@
 
 Weather forecasts, observations, degree-days, and renewable (wind/solar) generation
 from Commodity Weather Group. This is the **mandatory full-field-set gate**: every
-column of all **19 endpoints** is enumerated below with its exact source name, ordered
+column of all **20 endpoints** is enumerated below with its exact source name, ordered
 position, recommended SQL Server type, nullability/sentinel, and date format. Nothing
 downstream (model → sink → TVP → table → merge proc) may ship a partial column set.
 
@@ -836,7 +836,34 @@ run date adds nothing to the key.)
 
 ---
 
-## Coverage checklist (all 19 endpoints — column list + type + nullability + shape)
+## 20. CityForecast16To30 → table `CityForecast16To30` (added 2026-12-08)
+
+- **Filename:** `city16-30dfcst_{region}_{date}_{units}.csv`
+  (e.g. `city16-30dfcst_northamerica_20261207_F.csv`). The `-` in `16-30` is literal.
+- **Same rule as §1:** `northamerica` → `F`, `europe` → `C`, `asia` not loaded; both
+  geographies merge into one table (stations are globally unique), and nothing on the row
+  records the unit. `{date}` = `YYYYMMDD` production date. Today is served. Tomorrow is a 404.
+- **Represents:** the 16–30 day extension of §1. Each file holds forecast days
+  **ProductionDate +15 … +29**: 15 days × 427 NA stations (6,405 rows) or × 469 europe stations
+  (7,035 rows). It never overlaps §1's +0 … +14, so `UNION ALL` of the two tables gives a 30-day
+  forecast. Verified live 2026-12-08 on the 2026-12-07 `_F`/`_C` and 2026-12-08 `_F` files: no
+  blanks, no duplicate keys, no short rows.
+- **Shape A**, header **identical to §1**, including the `Fcst Mn`/`Norm Max` quirks and
+  the `M/D/YY` dates. The loader reuses `CityForecastRow` and the same TVP column contract.
+- ⚠ **HDD/CDD are FRACTIONAL here** (`36.5`, `0.5`), unlike the 15-day file's whole numbers.
+  The `DECIMAL(9,4)` columns hold them. The `SMALLINT` in §1's table above predates the
+  2026-10-05 reshape and is stale for both endpoints.
+- **History:** about 6 months, with gaps. 2026-06-11 and 2026-09-09 answer 200.
+  2026-10-24 and 2025-12-08 answer 404. So does the vendor's own example, 2024-08-05.
+  The default `DaysBack = 21` stays inside the served range.
+- **No `dbo` twin** exists in the `CWG` database, so the arm-to-dbo comparison generator
+  skips this table ("no dbo counterpart").
+
+Natural key: `ProductionDate + Date + Station`, as in §1.
+
+---
+
+## Coverage checklist (all 20 endpoints — column list + type + nullability + shape)
 
 | # | Table | Shape | Cols documented | Key notes captured |
 |---|-------|:----:|:---------------:|--------------------|
@@ -859,8 +886,9 @@ run date adds nothing to the key.)
 | 17 | Regions9DegreeDays | A | 18 | layout identical to §16; REGION_NAME 9-set (UPPERCASE, max 15) |
 | 18 | ISODegreeDays | A | 11 | `iso`; **POP_HDD (no NG_HDD/ELEC family), no weights**; REGION_NAME 21-set (max 11); `END.` footer |
 | 19 | StateDegreeDayObservation | A | 15 | **own filename, NOT the `{subregion}` family**; single `DATES` = filename date; 48 rows × 9 census regions; **no `END.` footer**; `IS_FORECAST` always False; `ELCT` spelling; UTF-8 BOM |
+| 20 | CityForecast16To30 | A | 10 | identical layout to §1; days +15…+29; **fractional HDD/CDD**; own table, no dbo twin |
 
-**Gate status: PASS** — all 19 endpoints have a complete ordered column list, a
+**Gate status: PASS** — all 20 endpoints have a complete ordered column list, a
 recommended SQL Server type per column, nullability/sentinel notes, and a parse-shape
 assignment (A–E). The `DECIMAL(12,4)` MW-family sizing (vs. the overflowing
 `DECIMAL(9,4)`) is flagged explicitly for DATABASE_DEVELOPER.

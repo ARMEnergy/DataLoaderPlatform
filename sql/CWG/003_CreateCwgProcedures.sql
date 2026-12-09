@@ -2,7 +2,7 @@
 -- 003_CreateCwgProcedures.sql
 -- Stored procedures for the CWG loader (schema [arm]):
 --   * arm.usp_UpsertFileLog                 — per-request hub upsert; RETURNS FileLogId.
---   * arm.usp_BulkMerge<Table>  (×19)       — TVP bulk upsert into each fact table.
+--   * arm.usp_BulkMerge<Table>  (×20)       — TVP bulk upsert into each fact table.
 --
 -- LOAD ORDER the procs imply (per request/file):
 --   1) arm.usp_UpsertFileLog(...) -> returns FileLogId (called for EVERY outcome:
@@ -156,6 +156,60 @@ BEGIN
     SET NOCOUNT ON;
 
     MERGE arm.CityForecast AS tgt
+    USING (
+        SELECT ProductionDate, [Date], Station,
+               ForecastMin, ForecastMax, ForecastAvg, NormMin, NormMax, HDD, CDD,
+               CONVERT(CHAR(32), HASHBYTES('MD5', CONCAT(
+                   ISNULL(CONVERT(VARCHAR(40), ForecastMin), CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), ForecastMax), CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), ForecastAvg), CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), NormMin),     CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), NormMax),     CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), HDD),         CHAR(30)), CHAR(31),
+                   ISNULL(CONVERT(VARCHAR(40), CDD),         CHAR(30)))), 2) AS RecordHash
+        FROM (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY ProductionDate, [Date], Station
+                                         ORDER BY (SELECT NULL)) AS rn
+            FROM @Records
+        ) AS d
+        WHERE d.rn = 1
+    ) AS src
+       ON  tgt.ProductionDate = src.ProductionDate
+       AND tgt.[Date]         = src.[Date]
+       AND tgt.Station        = src.Station
+    WHEN MATCHED AND (tgt.RecordHash IS NULL OR tgt.RecordHash <> src.RecordHash) THEN UPDATE SET
+        ForecastMin   = src.ForecastMin,
+        ForecastMax   = src.ForecastMax,
+        ForecastAvg   = src.ForecastAvg,
+        NormMin       = src.NormMin,
+        NormMax       = src.NormMax,
+        HDD           = src.HDD,
+        CDD           = src.CDD,
+        RecordHash    = src.RecordHash,
+        ModifiedAtUtc = SYSUTCDATETIME()
+    WHEN NOT MATCHED BY TARGET THEN
+        INSERT (ProductionDate, [Date], Station,
+                ForecastMin, ForecastMax, ForecastAvg, NormMin, NormMax, HDD, CDD,
+                RecordHash, ModifiedAtUtc)
+        VALUES (src.ProductionDate, src.[Date], src.Station,
+                src.ForecastMin, src.ForecastMax, src.ForecastAvg, src.NormMin, src.NormMax, src.HDD, src.CDD,
+                src.RecordHash, SYSUTCDATETIME());
+
+    SELECT @@ROWCOUNT AS RecordsProcessed;
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- 1b. arm.usp_BulkMergeCityForecast16To30 — key (ProductionDate, Date, Station).
+--     Identical to usp_BulkMergeCityForecast apart from the table and TVP names.
+-- ----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE arm.usp_BulkMergeCityForecast16To30
+    @Records arm.CityForecast16To30Tvp READONLY
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    MERGE arm.CityForecast16To30 AS tgt
     USING (
         SELECT ProductionDate, [Date], Station,
                ForecastMin, ForecastMax, ForecastAvg, NormMin, NormMax, HDD, CDD,

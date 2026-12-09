@@ -27,7 +27,7 @@ public sealed class CwgSettings : LoaderSettingsBase
     /// <summary>Per-request timeout on the shared <see cref="HttpClient"/>.</summary>
     public int HttpTimeoutSeconds { get; set; } = 60;
 
-    /// <summary>Endpoints to run this pass; matched case-insensitively against pipeline endpoint ids. Defaults to all 19.</summary>
+    /// <summary>Endpoints to run this pass; matched case-insensitively against pipeline endpoint ids. Defaults to all 20.</summary>
     public string[] EnabledEndpoints { get; set; } = CwgDescriptors.AllIds;
 
     /// <summary>Dated-endpoint enumeration window in days back from the newest represented date (undated endpoints ignore it). Default 21.</summary>
@@ -49,7 +49,7 @@ public sealed class CwgSettings : LoaderSettingsBase
     /// <summary>
     /// Filters <c>RegionKind == Geography</c> descriptors only (design §2.1 note).
     ///
-    /// <para>The three geography endpoints (CityForecast, CityObservation, Station) write to tables
+    /// <para>The four geography endpoints (CityForecast, CityForecast16To30, CityObservation, Station) write to tables
     /// with NO Region column, so every geography listed here MERGES into the one table. That is how
     /// the incumbent <c>dbo</c> tables have always stored them, and it is safe because all three key
     /// on the station and CWG's station identifiers are globally unique — verified 2026-10-12:

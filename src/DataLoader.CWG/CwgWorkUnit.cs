@@ -18,7 +18,7 @@ public sealed class CwgWorkUnit : WorkUnit
     public string? Variant { get; init; }
 
     /// <summary>
-    /// Per-region units token (<c>F</c>/<c>C</c>) for CityForecast; null on every other endpoint.
+    /// Per-region units token (<c>F</c>/<c>C</c>) for CityForecast and CityForecast16To30; null on every other endpoint.
     /// The typed attribute the CityForecast row factory copies into the fact's <c>Units</c> column.
     /// Holds the same value as <see cref="Variant"/> for CityForecast (both stamped), but represents a
     /// different concern — <see cref="Variant"/> is the generic FileLog sub-key slot (design §3).
@@ -213,8 +213,8 @@ public sealed class CwgWorkUnitProvider : IWorkUnitProvider<CwgWorkUnit>
         if (_d.RegionPlaceholder is not null && region is not null)
             s = s.Replace("{" + _d.RegionPlaceholder + "}", region);
 
-        // {units} exists only in CityForecast's template; guarded like {region} — replace only when
-        // present, so templates without a {units} token (the other 17 endpoints) are unaffected.
+        // {units} exists only in the CityForecast and CityForecast16To30 templates; guarded like {region} — replace only when
+        // present, so templates without a {units} token (every other endpoint) are unaffected.
         if (units is not null)
             s = s.Replace("{units}", units);
 

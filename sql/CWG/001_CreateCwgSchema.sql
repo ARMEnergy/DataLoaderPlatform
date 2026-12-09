@@ -1,7 +1,7 @@
 -- =============================================================================
 -- 001_CreateCwgSchema.sql
 -- Database, [arm] schema, the Endpoint/Region/Status lookup tables, the arm.FileLog
--- hub, and the 19 flat fact tables for the CWG (Commodity Weather Group) loader.
+-- hub, and the 20 flat fact tables for the CWG (Commodity Weather Group) loader.
 -- Runs against this loader's OWN database (Loaders:CWG:ConnectionString → Database=CWG).
 --
 -- Design of record: docs/design/CWG.md and docs/apis/CWG.md.
@@ -82,7 +82,7 @@ GO
 -- =============================================================================
 
 -- ----------------------------------------------------------------------------
--- arm.Endpoint — the fixed catalog of 19 endpoints. Name is the exact EndpointId
+-- arm.Endpoint — the fixed catalog of 20 endpoints. Name is the exact EndpointId
 -- from CwgDescriptors.cs; Url is the full endpoint URL template.
 -- VARCHAR(40): longest EndpointId is 'StateDegreeDayObservation' (25 chars).
 -- ----------------------------------------------------------------------------
@@ -98,10 +98,11 @@ BEGIN
 END
 GO
 
--- Seed / refresh the 19 endpoints (MERGE → re-runnable; keeps Url current).
+-- Seed / refresh the 20 endpoints (MERGE → re-runnable; keeps Url current).
 MERGE arm.Endpoint AS tgt
 USING (VALUES
     ('CityForecast',                 'https://api.commoditywx.com/v1/city15dfcst_{region}_{date}_{units}.csv'),
+    ('CityForecast16To30',           'https://api.commoditywx.com/v1/city16-30dfcst_{region}_{date}_{units}.csv'),
     ('CityGasForecast',              'https://api.commoditywx.com/v1/city_gasday_fcst.csv'),
     ('CityObservation',              'https://api.commoditywx.com/v1/{region}_observations_final_{date}.csv'),
     ('DailyNormal',                  'https://api.commoditywx.com/v1/daily_normals.csv'),
@@ -189,7 +190,7 @@ WHEN NOT MATCHED BY TARGET THEN
 GO
 
 -- =============================================================================
--- HUB TABLE. One row per request/outcome across all 19 endpoints. UNCHANGED by
+-- HUB TABLE. One row per request/outcome across all 20 endpoints. UNCHANGED by
 -- the 2026-10-05 reshape: the facts no longer FK to it, but it remains the
 -- per-request run/status log (Success / NotAvailable / Failed) that the status
 -- matrix reads. Endpoint, Region and Status are normalized to surrogate-Id FKs;
@@ -223,7 +224,7 @@ END
 GO
 
 -- =============================================================================
--- FACT TABLES (19). Each PRIMARY KEY is CLUSTERED on the endpoint's natural key;
+-- FACT TABLES (20). Each PRIMARY KEY is CLUSTERED on the endpoint's natural key;
 -- the MERGE in 003 upserts on that same key. Column ORDER (keys, then values) is
 -- mirrored by the matching TVP in 002 and by each sink's BuildTable — a
 -- load-bearing contract. RecordHash / ModifiedAtUtc are NOT in the TVPs: the
@@ -255,6 +256,38 @@ BEGIN
     ) ON [PRIMARY];
 
     CREATE NONCLUSTERED INDEX IX_ModifiedAtUtc ON arm.CityForecast (ModifiedAtUtc);
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- 1b. arm.CityForecast16To30 — PK (ProductionDate, Date, Station).
+--     The 16-30 day city forecast (added 2026-12-08). Same columns, types and key
+--     as arm.CityForecast; [Date] runs ProductionDate+15 .. +29, so the two tables
+--     never overlap and UNION ALL gives a 30-day forecast. NO dbo twin exists.
+--     Units as CityForecast: northamerica °F, europe °C, nothing on the row says
+--     which — join arm.Station.Country. HDD/CDD are fractional (36.5) in this file.
+-- ----------------------------------------------------------------------------
+IF OBJECT_ID('arm.CityForecast16To30', 'U') IS NULL
+BEGIN
+    CREATE TABLE arm.CityForecast16To30
+    (
+        ProductionDate DATE          NOT NULL,
+        [Date]         DATE          NOT NULL,
+        Station        VARCHAR(50)   NOT NULL,
+        ForecastMin    DECIMAL(9,4)  NULL,
+        ForecastMax    DECIMAL(9,4)  NULL,
+        ForecastAvg    DECIMAL(9,4)  NULL,
+        NormMin        DECIMAL(9,4)  NULL,
+        NormMax        DECIMAL(9,4)  NULL,
+        HDD            DECIMAL(9,4)  NULL,
+        CDD            DECIMAL(9,4)  NULL,
+        RecordHash     CHAR(32)      NULL,
+        ModifiedAtUtc  DATETIME2(3)  NULL CONSTRAINT DF_CityForecast16To30_ModifiedAtUtc DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT PK_ARM_CityForecast16To30
+            PRIMARY KEY CLUSTERED (ProductionDate, [Date], Station)
+    ) ON [PRIMARY];
+
+    CREATE NONCLUSTERED INDEX IX_ModifiedAtUtc ON arm.CityForecast16To30 (ModifiedAtUtc);
 END
 GO
 

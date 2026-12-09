@@ -104,6 +104,7 @@ GO
 -- usp_UpsertFileLog is included for a complete tear-down; 003 recreates it
 -- (CREATE OR ALTER), and its signature did not change in the reshape.
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergeCityForecast;
+DROP PROCEDURE IF EXISTS arm.usp_BulkMergeCityForecast16To30;          -- added 2026-12-08
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergeCityGasForecast;
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergeCityObservation;
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergeDailyNormal;
@@ -130,6 +131,7 @@ GO
 -- IF TYPE_ID(...) IS NULL-guarded, so an old type would survive and the sink's
 -- DataTable would then mismatch it by column count/order/type at run time.
 DROP TYPE IF EXISTS arm.CityForecastTvp;
+DROP TYPE IF EXISTS arm.CityForecast16To30Tvp;                        -- added 2026-12-08
 DROP TYPE IF EXISTS arm.CityGasForecastTvp;
 DROP TYPE IF EXISTS arm.CityObservationTvp;
 DROP TYPE IF EXISTS arm.DailyNormalTvp;
@@ -155,6 +157,7 @@ GO
 -- drop takes those FKs and every index with it. No fact references another
 -- fact, so the order among them does not matter.
 DROP TABLE IF EXISTS arm.CityForecast;
+DROP TABLE IF EXISTS arm.CityForecast16To30;                          -- added 2026-12-08
 DROP TABLE IF EXISTS arm.CityGasForecast;
 DROP TABLE IF EXISTS arm.CityObservation;
 DROP TABLE IF EXISTS arm.DailyNormal;
