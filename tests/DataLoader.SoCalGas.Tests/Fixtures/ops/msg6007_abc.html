@@ -1,0 +1,78 @@
+
+
+
+
+
+
+
+
+<HTML>
+	<HEAD>
+		<meta http-equiv="pragma" content="no-cache">
+		<TITLE>DailyOperations</TITLE>
+			<script  src="/js/js_message_constants.js"></script>
+		<LINK REL="stylesheet" TYPE="text/css" HREF="/css/global.css" MEDIA="all">
+	</HEAD>
+		<script>
+		    if (typeof setUrlBase === "function") {
+		    	setUrlBase(_dummyNamespace);
+		    }
+		</script>
+			<link rel="stylesheet" href="/css/global.css" type="text/css" media="screen"/>
+		<script>
+		
+			function submitFilter()      
+			{
+                var action =   "/" + "Public" + "/" + "ViewExternalDailyOperations.getDailyOperation";
+                submitRequest(action, document.noDataForm);
+                return false;
+			}
+		</script>
+		 
+        <body marginwidth="0" marginheight="0" topmargin="0" leftmargin="0" rightmargin="0" bottommargin="0" bgcolor="#ffffff" 
+		class="yui-skin-sam">
+		<form method="post" action="/Public/ViewExternalDailyOperations.getDailyOperation" name="noDataForm" onSubmit="submitFilter(); return false;">
+        <div class="wrapper">
+            <div class="row search-header">
+					<div class="col-12">
+						<div class="tableTop">
+							<div class="page_header">Search</div>
+						</div>   <!-- end of tableTop -->
+					</div>
+				</div> 
+
+            <div class="row">
+			<div class="filter-group d-flex flex-end">
+				<div class="col-xs-6 col-5 col-md-4">
+					<div class="input-group">
+            	        <label class="input-label" nowrap="nowrap">Estimate Date:&nbsp;</label>
+               	        <div class="date-container">
+                   	        <input id="estimateDate" name="estimateDate" class="date-input form-control" value="abc" maxlength="10" tabindex="1"/>
+							<i class="bi bi-calendar3 calendar-icon" onclick="datepicker.focusOnInput(event);return false;" onMouseOver="return setStatus('Click here to choose date from calendar.');" onMouseOut="return setStatus('');" alt="Select date from Calendar"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-4 col-md-2 btn-container">
+					<button class="btn btn-primary go-button d-none d-lg-block" alt="Go" onClick="return submitFilter();" tabindex="2"">
+							<i class="bi bi-arrow-right" alt="Go" tabindex="3"></i>
+					</button>
+					<button class="btn btn-primary d-md-block d-lg-none" alt="Go" onClick="return submitFilter();" tabindex="2"">
+							<span>View</span>
+					</button>
+				</div>
+             </div>
+             </div>
+		<input type="hidden" name="editable" value="false">
+		<input type="hidden" name="noData" value="true">
+			<div class="error-container pb-3">
+				<div class="error-message-wrapper d-flex">
+					<div class="red_data pe-1">&raquo;</div>
+					<div class="red_data text-wrap mb-0">Invalid estimate date abc. Date must be in mm/dd/yyyy format. [msg:6007]</div>
+				</div>
+			</div>
+	            
+	            </div>
+				</form>
+			</body>
+		</html>
+

@@ -1,0 +1,300 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<HTML>
+	<HEAD>
+		<meta http-equiv="pragma" content="no-cache">
+		<TITLE>DailyOperations</TITLE>
+			<script  src="/js/js_message_constants.js"></script>
+		<LINK REL="stylesheet" TYPE="text/css" HREF="/css/global.css" MEDIA="all">
+	</HEAD>
+                <script  language="JavaScript">
+                    var archiveTypeObj = {};
+
+					var handleSuccess = function(o){
+                       if(o.status === 200){
+                        	downloadFile(newUrl.replace('/external', ''));
+                       }
+                    }
+
+                    var wasFailed = false;
+
+                    var handleFailure = function(o) {
+                       if(o.status !== 200){
+                           if (wasFailed == false)
+                           {
+                                asynCall(".xls"); // retry once for older Excel format (.xls)
+                                wasFailed = true;
+                           }
+                           else
+                           {
+                                alert("Sorry no archive exists for the specified time frame. Please select another time period.");
+                                wasFailed = false;
+                           }
+                       }
+                    }
+
+                    var callback =
+                    {
+                       success:handleSuccess,
+                       failure:handleFailure
+                    };
+
+                    var sUrl = "";
+                    var newUrl = "";
+
+                    function makeRequest() {
+
+                        var archiveType = document.getElementById('archiveType').value;
+                        var isImbalanceArchive = false;
+						var excludeMonthlyArchive = false;
+                        if(archiveType == 'imbalanceTrading'){
+                            isImbalanceArchive = true;
+                        }
+ 						if(archiveType == 'btsInkindEnergyCharge' || archiveType == 'StorageInkindEnergyCharge'){
+                            excludeMonthlyArchive = true;
+                        }
+                        var archivePath = archiveTypeObj[archiveType].path;
+                        archivePath = archivePath + "/archive/" + archiveType;
+                        var year = document.getElementById('year').value;
+                        var month = document.getElementById('month').value;
+                        
+                        if (year == '0' && month == '0' 
+                        	&& (!isImbalanceArchive && !excludeMonthlyArchive)) {
+                            alert ("Please select a year and month for the archive");
+                            return false;
+                        } else if(year == '0'){
+                            alert ("Please select a year for the archive");
+                            return false;
+                        } else if (month == '0' && 
+                        	(!isImbalanceArchive && !excludeMonthlyArchive)) {
+                            alert ("Please select a month for the archive");
+                            return false;
+                        }
+
+                        if(isImbalanceArchive || excludeMonthlyArchive) {
+                            sUrl = archivePath + "_" + year;
+                        } else {
+                            sUrl = archivePath + "_" + month + "_" + year;
+                        }
+                        wasFailed = false;
+                        asynCall(".xlsx");
+                    }
+
+                    function asynCall(input)
+                    {
+                        newUrl = sUrl + input;
+                        downloadUrl = '/Public/ViewExternal.download?file=' + newUrl.replace('/external', '');
+                        asyncRequest('GET', downloadUrl, callback);
+                    }
+
+                    function populateYearDropDown() {
+                        var archiveType = document.getElementById('archiveType').value;
+                        var monthrow = document.getElementById('archiveMonthRow');
+                        var selectedYear = document.getElementById('year').value;
+                        var selectedMonth = document.getElementById('month').value;
+
+                        if(archiveType == 'imbalanceTrading'
+                        	|| archiveType == 'btsInkindEnergyCharge'
+                        	|| archiveType == 'StorageInkindEnergyCharge') {
+                            monthrow.style.display = 'none';
+                        }else {
+                            monthrow.style.display = '';
+                        }
+                        
+                        var archiveStartYear = Number(archiveTypeObj[archiveType].startYear);
+                        var currentYear = getEnvoyDt().getFullYear();
+                        var selectBox = document.getElementById('year');
+                        selectBox.options.length = 0;
+
+                        var opt=document.createElement('option');
+                        opt.setAttribute('value',0);
+                        opt.appendChild(document.createTextNode('Select a Year'));
+                        selectBox.appendChild(opt);
+
+                        for (var i=archiveStartYear; i<= currentYear; i++) {
+                            opt=document.createElement('option');
+                            opt.setAttribute('value',i);
+                            opt.appendChild(document.createTextNode(i));
+                            selectBox.appendChild(opt);
+                            //selectBox.appendChild(new Element('option', {'value' : 'hello' }).appendText('hello') );
+                            if (i == selectedYear) {
+                            selectBox.value = i;
+                            }
+                        }
+                        if (archiveType == 'imbalanceTrading' ||
+                        archiveType == 'btsInkindEnergyCharge' ||
+                        archiveType == 'StorageInkindEnergyCharge') {
+                        document.getElementById('month').value = 0;
+                        }else {
+                        document.getElementById('month').value = selectedMonth;
+                        }
+                    }
+                </script>
+		
+	<div class="wrapper">
+		<div class="row page-header">
+			<div class="col-12">
+				<div class="tableTop d-flex flex-wrap justify-content-end">
+					<div class="page_header me-auto pe-2">Information Sharing Archive Search</div>	 
+				</div> 
+			</div>
+		</div>
+			
+	<div class="row p-2 pt-3"> 
+		<div class="col-13 col-md-12 col-lg-11 col-xl-9 col-xxl-8">
+			<div class="d-flex flex-row flex-wrap flex-md-nowrap justify-content-center justify-content-md-start gap-3">
+				<div class="flex-grow-1 flex-md-grow-0">
+					<select class="form-select select-container w-100 nowrap me-0" name="archiveType" id="archiveType" onChange="javascript:populateYearDropDown();">
+						<option value="availSchedCap" >Receipt Point Available Capacity vs. Scheduled</option>
+						<option value="contractedCapReport" >Receipt Point Unsubscribed Capacity</option>
+						<option value="dailyInterruptibleRate" >Interruptible Rates</option>
+						<option value="firmRPAC" >Index of Shippers</option>
+						<option value="indexOfPoolContracts" >Index of Pool Contracts</option>
+						<option value="btsInkindEnergyCharge" >BTS In-kind Energy Charge</option>
+						<option value="strgAvailSchedCap" >Storage Available Capacity vs. Scheduled</option>
+						<option value="coreStorageBalance" >Core Storage Balance</option>
+						<option value="firmStorage" >Index of Firm Storage Rights</option>
+						<option value="contractedFirmStorageCap" >Storage Unsubscribed Capacity</option>
+						<option value="StorageInkindEnergyCharge" >Storage In-kind Energy Charge</option>
+						<option value="imbalanceTrading" >Summary of Imbalance Trading</option>
+						<option value="daily_operations" selected>Daily Operations</option>
+						<option value="hourly_operations" >Hourly Operations</option>
+						<option value="hourly_receipts" >Hourly Receipts</option>
+						<option value="hourly_inventory" >Hourly Inventory</option>
+						<option value="capacity" >Capacity Utilization</option>
+						<option value="ofo_archive" >High OFO Calculation</option>
+						<option value="low_ofo_archive" >Low OFO Calculation</option>
+					</select>
+				</div>
+				<div class="d-flex flex-row flex-nowrap flex-grow-1 flex-md-grow-0 gap-3">
+					<div class="input-group">
+						<select class="form-select select-container w-100 nowrap me-0" name="year" id="year">
+							<option value="0" >Select a Year</option>
+							<option value="1998" >1998</option>
+							<option value="1999" >1999</option>
+							<option value="2000" >2000</option>
+							<option value="2001" >2001</option>
+							<option value="2002" >2002</option>
+							<option value="2003" >2003</option>
+							<option value="2004" >2004</option>
+							<option value="2005" >2005</option>
+							<option value="2006" >2006</option>
+							<option value="2007" >2007</option>
+							<option value="2008" >2008</option>
+							<option value="2009" >2009</option>
+							<option value="2010" >2010</option>
+							<option value="2011" >2011</option>
+							<option value="2012" >2012</option>
+							<option value="2013" >2013</option>
+							<option value="2014" >2014</option>
+							<option value="2015" >2015</option>
+							<option value="2016" >2016</option>
+							<option value="2017" >2017</option>
+							<option value="2018" >2018</option>
+							<option value="2019" >2019</option>
+							<option value="2020" >2020</option>
+							<option value="2021" >2021</option>
+							<option value="2022" >2022</option>
+							<option value="2023" >2023</option>
+							<option value="2024" >2024</option>
+							<option value="2025" >2025</option>
+							<option value="2026" >2026</option>
+						</select>
+					</div>
+					<div class="input-group min-width-drop-down" id="archiveMonthRow" style="display:">
+						<select class="form-select select-container w-100 me-0" name="month" id="month">
+							<option value="0">Select a Month</option>
+							<option value="1">January</option>
+							<option value="2">February</option>
+							<option value="3">March</option>
+							<option value="4">April</option>
+							<option value="5">May</option>
+							<option value="6">June</option>
+							<option value="7">July</option>
+							<option value="8">August</option>
+							<option value="9">September</option>
+							<option value="10">October</option>
+							<option value="11">November</option>
+							<option value="12">December</option>
+						</select>
+					</div>
+				</div>
+				<button class="btn btn-primary d-md-block" onclick="javascript:makeRequest();">Download</button>
+		</div> <!-- main col -->
+	</div> <!-- row -->
+	</div> <!-- wrapper -->
+
+			<div class="cb"></div>
+		    <script language="JavaScript">
+		          archiveTypeObj.availSchedCap = {"path": "/external/availschedcap", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.contractedCapReport = {"path": "/external/contractedcapreport", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.dailyInterruptibleRate = {"path": "/external/dailyinterruptiblerate", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.firmRPAC = {"path": "/external/firmrpac", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.indexOfPoolContracts = {"path": "/external/indexofpoolcontracts", "startYear": 2021};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.btsInkindEnergyCharge = {"path": "/external/btsinkindenergycharge", "startYear": 2011};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.strgAvailSchedCap = {"path": "/external/storageavailschedcap", "startYear": 2025};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.coreStorageBalance = {"path": "/external/corestoragebalance", "startYear": 2009};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.firmStorage = {"path": "/external/firmstorage", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.contractedFirmStorageCap = {"path": "/external/contractedfirmstoragecap", "startYear": 2008};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.StorageInkindEnergyCharge = {"path": "/external/storageinkindenergycharge", "startYear": 2017};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.imbalanceTrading = {"path": "/external/imbalancetrading", "startYear": 2009};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.daily_operations = {"path": "/external/dailyoperations", "startYear": 1998};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.hourly_operations = {"path": "/external/hourlyoperations", "startYear": 2021};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.hourly_receipts = {"path": "/external/hourlyreceipts", "startYear": 2021};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.hourly_inventory = {"path": "/external/hourlyinventory", "startYear": 2021};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.capacity = {"path": "/external/capacity", "startYear": 2000};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.ofo_archive = {"path": "/external/ofo", "startYear": 2003};  
+		    </script>
+		    <script language="JavaScript">
+		          archiveTypeObj.low_ofo_archive = {"path": "/external/lowofo", "startYear": 2015};  
+		    </script>
+
