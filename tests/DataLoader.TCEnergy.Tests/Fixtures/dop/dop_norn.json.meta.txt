@@ -1,0 +1,15 @@
+URL: https://www.tccustomerexpress.com/alberta/dashboard/ngtl-dop-dashboard.json
+Status: 200 OK
+ElapsedMs: 336
+Bytes: 470
+FetchedUtc: 2026-12-16T19:29:43.8751704Z
+x-envoy-upstream-service-time: 214
+x-volterra-location: b-ny8-nyc
+Accept-Ranges: bytes
+Cache-Control: no-cache
+Date: Wed, 16 Dec 2026 19:29:43 GMT
+ETag: "6a812d4d698ddd1:0"
+Server: volt-adc
+Content-Length: 470
+Content-Type: application/json
+Last-Modified: Wed, 16 Dec 2026 14:25:29 GMT

@@ -1,0 +1,20 @@
+URL: https://f51561ras5.execute-api.us-west-2.amazonaws.com/production/gdsr?date=2021-10-05
+RequestUserAgent: ARM-DataLoaderPlatform
+Status: 200 OK
+ElapsedMs: 448
+Bytes: 3185
+FetchedUtc: 2026-12-17T01:34:25.4016233Z
+Connection: keep-alive
+Access-Control-Allow-Credentials: true
+x-amzn-RequestId: a2b01f04-0035-4563-b3b6-c913d3458dc9
+Access-Control-Allow-Origin: https://my.tccustomerexpress.com
+x-amz-apigw-id: IgZVPE9XvHcEVwQ=
+X-Amzn-Trace-Id: Root=1-6b233c21-1f0a57d910dc621220f36df4;Parent=48ad6123b8361d1b;Sampled=0;Lineage=1:2f642321:0
+X-Cache: Miss from cloudfront
+X-Amz-Cf-Pop: IAH51-P3
+X-Amz-Cf-Id: fbDTApyNPZY78cob_MFboxEv0dfcSa5ckanu9Zz7IQYC3-rmJZtveQ==
+Cache-Control: no-cache
+Date: Thu, 17 Dec 2026 01:34:25 GMT
+Via: 1.1 fb15c1f0024cdf7339ffed8ffc1e1b86.cloudfront.net (CloudFront)
+Content-Length: 3185
+Content-Type: application/json

@@ -1,0 +1,20 @@
+URL: https://f51561ras5.execute-api.us-west-2.amazonaws.com/production/chart/csv
+Status: 200 OK
+ElapsedMs: 2400
+Bytes: 261919
+FetchedUtc: 2026-12-16T19:25:10.3545270Z
+Connection: keep-alive
+Access-Control-Allow-Credentials: true
+x-amzn-RequestId: bb2f8524-3f05-451b-833d-bf1c0655f992
+Access-Control-Allow-Origin: *
+x-amz-apigw-id: IfjPMGGlvHcEKhw=
+Access-Control-Expose-Headers: Content-Disposition
+X-Amzn-Trace-Id: Root=1-6b22e593-75c8968d1b68b76b1b24eec3;Parent=0f7929d67e98eb67;Sampled=0;Lineage=1:7f761fe7:0
+X-Cache: Miss from cloudfront
+X-Amz-Cf-Pop: IAH50-P5
+X-Amz-Cf-Id: sK7_JjFfKyADNHDeYd2ib3q_Ivc7cjaAuiSywUNjXwtR1SojwuqWAg==
+Date: Wed, 16 Dec 2026 19:25:09 GMT
+Via: 1.1 45079c4613eb44d010e4b888c230fb54.cloudfront.net (CloudFront)
+Content-Length: 261919
+Content-Disposition: attachment; filename="NGTL Chart Data 2025_06_16-2027_10_31.csv"
+Content-Type: text/csv

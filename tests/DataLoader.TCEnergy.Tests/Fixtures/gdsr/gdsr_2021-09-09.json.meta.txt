@@ -1,0 +1,18 @@
+URL: https://f51561ras5.execute-api.us-west-2.amazonaws.com/production/gdsr?date=2021-09-09
+Status: 502 Bad Gateway
+ElapsedMs: 550
+Bytes: 36
+FetchedUtc: 2026-12-16T19:42:49.7304692Z
+Connection: keep-alive
+x-amz-apigw-id: Ifl1BGzEvHcECtg=
+x-amzn-RequestId: 0f78b870-afd7-4dbe-b387-c5a48bedabf2
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Headers: *
+x-amzn-ErrorType: InternalServerErrorException
+X-Cache: Error from cloudfront
+X-Amz-Cf-Pop: IAH51-P3
+X-Amz-Cf-Id: yeOktnbBGo2qvwDveG2MonAkfyTqSnGBIpoZJy8YQdans0v6_07eXg==
+Date: Wed, 16 Dec 2026 19:42:49 GMT
+Via: 1.1 88f12bc41837b6f07471c224c632af10.cloudfront.net (CloudFront)
+Content-Length: 36
+Content-Type: application/json

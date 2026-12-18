@@ -1,0 +1,19 @@
+URL: https://f51561ras5.execute-api.us-west-2.amazonaws.com/production/gdsr?date=2026-12-16
+Status: 500 Internal Server Error
+ElapsedMs: 452
+Bytes: 92
+FetchedUtc: 2026-12-16T19:26:47.3060369Z
+Connection: keep-alive
+Access-Control-Allow-Credentials: true
+x-amzn-RequestId: 5f83f96c-af97-44d7-b33f-ceb1a91f2621
+Access-Control-Allow-Origin: https://my.tccustomerexpress.com
+x-amz-apigw-id: IfjeqFrBvHcEP1A=
+X-Amzn-Trace-Id: Root=1-6b22e5f6-102cdd4c5895b48e65a7b019;Parent=76f4eb6db9dc2121;Sampled=0;Lineage=1:2f642321:0
+X-Cache: Error from cloudfront
+X-Amz-Cf-Pop: IAH51-P3
+X-Amz-Cf-Id: 3VlTS1uKQUKXp79-0EX6ZkbCEVsvpiVXfp4cZo4H5W_JMzCBUdtqIQ==
+Cache-Control: no-cache
+Date: Wed, 16 Dec 2026 19:26:47 GMT
+Via: 1.1 0c2c7e5f8cd7cd2c13e7f0b9b1814e18.cloudfront.net (CloudFront)
+Content-Length: 92
+Content-Type: application/json
