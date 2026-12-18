@@ -214,7 +214,9 @@ public sealed class ExtensionTests
     [Fact]
     public async Task T53_All_eight_feeds_run_in_section_14_1_order_whatever_the_configured_order()
     {
-        var reversed = SpecOrder.Reverse().ToArray();
+        // Enumerable.Reverse explicitly: under C# 14 (SDK 10, LangVersion latest) an array's
+        // .Reverse() binds to the in-place, void MemoryExtensions.Reverse(Span<T>).
+        var reversed = Enumerable.Reverse(SpecOrder).ToArray();
         var config = new Dictionary<string, string?> { ["Loaders:PJM:ConsecutiveFailureTripCount"] = "0" };
         for (var i = 0; i < reversed.Length; i++) config[$"Loaders:PJM:EnabledFeeds:{i}"] = reversed[i];
 

@@ -131,8 +131,9 @@ package cache; if it is missing, `dotnet restore` any project referencing
 `Microsoft.SqlServer.TransactSql.ScriptDom` once. All 114 `.sql` files in the repo parse
 as of 2026-10-16.
 
-**Every `.sql` file must declare its target database** with `USE <DatabaseName>;`
-followed by `GO`, before any statement touching a database object. No exceptions
+**Every `.sql` file must START with its target database**: line 1 is
+`USE [DatabaseName];` and line 2 is `GO`, before the header comment and everything else
+(a database-creating `001_*` script starts with `USE [master];` instead). No exceptions
 — loader scripts, `sql/Core/`, hotfixes, migrations, one-off scripts. The name is
 literal (there is no templating in this repo) and comes from the `Database=` value
 in `appsettings.json`, not from the folder name: CME's database is **`CMEGroup`**
@@ -597,6 +598,18 @@ only); `If-Modified-Since` is **ignored** (no conditional GET); and the loader's
 The hour list's class default is EMPTY because the config binder APPENDS to a
 pre-populated list. See `docs/apis/ICE.md` §2b and `docs/design/ICE.md` §3.2.
 
+ICE has a **22nd feed, `PromptDateCharge` (2026-12-15)**. It is ICE Clear Europe's
+PUBLIC, undated `prompt_date_charge.csv` on `www.ice.com`, so it needs no SSO and has no
+rate limit. It is deliberately NOT in `IceDescriptors.All`: it has its own pipeline
+(`IcePromptDateCharge.cs`), and `EnabledFeeds` still switches it. It loads **at most
+once per Central day**: its key `ice:PromptDateCharge:{date}` is stable for the day, so
+the first successful run loads it and the other ~11 runs skip it. Each load stamps
+`ReportDate` (the Central date) and REPLACES only that date in `arm.PromptDateCharge`,
+which has no PK. Its `Effective Date` is **day first** in the file and is stored as a
+real `DATE` (UK in, US out). Its objects ship in
+`sql/ICE/hotfixes/2026-12-15_AddPromptDateCharge.sql`, which **must run before the
+release**: the shipped config enables the feed. See `docs/apis/ICE.md` §4B.
+
 Criterion is the only loader with a **relational (PostgreSQL) source**. Its read path is verified
 against live production.
 
@@ -717,6 +730,27 @@ silent if you get them wrong (all live-verified 2026-12-02):
   arm widens them via the generator's `TypeOverride` (widening only).
 
 See `docs/apis/Hyperion.md` and `docs/design/Hyperion.md`.
+
+FileDownloader (port of `etl-tools/FileDownloader`, ConnectionString **`Mako`**, `download` schema) is
+a **fetcher**. Its product is files on the AssetRisk shares; `download.FileDownloader_File` is only
+a manifest. It is **build-only until the cutover** in `docs/runbooks/filedownloader.md`, and the
+four legacy `\ETL Tools\FileDownloader *` tasks still run until then. Its Link mode drains
+the legacy queue views and **stamps the legacy tables** (`download.*`, `vendor.ERCOT_Documents_Info`,
+`vendor.GasQuest_Gulf_South_Document_Info`), so running it locally against `ARMH-OPSDB01` is a PROD write.
+The sync proc and the stamp proc are both writes. Five traps:
+- **The legacy GitLab source is not what runs.** Task Scheduler is the truth: Link and SFTP
+  are live, FTP has been disabled since 2026-07, and Click fails daily (not ported).
+- **Platts History goes back to 2005, but the legacy app started at 2014.** `WildcardFilters`
+  keeps that floor. Without it, about 40 GB of never-held files land on the share.
+- **NW Natural's missing document is an HTTP 404** whose body says "Document Not Found". Body
+  markers count on error statuses too, or the unit fails every hour.
+- **Link keys are per run**, because the queue decides what is pending. **Listing keys are
+  permanent**, on the DESTINATION name, so changing `LocalFileName` re-keys and re-fetches
+  the history.
+- 🔒 **Secrets are `core.Param` only**, including the Wells Fargo key TEXT and Quantum's URL
+  token (`{{secret:QuantumToken}}` in `BaseURL`, resolved at fetch time). Disabled sources
+  keep empty credentials, because a `SEE_DB` with no row fails the whole loader at startup.
+See `docs/apis/FileDownloader.md` and `docs/design/FileDownloader.md`.
 
 CWG (20 endpoints, `arm` schema, DB `CWG`) was **reshaped on 2026-10-05 so every arm fact mirrors
 its incumbent `dbo` twin** by name, primary key and column name/type — arm is now a drop-in for
@@ -910,6 +944,22 @@ Three traps:
 - ⚠ Deploy `sql/Core/007` (the CHECK gains `ADDPROC_FAILED`) BEFORE the release, or the pass's persistence fails.
 
 Runbook: `docs/runbooks/watchdog-findings.md` § ADDPROC_FAILED.
+
+**LoadedLater (2026-12-16).** A FAILED finding closed `AgedOutUnresolved` is re-checked each pass for
+`RecheckAgedOutFailedDays` (30). Once every failed unit has a later success, by the same resolver, step 2e of the
+proc re-closes it `LoadedLater`, and the age-out moves into `DetailJson` (`agedOutAtUtc`, `agedOutPassId`). Three traps:
+- ⚠ The resolver was never wrong. StormVista's 12-05..09 findings aged out because the data really was missing.
+  It loaded after a manual reseed, and nothing looked again. The resolver matches `WorkUnitDisplay`, never the
+  `run=`-stamped key.
+- ⚠ The re-check never degrades FAILED, and it never squeezes out the proc call. It runs last, gets at most a
+  quarter of `PersistTimeoutSeconds`, ends by half of it, and on failure only logs. `GetLaterSuccessesAsync` now
+  aggregates in SQL from the failed runs' first `LoadLogId`, grouping by the display `COLLATE Latin1_General_BIN2`
+  because the CI collation merges `'X'`/`'X '`. A 30-day re-check would otherwise ship ~1M rows, and
+  `core.LoadLog` has no index on `StartedAtUtc` or `WorkUnitDisplay`.
+- ⚠ DBAdmin does not follow. The WATCHDOG rule marks an `AgedOutUnresolved` event `ManualCloseOnly = 1`, which is
+  sticky in `alert.usp_Evaluate`, so a `LoadedLater` finding's event stays open until a person closes it.
+Deploy `sql/Core/007` (CHECK + proc). Step 2e is guarded on the CHECK, so 008 alone is safe but leaves it off.
+Runbook: § LoadedLater.
 
 **Scheduled time (`DLP_SCHEDULED_AT`, 2026-11-27).** A dispatcher-started run gets the slot time;
 `LoaderRunContext.ScheduleClockUtc` is the slot (else the start) — rule: **`ScheduleClockUtc` only for slot

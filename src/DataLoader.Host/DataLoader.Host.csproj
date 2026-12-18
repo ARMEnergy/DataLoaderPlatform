@@ -41,6 +41,7 @@
     <ProjectReference Include="..\DataLoader.ModernCommodities\DataLoader.ModernCommodities.csproj" />
     <ProjectReference Include="..\DataLoader.EvolutionMarkets\DataLoader.EvolutionMarkets.csproj" />
     <ProjectReference Include="..\DataLoader.Argus\DataLoader.Argus.csproj" />
+    <ProjectReference Include="..\DataLoader.FileDownloader\DataLoader.FileDownloader.csproj" />
     <ProjectReference Include="..\DataLoader.ICE\DataLoader.ICE.csproj" />
     <ProjectReference Include="..\DataLoader.Criterion\DataLoader.Criterion.csproj" />
     <ProjectReference Include="..\DataLoader.EOX\DataLoader.EOX.csproj" />
@@ -55,6 +56,12 @@
     <ProjectReference Include="..\DataLoader.MISO\DataLoader.MISO.csproj" />
     <ProjectReference Include="..\DataLoader.GridStatusIO\DataLoader.GridStatusIO.csproj" />
     <ProjectReference Include="..\DataLoader.Hyperion\DataLoader.Hyperion.csproj" />
+    <ProjectReference Include="..\DataLoader.Gaslytics\DataLoader.Gaslytics.csproj" />
+    <ProjectReference Include="..\DataLoader.Eurostat\DataLoader.Eurostat.csproj" />
+    <ProjectReference Include="..\DataLoader.TCEnergy\DataLoader.TCEnergy.csproj" />
+    <ProjectReference Include="..\DataLoader.SoCalGas\DataLoader.SoCalGas.csproj" />
+    <ProjectReference Include="..\DataLoader.PGE\DataLoader.PGE.csproj" />
+    <ProjectReference Include="..\DataLoader.ERCOT\DataLoader.ERCOT.csproj" />
   </ItemGroup>
 
   <ItemGroup>

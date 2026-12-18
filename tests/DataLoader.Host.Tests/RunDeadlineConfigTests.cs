@@ -9,10 +9,12 @@ public class RunDeadlineConfigTests
     private static readonly Dictionary<string, double> Expected = new(StringComparer.OrdinalIgnoreCase)
     {
         ["AGSI"] = 45, ["Argus"] = 30, ["CME"] = 30, ["Criterion"] = 150, ["CWG"] = 30, ["EIA"] = 135,
-        ["EnergyAspects"] = 195, ["EOX"] = 30, ["EvolutionMarkets"] = 30, ["Genscape"] = 30, ["GridStatusIO"] = 45,
+        ["EnergyAspects"] = 195, ["EOX"] = 30, ["ERCOT"] = 50, ["Eurostat"] = 120, ["EvolutionMarkets"] = 30,
+        ["FileDownloader"] = 50, ["Gaslytics"] = 90, ["Genscape"] = 30, ["GridStatusIO"] = 45,
         ["Hyperion"] = 180, ["ICE"] = 120,
         ["IHSPointLogic"] = 50, ["IIR"] = 30, ["Marex"] = 30, ["ModernCommodities"] = 30, ["NGI"] = 30,
-        ["NGX"] = 30, ["NUCORE"] = 180, ["OilX"] = 480, ["OPIS"] = 30, ["Platts"] = 60, ["StormVista"] = 45,
+        ["NGX"] = 30, ["NUCORE"] = 180, ["OilX"] = 480, ["OPIS"] = 30, ["PGE"] = 30, ["Platts"] = 60,
+        ["SoCalGas"] = 30, ["StormVista"] = 45, ["TCEnergy"] = 30,
         ["Vulcan"] = 30
     };
 
@@ -43,7 +45,7 @@ public class RunDeadlineConfigTests
     }
 
     [Fact]
-    public void ExactlyTheTwentyFiveScheduledLoaders_AreListed() =>
+    public void ExactlyTheScheduledLoaders_AreListed() =>
         Assert.Equal(Expected.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase),
             Shipped().RunDeadlineMinutes.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
 }

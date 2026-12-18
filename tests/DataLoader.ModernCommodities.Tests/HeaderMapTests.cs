@@ -102,7 +102,9 @@ public class HeaderMapTests
     {
         // Reverse the vendor order completely. If anything bound by ordinal, every value would be
         // read from the wrong field; because binding is by name, every value still lands right.
-        var reordered = ModComColumns.Trades.Reverse().ToArray();
+        // Enumerable.Reverse explicitly: under C# 14 (SDK 10, LangVersion latest) an array's
+        // .Reverse() binds to the in-place, void MemoryExtensions.Reverse(Span<T>).
+        var reordered = Enumerable.Reverse(ModComColumns.Trades).ToArray();
         var map = ModComHeaderMap.Build(reordered, ModComColumns.Trades);
 
         Assert.True(map.IsClean);
