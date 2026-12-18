@@ -3,24 +3,14 @@ using DataLoader.Core.Abstractions;
 namespace DataLoader.FileDownloader;
 
 /// <summary>
-/// How a file is acquired. These are the four strategies of the standalone
-/// <c>etl-tools/FileDownloader</c> console app, which selected between them with a
-/// single command-line argument (<c>1</c>..<c>4</c>).
+/// How a file is acquired. Numbered after the standalone <c>etl-tools/FileDownloader</c>
+/// console app's command-line argument. Its <c>2</c> (Click, Selenium) is deliberately not
+/// ported — see <see cref="FileDownloaderSettings.EnabledModes"/>.
 /// </summary>
 public enum FileAcquisitionMode
 {
-    /// <summary>Arg <c>1</c>. URL built from a SQL template plus parameters, fetched with HttpClient.</summary>
+    /// <summary>Arg <c>1</c>. URL built from a SQL template plus parameters, fetched over HTTP.</summary>
     Link = 1,
-
-    /// <summary>
-    /// Arg <c>2</c>. A site with no stable URL, driven through a browser.
-    ///
-    /// <para>The original used Selenium with headless commented out, which is why its
-    /// scheduled task runs from a user-profile directory — it needed an interactive
-    /// desktop session. The port targets headless Playwright so the mode can run under
-    /// the same service account as every other loader.</para>
-    /// </summary>
-    Browser = 2,
 
     /// <summary>Arg <c>3</c>. SSH.NET, password or private-key auth.</summary>
     Sftp = 3,
@@ -40,9 +30,9 @@ public enum FileDownloadStatus
     AlreadyPresent = 1,
 
     /// <summary>
-    /// The source answered "no such file" — a legitimate empty read, not a failure.
-    /// Mirrors the original app's <c>IsNotFound</c> flag: a report that simply has not
-    /// been published for that date yet must not fail the run or alert anyone.
+    /// The source answered "no such document" — a legitimate empty read, not a failure.
+    /// Mirrors the original app's <c>IsNotFound</c> flag: a report that has not been
+    /// published must not fail the run or alert anyone.
     /// </summary>
     NotFound = 2
 }
@@ -59,52 +49,70 @@ public sealed class FileDownloadUnit : WorkUnit
 {
     public required FileAcquisitionMode Mode { get; init; }
 
-    /// <summary>Logical source name — <c>Platts</c>, <c>Argus</c>, <c>ERCOT Documents</c>, …</summary>
+    /// <summary>Logical source name — <c>WellsFargo</c>, <c>ERCOT Documents</c>, …</summary>
     public required string SourceName { get; init; }
 
-    /// <summary>Remote locator: a URL for Link/Browser, a remote path for Ftp/Sftp.</summary>
+    /// <summary>
+    /// Remote locator: for Link the URL with any <c>{secret:Name}</c> placeholder still
+    /// UNRESOLVED (the secret is substituted only at fetch time, so it never reaches a
+    /// unit, a log line or the manifest); for Ftp/Sftp the remote path.
+    /// </summary>
     public required string RemoteLocator { get; init; }
 
     /// <summary>Destination directory the file lands in.</summary>
     public required string DestinationPath { get; init; }
 
-    /// <summary>Destination file name.</summary>
+    /// <summary>Destination file name (a bare name, validated before any write).</summary>
     public required string FileName { get; init; }
 
     /// <summary><c>download.FileDownloader_Info.Id</c> for Link units; null for the other modes.</summary>
     public int? InfoId { get; init; }
 
-    /// <summary>Row id in the source's own list table, used to stamp <c>DateDownloaded</c> back.</summary>
+    /// <summary>Row id in the source's queue, stamped back on success. Link only.</summary>
     public int? ListRowId { get; init; }
 
-    /// <summary>Publication date where the source has one. Part of the Link merge key.</summary>
+    /// <summary>Publication date where the source has one; always null today (see <see cref="Key"/>).</summary>
     public DateTime? FileDate { get; init; }
 
+    /// <summary>Remote size from the listing, for a completeness check. Ftp/Sftp only; null when unknown.</summary>
+    public long? ExpectedSizeBytes { get; init; }
+
+    /// <summary>The run id, for Link units only — see <see cref="Key"/>.</summary>
+    public string? RunToken { get; init; }
+
     /// <summary>
-    /// Stable identity for <c>core.LoadLog</c>.
+    /// Set when enumeration found something it cannot fetch (an unusable remote file name,
+    /// a Link source whose queue cannot be read). The unit then FAILS on its own in the
+    /// reader, so the problem reaches <c>core.LoadLog</c> and the failure e-mail without
+    /// stopping every other file of the source.
+    /// </summary>
+    public string? RejectedReason { get; init; }
+
+    /// <summary>
+    /// Identity for <c>core.LoadLog</c>.
     ///
-    /// <para>⚠ Deliberately carries NO run token. A published file is immutable once
-    /// fetched, so its unit must settle permanently — this is the opposite of the hot-key
-    /// loaders (EnergyAspects, IHSPointLogic) whose vendors restate data and which stamp
-    /// the run into the key precisely so a key can never recur. Adding a run token here
-    /// would re-download the whole back catalogue on every run.</para>
+    /// <para><b>Link units are RUN-scoped:</b> <c>(InfoId, ListRowId, FileName, RunId)</c>.
+    /// For Link the queue view (<c>DateDownloaded IS NULL</c>) is the record of what is
+    /// done, and a pending row must be fetched whenever the view offers it. A permanent
+    /// LoadLog key would be a second "done" record the queue knows nothing about: resetting
+    /// a row's <c>DateDownloaded</c> (the runbook's re-fetch), clearing <c>IsNotFound</c>,
+    /// or the sync proc re-queuing a name would all be skipped silently, forever, with the
+    /// run reporting success. Nothing is fetched twice: a stamped row is no longer offered,
+    /// and a file already on disk is <see cref="FileDownloadStatus.AlreadyPresent"/>.
+    /// The queue is small (pending rows only), so the LoadLog cost is a few rows a run.</para>
     ///
-    /// <para>Link units key on <c>(InfoId, FileName)</c>. ⚠ NOT on <see cref="FileDate"/>,
-    /// even though the legacy <c>UK_FileDownloader_Document_FileDate</c> constraint uses
-    /// that grain: the queue views expose only <c>Id</c>, <c>Value</c> and
-    /// <c>FileName</c> (verified against all 17 on 2026-11-06), so a Link unit can never
-    /// carry a date. Keying on a field the provider cannot populate would read as
-    /// <c>date=</c> on every row today and silently re-key — re-downloading everything —
-    /// the day anyone started populating it. The date is not lost: each view composes it
-    /// into <c>FileName</c> from <c>FileDownloader_Info.DocumentName</c>, so the name is
-    /// already date-bearing and unique per source.</para>
-    ///
-    /// <para>Non-Link units key on the remote locator, which for a listing-driven feed
-    /// is the remote path.</para>
+    /// <para><b>Listing units are permanent:</b> <c>(Mode, SourceName, FileName)</c> with
+    /// no run token — there is no queue, a published file is immutable, and a run token
+    /// would re-download the back catalogue every run. The key is the DESTINATION name (the
+    /// manifest's unique key), not the remote path: SPP republishes <c>GenMix365.csv</c>
+    /// at one remote path daily and the run date in the local name keeps one copy per day.
+    /// ⚠ So changing a source's <c>LocalFileName</c> re-keys — and re-fetches — its whole
+    /// history, and changing its <c>DestinationPath</c> does NOT re-fetch anything (the
+    /// keys are already settled).</para>
     /// </summary>
     public override string Key => Mode == FileAcquisitionMode.Link
-        ? $"link:info={InfoId};file={FileName}"
-        : $"{Mode.ToString().ToLowerInvariant()}:{SourceName}:{RemoteLocator}";
+        ? $"link:info={InfoId};row={ListRowId};file={FileName};run={RunToken}"
+        : $"{Mode.ToString().ToLowerInvariant()}:{SourceName}:{FileName}";
 
     public override string DisplayName => $"{SourceName} [{Mode}] {FileName}";
 }

@@ -1,3 +1,6 @@
+USE [Mako];
+GO
+
 /*
     FileDownloader loader - 001 - tables.
 
@@ -17,7 +20,7 @@
         download.usp_FileDownloader_Info_Error_Log
 
     WHY A NEW TABLE RATHER THAN REUSING download.FileDownloader_Document:
-      1. Three of the four acquisition modes (Browser/Sftp/Ftp) write NOTHING to SQL
+      1. Three of the legacy four acquisition modes (Click/Sftp/Ftp) write NOTHING to SQL
          today, so there is no existing row to extend - that absence is exactly why a
          two-month Click-mode outage went unnoticed.
       2. FileDownloader_Document's unique key is (FD_Info_Id, FileDate): one row per
@@ -31,16 +34,15 @@
     *** and must stay that way.
 */
 
-USE Mako;
-GO
-
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
 GO
 
-IF SCHEMA_ID('download') IS NULL
-    THROW 50001, 'Schema [download] does not exist in this database - check you are connected to Mako.', 1;
+IF (SCHEMA_ID('download') IS NULL)
+    BEGIN
+        THROW 50001, 'Schema [download] does not exist in this database - check you are connected to Mako.', 1;
+    END
 GO
 
 /*
@@ -48,62 +50,62 @@ GO
     was, and when. Written by every mode, so core.LoadLog and the platform watchdog can
     see all four.
 */
-IF OBJECT_ID('download.FileDownloader_File', 'U') IS NULL
-BEGIN
-    CREATE TABLE download.FileDownloader_File
-    (
-        FileId          INT            IDENTITY(1,1) NOT NULL,
+IF (OBJECT_ID('download.FileDownloader_File', 'U') IS NULL)
+    BEGIN
+        CREATE TABLE download.FileDownloader_File
+        (
+            FileId          INT            IDENTITY(1,1) NOT NULL,
 
-        -- Logical source: 'Platts', 'Argus', 'ERCOT Documents', ...
-        SourceName      VARCHAR(200)   NOT NULL,
+            -- Logical source: 'Platts', 'Argus', 'ERCOT Documents', ...
+            SourceName      VARCHAR(200)   NOT NULL,
 
-        -- 'Link' | 'Browser' | 'Sftp' | 'Ftp'. The NAME, not the original app's argv
-        -- number, which means nothing to a reader of this table.
-        [Mode]          VARCHAR(20)    NOT NULL,
+            -- 'Link' | 'Sftp' | 'Ftp'. The NAME, not the original app's argv
+            -- number, which means nothing to a reader of this table.
+            [Mode]          VARCHAR(20)    NOT NULL,
 
-        [FileName]      NVARCHAR(260)  NOT NULL,
-        DestinationPath NVARCHAR(400)  NOT NULL,
+            [FileName]      NVARCHAR(260)  NOT NULL,
+            DestinationPath NVARCHAR(400)  NOT NULL,
 
-        -- Publication date where the source has one; NULL for listing-driven feeds.
-        FileDate        DATE           NULL,
+            -- Publication date where the source has one; NULL for listing-driven feeds.
+            FileDate        DATE           NULL,
 
-        SizeBytes       BIGINT         NOT NULL,
+            SizeBytes       BIGINT         NOT NULL,
 
-        -- 'Downloaded' | 'AlreadyPresent' | 'NotFound'. NotFound is a legitimate empty
-        -- read (the report is not published yet), not a failure - it mirrors the original
-        -- app's IsNotFound flag and must never alert.
-        [Status]        VARCHAR(20)    NOT NULL,
+            -- 'Downloaded' | 'AlreadyPresent' | 'NotFound'. NotFound is a legitimate empty
+            -- read (the report is not published yet), not a failure - it mirrors the original
+            -- app's IsNotFound flag and must never alert.
+            [Status]        VARCHAR(20)    NOT NULL,
 
-        DownloadedAtUtc DATETIME2(3)   NOT NULL,
+            DownloadedAtUtc DATETIME2(3)   NOT NULL,
 
-        -- download.FileDownloader_Info.Id for Link rows; NULL otherwise. Intentionally NOT
-        -- a FOREIGN KEY: the three non-Link modes have no Info row, and a FK here would
-        -- make this table fail whenever a source is retired from the catalogue.
-        InfoId          INT            NULL,
+            -- download.FileDownloader_Info.Id for Link rows; NULL otherwise. Intentionally NOT
+            -- a FOREIGN KEY: the three non-Link modes have no Info row, and a FK here would
+            -- make this table fail whenever a source is retired from the catalogue.
+            InfoId          INT            NULL,
 
-        -- Scheme/host/path only. The loader strips query strings before writing, because
-        -- Link URLs are built from an operator-supplied template and a vendor that
-        -- authenticates by query string would otherwise land a live key in this column.
-        SourceLocator   NVARCHAR(1000) NOT NULL,
+            -- Scheme/host/path only. The loader strips query strings before writing, because
+            -- Link URLs are built from an operator-supplied template and a vendor that
+            -- authenticates by query string would otherwise land a live key in this column.
+            SourceLocator   NVARCHAR(1000) NOT NULL,
 
-        ModifiedAtUtc   DATETIME2(3)   NOT NULL
-            CONSTRAINT DF_FileDownloader_File_ModifiedAtUtc DEFAULT (SYSUTCDATETIME()),
+            ModifiedAtUtc   DATETIME2(3)   NOT NULL
+                CONSTRAINT DF_FileDownloader_File_ModifiedAtUtc DEFAULT (SYSUTCDATETIME()),
 
-        CONSTRAINT PK_FileDownloader_File PRIMARY KEY CLUSTERED (FileId)
-    );
+            CONSTRAINT PK_FileDownloader_File PRIMARY KEY CLUSTERED (FileId)
+        );
 
-    /*
-        Merge key. (SourceName, Mode, FileName) = 1,020 bytes, inside the 1,700-byte
-        nonclustered index key limit. DestinationPath is deliberately NOT in the key: it
-        is a function of the source, and including it would push the key to ~1,820 bytes
-        and fail to create.
-    */
-    CREATE UNIQUE NONCLUSTERED INDEX UX_FileDownloader_File_Identity
-        ON download.FileDownloader_File (SourceName, [Mode], [FileName]);
+        /*
+            Merge key. (SourceName, Mode, FileName) = 200 + 20 + 520 = 740 bytes, inside the 1,700-byte
+            nonclustered index key limit. DestinationPath is deliberately NOT in the key: it
+            is a function of the source, and including it would push the key to ~1,820 bytes
+            and fail to create.
+        */
+        CREATE UNIQUE NONCLUSTERED INDEX UX_FileDownloader_File_Identity
+            ON download.FileDownloader_File (SourceName, [Mode], [FileName]);
 
-    -- Supports the watchdog/freshness question this table exists to answer:
-    -- "what has this source fetched lately?"
-    CREATE NONCLUSTERED INDEX IX_FileDownloader_File_Source_Downloaded
-        ON download.FileDownloader_File (SourceName, DownloadedAtUtc DESC);
-END
+        -- Supports the watchdog/freshness question this table exists to answer:
+        -- "what has this source fetched lately?"
+        CREATE NONCLUSTERED INDEX IX_FileDownloader_File_Source_Downloaded
+            ON download.FileDownloader_File (SourceName, DownloadedAtUtc DESC);
+    END
 GO

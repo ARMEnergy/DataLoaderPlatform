@@ -1,3 +1,6 @@
+USE [Mako];
+GO
+
 /*
     FileDownloader loader - 003 - merge procedure.
 
@@ -34,16 +37,15 @@
     *** Mako is a large shared production database. Every statement is download.-qualified.
 */
 
-USE Mako;
-GO
-
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
 GO
 
-IF OBJECT_ID('download.usp_MergeFileDownloaderFile', 'P') IS NULL
-    EXEC('CREATE PROCEDURE download.usp_MergeFileDownloaderFile AS SET NOCOUNT ON;');
+IF (OBJECT_ID('download.usp_MergeFileDownloaderFile', 'P') IS NULL)
+    BEGIN
+        EXEC('CREATE PROCEDURE download.usp_MergeFileDownloaderFile AS SET NOCOUNT ON;');
+    END
 GO
 
 ALTER PROCEDURE download.usp_MergeFileDownloaderFile
@@ -65,16 +67,19 @@ BEGIN
     */
     WITH Deduped AS
     (
-        SELECT
-            SourceName, [Mode], [FileName], DestinationPath, FileDate, SizeBytes,
+        SELECT SourceName, [Mode], [FileName], DestinationPath, FileDate, SizeBytes,
             [Status], DownloadedAtUtc, InfoId, SourceLocator,
             rn = ROW_NUMBER() OVER (
                      PARTITION BY SourceName, [Mode], [FileName]
                      ORDER BY DownloadedAtUtc DESC)
-        FROM @Records
+            FROM @Records
     )
     MERGE download.FileDownloader_File AS target
-    USING (SELECT * FROM Deduped WHERE rn = 1) AS source
+    USING (
+            SELECT *
+                FROM Deduped
+                WHERE rn = 1
+          ) AS source
         ON  target.SourceName = source.SourceName
         AND target.[Mode]     = source.[Mode]
         AND target.[FileName] = source.[FileName]
@@ -133,8 +138,10 @@ GO
    Value is the ';'-delimited argument list for the source's BaseURL string.Format
    template; FileName is pre-composed by the view from FileDownloader_Info.DocumentName.
    =========================================================================== */
-IF OBJECT_ID('download.usp_GetFileDownloaderQueue', 'P') IS NULL
-    EXEC('CREATE PROCEDURE download.usp_GetFileDownloaderQueue AS SET NOCOUNT ON;');
+IF (OBJECT_ID('download.usp_GetFileDownloaderQueue', 'P') IS NULL)
+    BEGIN
+        EXEC('CREATE PROCEDURE download.usp_GetFileDownloaderQueue AS SET NOCOUNT ON;');
+    END
 GO
 
 ALTER PROCEDURE download.usp_GetFileDownloaderQueue
@@ -144,18 +151,29 @@ BEGIN
     SET NOCOUNT ON;
 
     DECLARE @configured NVARCHAR(300) =
-        (SELECT ListTable FROM download.FileDownloader_Info WHERE Id = @InfoId AND IsActive = 1);
+        (
+            SELECT ListTable
+                FROM download.FileDownloader_Info
+                WHERE Id = @InfoId
+                  AND IsActive = 1
+        );
 
-    IF @configured IS NULL
-        THROW 50020, 'No active download.FileDownloader_Info row with that Id, or its ListTable is NULL.', 1;
+    IF (@configured IS NULL)
+        BEGIN
+            THROW 50020, 'No active download.FileDownloader_Info row with that Id, or its ListTable is NULL.', 1;
+        END
 
     DECLARE @objectId INT = OBJECT_ID(@configured);
-    IF @objectId IS NULL
-        THROW 50021, 'FileDownloader_Info.ListTable does not resolve to an existing object.', 1;
+    IF (@objectId IS NULL)
+        BEGIN
+            THROW 50021, 'FileDownloader_Info.ListTable does not resolve to an existing object.', 1;
+        END
 
     DECLARE @schema SYSNAME = OBJECT_SCHEMA_NAME(@objectId);
-    IF @schema NOT IN ('download', 'vendor')
-        THROW 50022, 'FileDownloader_Info.ListTable resolves outside the allowed schemas.', 1;
+    IF (@schema IS NULL OR @schema NOT IN ('download', 'vendor') OR PARSENAME(@configured, 3) IS NOT NULL)
+        BEGIN
+            THROW 50022, 'FileDownloader_Info.ListTable resolves outside the allowed schemas.', 1;
+        END
 
     -- Rebuilt from the RESOLVED id, not from @configured. See the header note.
     DECLARE @sql NVARCHAR(MAX) =
@@ -177,13 +195,17 @@ GO
    date yet). The views also exclude ISNULL(IsNotFound,0) = 1, so that likewise stops
    the row being re-offered.
 
-   ⚠ Unlike the standalone app, a row is stamped ONLY after the file is on disk. The
-   original treats "file already exists" as downloaded and stamps DateDownloaded even
-   though nothing was fetched that run; keeping that behaviour would make the stamp mean
-   "someone once saw a file here", which is not what the column is read as.
+   A row is stamped only once the file is on disk: fetched this run (Downloaded) or found
+   already there (AlreadyPresent) - the same two cases the standalone app stamped. Success
+   writes IsNotFound = NULL, as the original did (the views treat NULL and 0 alike).
+
+   A stamp that updates NO row THROWS: it means the view's Id is not the UpdateTable's Id
+   (a misconfigured source), and silently "succeeding" would re-offer the row forever.
    =========================================================================== */
-IF OBJECT_ID('download.usp_StampFileDownloaderRow', 'P') IS NULL
-    EXEC('CREATE PROCEDURE download.usp_StampFileDownloaderRow AS SET NOCOUNT ON;');
+IF (OBJECT_ID('download.usp_StampFileDownloaderRow', 'P') IS NULL)
+    BEGIN
+        EXEC('CREATE PROCEDURE download.usp_StampFileDownloaderRow AS SET NOCOUNT ON;');
+    END
 GO
 
 ALTER PROCEDURE download.usp_StampFileDownloaderRow
@@ -196,18 +218,29 @@ BEGIN
     SET XACT_ABORT ON;
 
     DECLARE @configured NVARCHAR(300) =
-        (SELECT UpdateTable FROM download.FileDownloader_Info WHERE Id = @InfoId AND IsActive = 1);
+        (
+            SELECT UpdateTable
+                FROM download.FileDownloader_Info
+                WHERE Id = @InfoId
+                  AND IsActive = 1
+        );
 
-    IF @configured IS NULL
-        THROW 50023, 'No active download.FileDownloader_Info row with that Id, or its UpdateTable is NULL.', 1;
+    IF (@configured IS NULL)
+        BEGIN
+            THROW 50023, 'No active download.FileDownloader_Info row with that Id, or its UpdateTable is NULL.', 1;
+        END
 
     DECLARE @objectId INT = OBJECT_ID(@configured);
-    IF @objectId IS NULL
-        THROW 50024, 'FileDownloader_Info.UpdateTable does not resolve to an existing object.', 1;
+    IF (@objectId IS NULL)
+        BEGIN
+            THROW 50024, 'FileDownloader_Info.UpdateTable does not resolve to an existing object.', 1;
+        END
 
     DECLARE @schema SYSNAME = OBJECT_SCHEMA_NAME(@objectId);
-    IF @schema NOT IN ('download', 'vendor')
-        THROW 50025, 'FileDownloader_Info.UpdateTable resolves outside the allowed schemas.', 1;
+    IF (@schema IS NULL OR @schema NOT IN ('download', 'vendor') OR PARSENAME(@configured, 3) IS NOT NULL)
+        BEGIN
+            THROW 50025, 'FileDownloader_Info.UpdateTable resolves outside the allowed schemas.', 1;
+        END
 
     /*
         All four live update targets carry Id / DateDownloaded / IsNotFound
@@ -217,20 +250,28 @@ BEGIN
         newly configured target missing a column fails here with a clear message instead
         of inside dynamic SQL.
     */
-    IF COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'DateDownloaded') IS NULL
-    OR COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'IsNotFound') IS NULL
-    OR COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'Id') IS NULL
-        THROW 50026, 'UpdateTable lacks one of Id / DateDownloaded / IsNotFound.', 1;
+    IF (   COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'DateDownloaded') IS NULL
+        OR COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'IsNotFound') IS NULL
+        OR COL_LENGTH(QUOTENAME(@schema) + '.' + QUOTENAME(OBJECT_NAME(@objectId)), 'Id') IS NULL)
+        BEGIN
+            THROW 50026, 'UpdateTable lacks one of Id / DateDownloaded / IsNotFound.', 1;
+        END
 
     DECLARE @sql NVARCHAR(MAX) =
         N'UPDATE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(OBJECT_NAME(@objectId))
-        + N' SET DateDownloaded = GETDATE(), IsNotFound = @pIsNotFound WHERE Id = @pRowId;';
+        + N' SET DateDownloaded = GETDATE(), IsNotFound = CASE WHEN @pIsNotFound = 1 THEN 1 END WHERE Id = @pRowId; SET @pRows = @@ROWCOUNT;';
 
     -- Row id and flag travel as PARAMETERS, never concatenated.
+    DECLARE @rows INT;
     EXEC sys.sp_executesql @sql,
-         N'@pRowId INT, @pIsNotFound BIT',
-         @pRowId = @RowId, @pIsNotFound = @IsNotFound;
+         N'@pRowId INT, @pIsNotFound BIT, @pRows INT OUTPUT',
+         @pRowId = @RowId, @pIsNotFound = @IsNotFound, @pRows = @rows OUTPUT;
 
-    SELECT @@ROWCOUNT;
+    IF (@rows <> 1)
+        BEGIN
+            THROW 50027, 'Stamp updated no row (or several): the queue view Id does not match the UpdateTable Id for this source.', 1;
+        END
+
+    SELECT @rows;
 END
 GO

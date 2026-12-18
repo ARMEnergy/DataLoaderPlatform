@@ -66,3 +66,43 @@ public sealed class FileDownloaderFileSink : SqlSinkBase<FileDownloadRow>
         return t;
     }
 }
+
+/// <summary>
+/// Writes the manifest, THEN stamps each Link row's queue entry so its
+/// <c>v_*_Not_Downloaded</c> view stops offering it.
+///
+/// <para>Order matters. The stamp is what drains the queue, so it runs only after the
+/// file is on disk (the reader) and the manifest row is merged (the inner sink). If the
+/// stamp fails, the unit fails and the next run sees the row again, finds the file
+/// present, records <see cref="FileDownloadStatus.AlreadyPresent"/> and stamps it then —
+/// so nothing is fetched twice and nothing is lost.</para>
+///
+/// <para>Stamped for all three outcomes: <c>Downloaded</c> and <c>AlreadyPresent</c>
+/// (the file IS on disk) with <c>IsNotFound = 0</c>, <c>NotFound</c> with
+/// <c>IsNotFound = 1</c> — the original app's two stamp calls.</para>
+/// </summary>
+public sealed class LinkQueueStampingSink : DataLoader.Core.Abstractions.ISink<FileDownloadRow>
+{
+    private readonly DataLoader.Core.Abstractions.ISink<FileDownloadRow> _inner;
+    private readonly IFileDownloaderCatalog _catalog;
+
+    public LinkQueueStampingSink(DataLoader.Core.Abstractions.ISink<FileDownloadRow> inner, IFileDownloaderCatalog catalog)
+    {
+        _inner = inner;
+        _catalog = catalog;
+    }
+
+    public async Task<int> WriteAsync(IReadOnlyList<FileDownloadRow> rows, CancellationToken cancellationToken)
+    {
+        var written = await _inner.WriteAsync(rows, cancellationToken).ConfigureAwait(false);
+
+        foreach (var row in rows)
+        {
+            if (row.InfoId is not { } infoId || row.ListRowId is not { } rowId) continue;
+            var notFound = row.Status == nameof(FileDownloadStatus.NotFound);
+            await _catalog.StampAsync(infoId, rowId, notFound, cancellationToken).ConfigureAwait(false);
+        }
+
+        return written;
+    }
+}

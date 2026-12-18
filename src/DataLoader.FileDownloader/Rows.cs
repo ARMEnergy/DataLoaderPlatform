@@ -6,14 +6,14 @@ namespace DataLoader.FileDownloader;
 ///
 /// <para>This is the loader's merged output. The FILES are the product — this table is
 /// what makes the fetching observable, which the standalone app had only for its Link
-/// mode. Modes Sftp/Ftp/Browser wrote nothing to SQL at all, which is why a two-month
+/// mode. Modes Sftp/Ftp/Click wrote nothing to SQL at all, which is why a two-month
 /// outage of the Click task went unnoticed until the share was inspected by hand.</para>
 /// </summary>
 public sealed class FileDownloadRow
 {
     public required string SourceName { get; init; }
 
-    /// <summary>Stored as the mode NAME (<c>Link</c>/<c>Browser</c>/<c>Sftp</c>/<c>Ftp</c>),
+    /// <summary>Stored as the mode NAME (<c>Link</c>/<c>Sftp</c>/<c>Ftp</c>),
     /// not its number — the numbers are the original app's argv values and mean nothing
     /// to a reader of the table.</summary>
     public required string Mode { get; init; }
@@ -34,6 +34,12 @@ public sealed class FileDownloadRow
 
     /// <summary><c>download.FileDownloader_Info.Id</c> for Link rows; null otherwise.</summary>
     public int? InfoId { get; init; }
+
+    /// <summary>
+    /// Queue row to stamp after the manifest merge (Link only). NOT a TVP column — it
+    /// is consumed by <see cref="LinkQueueStampingSink"/>, never sent to the merge proc.
+    /// </summary>
+    public int? ListRowId { get; init; }
 
     /// <summary>
     /// Where the file came from, for diagnostics.

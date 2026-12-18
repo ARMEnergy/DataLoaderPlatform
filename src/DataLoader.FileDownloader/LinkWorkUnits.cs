@@ -41,9 +41,27 @@ public static class UrlTemplate
             // which of 17 sources is at fault.
             throw new InvalidOperationException(
                 $"Source '{sourceName}': BaseURL template and its {args.Length} Value " +
-                $"argument(s) do not match.", ex);
+                $"argument(s) do not match. (A secret placeholder must be written " +
+                $"{{{{secret:Name}}}} — doubled braces — to survive string.Format.)", ex);
         }
     }
+
+    private static readonly System.Text.RegularExpressions.Regex SecretToken =
+        new(@"\{secret:(?<name>[A-Za-z0-9_]+)\}", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Replaces each <c>{secret:Name}</c> in an already-formatted URL with
+    /// <paramref name="lookup"/>(Name), URL-encoded.
+    ///
+    /// <para>🔒 Why: Link source 17 (Quantum CI) carried a live API token in plain text in
+    /// <c>download.FileDownloader_Info.BaseURL</c>. Secrets belong in <c>core.Param</c>, so
+    /// the BaseURL now says <c>token={{secret:QuantumToken}}</c>. <c>string.Format</c> turns
+    /// the doubled braces into <c>{secret:QuantumToken}</c>, and this substitutes the value
+    /// AFTER formatting — so the value is never parsed as a format string — and only at
+    /// fetch time, so it never reaches a work unit, a log line or the manifest.</para>
+    /// </summary>
+    public static string ResolveSecrets(string url, Func<string, string> lookup) =>
+        SecretToken.Replace(url, m => Uri.EscapeDataString(lookup(m.Groups["name"].Value)));
 }
 
 /// <summary>
@@ -80,20 +98,63 @@ public sealed class LinkWorkUnitProvider : IWorkUnitProvider<FileDownloadUnit>
             return Array.Empty<FileDownloadUnit>();
         }
 
+        // The old Link task ran usp_Sync_Download_Links via sqlcmd before the exe; without it
+        // the date-driven queues (Vector, FileDownloader_Document) never gain new rows.
+        // A failure here fails enumeration: draining a stale queue would look healthy while
+        // silently fetching nothing new.
+        if (!string.IsNullOrWhiteSpace(settings.LinkQueueSyncProcedure))
+            await _catalog.SyncQueueAsync(settings.LinkQueueSyncProcedure, context.CancellationToken)
+                .ConfigureAwait(false);
+
         var sources = await _catalog
             .GetActiveSourcesAsync(context.CancellationToken).ConfigureAwait(false);
 
         var units = new List<FileDownloadUnit>();
+        var runToken = context.RunId.ToString("N");
+
+        // ⚠ Nothing below fails ENUMERATION. A broken source (its queue view dropped, a NULL
+        // FileName, a malformed template) becomes a unit that FAILS on its own, so it reaches
+        // core.LoadLog and the failure e-mail while the other sources still run — the
+        // standalone app's single process-wide try/catch is what let one bad source end a
+        // whole batch.
+        FileDownloadUnit Rejected(FileDownloaderInfo source, string what, string reason) => new()
+        {
+            Mode = FileAcquisitionMode.Link,
+            SourceName = source.Name,
+            RemoteLocator = string.Empty,
+            DestinationPath = source.DestinationPath ?? string.Empty,
+            FileName = what,
+            InfoId = source.Id,
+            RunToken = runToken,
+            RejectedReason = reason
+        };
 
         foreach (var source in sources)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
 
-            var queue = await _catalog
-                .GetQueueAsync(source.Id, context.CancellationToken).ConfigureAwait(false);
+            IReadOnlyList<FileDownloaderQueueRow> queue;
+            try
+            {
+                queue = await _catalog
+                    .GetQueueAsync(source.Id, context.CancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!context.CancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "[FileDownloader] {Source}: cannot read its queue", source.Name);
+                units.Add(Rejected(source, "(queue)", $"Cannot read the queue of source {source.Id} '{source.Name}': {ex.Message}"));
+                continue;
+            }
 
             foreach (var row in queue)
             {
+                if (string.IsNullOrWhiteSpace(row.FileName) || string.IsNullOrWhiteSpace(source.DestinationPath))
+                {
+                    units.Add(Rejected(source, $"(row {row.Id})",
+                        $"Queue row {row.Id} of '{source.Name}' has no FileName or the source has no DestinationPath."));
+                    continue;
+                }
+
                 string url;
                 try
                 {
@@ -101,13 +162,7 @@ public sealed class LinkWorkUnitProvider : IWorkUnitProvider<FileDownloadUnit>
                 }
                 catch (InvalidOperationException ex)
                 {
-                    // ⚠ Skip the ROW, do not fail enumeration. A malformed template on one
-                    // of 17 sources must not stop the other 16 from running — the standalone
-                    // app's single process-wide try/catch is exactly what made one bad
-                    // source able to end a whole batch.
-                    _logger.LogError(ex,
-                        "[FileDownloader] {Source} row {RowId}: cannot build URL — skipped",
-                        source.Name, row.Id);
+                    units.Add(Rejected(source, row.FileName, ex.Message));
                     continue;
                 }
 
@@ -120,6 +175,7 @@ public sealed class LinkWorkUnitProvider : IWorkUnitProvider<FileDownloadUnit>
                     FileName = row.FileName,
                     InfoId = source.Id,
                     ListRowId = row.Id,
+                    RunToken = runToken,
                     FileDate = null
                 });
             }

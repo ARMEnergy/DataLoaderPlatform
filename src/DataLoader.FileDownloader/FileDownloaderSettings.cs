@@ -17,138 +17,212 @@ namespace DataLoader.FileDownloader;
 /// (<c>download.FileDownloader_Info</c>), work-queue views
 /// (<c>download.v_*_Not_Downloaded</c>) and per-source document tables. None of those are
 /// modified by this port.</para>
+///
+/// <para>⚠ Every list here defaults to EMPTY. The configuration binder APPENDS to a
+/// pre-populated list rather than replacing it, so a class default of
+/// <c>["Link","Sftp","Ftp"]</c> plus an appsettings value of <c>["Link"]</c> would bind to
+/// all four entries — a mode could never be switched off in config.</para>
 /// </summary>
 public sealed class FileDownloaderSettings : LoaderSettingsBase
 {
     /// <summary>
-    /// Which acquisition modes this invocation runs. Replaces the original app's
-    /// single command-line argument (<c>1</c>=Link, <c>2</c>=Click, <c>3</c>=SFTP,
-    /// <c>4</c>=FTP) and its practice of enabling sources by commenting lines in and out
-    /// of <c>SFTPDownload()</c> / <c>FTPDownload()</c> / <c>ClickDownload()</c>.
+    /// Which acquisition modes run: any of <c>Link</c>, <c>Sftp</c>, <c>Ftp</c>. Replaces
+    /// the original app's single command-line argument (<c>1</c>=Link, <c>3</c>=SFTP,
+    /// <c>4</c>=FTP) and its practice of enabling sources by commenting code in and out.
+    /// A listing source runs only if its mode is here AND its own
+    /// <see cref="ListingSource.Enabled"/> is true.
     ///
-    /// <para><c>Browser</c> is excluded by default: it is the only mode that needs a
-    /// headless browser installed on the host, so it must be opted into once Playwright
-    /// is provisioned on ARMH-OPSDB01 rather than failing every run until then.</para>
+    /// <para>The original's mode <c>2</c> (Click, Selenium) is deliberately NOT ported
+    /// (decision 2026-12-11): its only live target, Alliance Pipeline, moved to Link
+    /// source 19 and the Click task had been failing daily.</para>
     /// </summary>
-    public List<string> EnabledModes { get; set; } = new() { "Link", "Sftp", "Ftp" };
+    public List<string> EnabledModes { get; set; } = new();
 
     /// <summary>
-    /// Keep the original app's <c>File.Exists(destination)</c> check as a second guard,
-    /// in addition to the platform's <c>core.LoadLog</c> work-unit skip.
+    /// Keep the original app's <c>File.Exists(destination)</c> check. A file already at the
+    /// destination is not fetched again: a listing source does not even create a work unit
+    /// for it, and a Link unit records it as <see cref="FileDownloadStatus.AlreadyPresent"/>
+    /// and stamps its queue row.
     ///
-    /// <para>⚠ Defaults to true and should STAY true through the parallel run. The
-    /// platform's idempotency is the work-unit key, and <c>core.LoadLog</c> starts EMPTY
-    /// for a loader that has never run — so with this off, the first run would re-fetch
-    /// every file the standalone app has ever downloaded. Modes Sftp/Ftp/Browser have no
-    /// SQL record at all today (only Link does, via the <c>v_*_Not_Downloaded</c> views),
-    /// so for those three this check is currently the ONLY thing preventing that.</para>
-    ///
-    /// <para>⚠ It is a weak check and always was: it compares existence, not size,
-    /// checksum or timestamp, so a truncated file from a failed run is treated as
-    /// complete forever. <see cref="MinimumFileBytes"/> narrows that a little.</para>
+    /// <para>⚠ Must stay true. <c>core.LoadLog</c> starts EMPTY for this loader, so with it
+    /// off the first run would re-fetch every file the standalone app ever downloaded —
+    /// 4,625 Wells Fargo files alone on 2026-12-11.</para>
     /// </summary>
     public bool SkipIfFileExists { get; set; } = true;
 
     /// <summary>
-    /// A downloaded file smaller than this is treated as a failed fetch rather than a
-    /// legitimate empty file: it is not kept, and the unit fails so the next run retries.
-    ///
-    /// <para>Aimed at the original app's silent-truncation hole — vendor sites commonly
-    /// answer HTTP 200 with a login page or an error stub, which
-    /// <see cref="SkipIfFileExists"/> would then treat as done forever. Set to 0 to
-    /// accept any file, including empty ones.</para>
+    /// A fetched file smaller than this is a failed fetch, not a legitimate file: it is
+    /// discarded and the unit fails so the next run retries. Vendor sites commonly answer
+    /// HTTP 200 with an empty body. Set to 0 to accept empty files.
     /// </summary>
     public long MinimumFileBytes { get; set; } = 1;
 
+    /// <summary>Per-attempt HTTP timeout for Link downloads (see <c>PerAttemptHttpTimeout</c>).</summary>
+    public int HttpTimeoutSeconds { get; set; } = 120;
+
     /// <summary>
-    /// Seconds to wait for a single file transfer. Separate from
+    /// Connect / read timeout for one FTP or SFTP operation, in seconds. Separate from
     /// <c>WorkUnitTimeoutSeconds</c>, which bounds the whole unit.
     /// </summary>
     public int TransferTimeoutSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// Stored procedure run once at the start of every Link pass, before the queue is read.
+    /// It tops up the date-driven queue tables (Vector, FileDownloader_Document) — the old
+    /// <c>\ETL Tools\FileDownloader Link</c> task ran it via <c>sqlcmd</c> before the exe.
+    /// Must be <c>download.</c>-qualified. Empty skips it.
+    /// </summary>
+    public string LinkQueueSyncProcedure { get; set; } = "download.usp_Sync_Download_Links";
+
+    /// <summary>
+    /// Per-Link-source request quirks, keyed by <c>download.FileDownloader_Info.Name</c>.
+    /// The original hardcoded these with <c>if (fdName == "GasQuest Gulf South")</c>
+    /// branches; here they are data. A source not listed gets a plain GET.
+    /// </summary>
+    public Dictionary<string, LinkSourceOptions> LinkSources { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The FTP/SFTP directory-listing sources. See <see cref="ListingSource"/>.</summary>
+    public List<ListingSource> ListingSources { get; set; } = new();
+
     // -----------------------------------------------------------------------------
     // Credentials.
     //
-    // ⚠ FLAT, TOP-LEVEL STRING PROPERTIES BY NECESSITY — do not "tidy" these into a
-    // nested Endpoints dictionary. SeeDbSettingsResolver resolves the "SEE_DB" sentinel
-    // by reflecting over the settings type's own public read/write STRING properties
-    // (SeeDbSettingsResolver.PostConfigure); it does not recurse into nested objects,
-    // collections or dictionaries. A credential moved one level down would silently stay
-    // the literal string "SEE_DB" and be sent to the vendor as the password.
+    // ⚠ FLAT, TOP-LEVEL STRING PROPERTIES BY NECESSITY. SeeDbSettingsResolver resolves the
+    // "SEE_DB" sentinel by reflecting over the settings type's own public string properties
+    // and does NOT recurse, so a credential nested inside ListingSources would silently stay
+    // the literal "SEE_DB" and be sent to the vendor as the password. A ListingSource names
+    // its credential SET (Platts / Argus / Spp / WellsFargo) instead; see
+    // FileDownloaderCredentials.
     //
-    // Non-secret per-endpoint configuration (hosts, directories, patterns) is free to
-    // nest, and does — see FileDownloaderEndpoint.
+    // Class defaults are EMPTY, and appsettings sets "SEE_DB" only for the sets an enabled
+    // source uses: SEE_DB resolution fails the whole loader at startup when a row is missing,
+    // and a disabled source must not be able to do that. An enabled source whose credential
+    // is still empty fails its own pipeline with a message naming the setting.
     //
-    // 🔒 The standalone app carries these as plaintext literals in Program.cs (lines
-    // 77, 123-124, 327-328, 403-404) and they are present in 7 commits of the etl-tools
-    // history. Those vendor credentials must be ROTATED as part of this port; copying
-    // them into core.Param without rotating only moves an already-disclosed secret.
+    // FileDownloader reads ONLY its own core.Param rows (LoaderName='FileDownloader'), like
+    // every loader. The Platts and Argus values are the SAME vendor accounts as the Platts
+    // and Argus loaders, copied row-to-row by sql/FileDownloader/004 — so a rotation must
+    // update both loaders' rows.
     // -----------------------------------------------------------------------------
 
-    /// <summary>Platts SFTP user. Resolved from <c>core.Param('FileDownloader','PlattsSftpUsername')</c>.</summary>
-    public string PlattsSftpUsername { get; set; } = "SEE_DB";
+    /// <summary>Platts SFTP user (core.Param FileDownloader/PlattsSftpUsername).</summary>
+    public string PlattsSftpUsername { get; set; } = string.Empty;
 
-    /// <summary>Platts SFTP password. Resolved from core.Param.</summary>
-    public string PlattsSftpPassword { get; set; } = "SEE_DB";
+    /// <summary>Platts SFTP password.</summary>
+    public string PlattsSftpPassword { get; set; } = string.Empty;
 
-    /// <summary>Argus FTP user. Resolved from core.Param.</summary>
-    public string ArgusFtpUsername { get; set; } = "SEE_DB";
+    /// <summary>Argus FTP user.</summary>
+    public string ArgusFtpUsername { get; set; } = string.Empty;
 
-    /// <summary>Argus FTP password. Resolved from core.Param.</summary>
-    public string ArgusFtpPassword { get; set; } = "SEE_DB";
+    /// <summary>Argus FTP password.</summary>
+    public string ArgusFtpPassword { get; set; } = string.Empty;
 
-    /// <summary>SPP (Wells Fargo) FTP user. Resolved from core.Param.</summary>
-    public string SppFtpUsername { get; set; } = "SEE_DB";
+    /// <summary>SPP FTP user. The SPP server is anonymous FTP, so this is not a secret.</summary>
+    public string SppFtpUsername { get; set; } = "anonymous";
 
-    /// <summary>SPP (Wells Fargo) FTP password. Resolved from core.Param.</summary>
-    public string SppFtpPassword { get; set; } = "SEE_DB";
+    /// <summary>SPP FTP password: by anonymous-FTP convention a contact e-mail address.</summary>
+    public string SppFtpPassword { get; set; } = string.Empty;
 
-    /// <summary>Wells Fargo SFTP user. Resolved from core.Param.</summary>
-    public string WellsFargoSftpUsername { get; set; } = "SEE_DB";
-
-    /// <summary>
-    /// Filesystem path to the Wells Fargo SFTP private key. A path, not a secret, so it
-    /// stays in config — but the FILE it names is key material and lives on the share
-    /// under ACL, never in this repo.
-    /// </summary>
-    public string WellsFargoSftpPrivateKeyPath { get; set; } = string.Empty;
+    /// <summary>Wells Fargo SFTP user.</summary>
+    public string WellsFargoSftpUsername { get; set; } = string.Empty;
 
     /// <summary>
-    /// Per-endpoint non-secret configuration, keyed by endpoint name
-    /// (<c>Platts</c>, <c>Argus</c>, <c>Spp</c>, <c>WellsFargo</c>, …). Safe to nest
-    /// precisely because none of it is a credential.
+    /// Wells Fargo SFTP private key — the key TEXT (OpenSSH or PEM, including the
+    /// <c>-----BEGIN ...-----</c> lines), not a path. Lives in core.Param like every other
+    /// secret (decision 2026-12-11); the legacy app read it from a file on the share.
     /// </summary>
-    public Dictionary<string, FileDownloaderEndpoint> Endpoints { get; set; } =
-        new(StringComparer.OrdinalIgnoreCase);
+    public string WellsFargoSftpPrivateKey { get; set; } = string.Empty;
+
+    /// <summary>Passphrase for <see cref="WellsFargoSftpPrivateKey"/>; empty when the key is unencrypted.</summary>
+    public string WellsFargoSftpPrivateKeyPassphrase { get; set; } = string.Empty;
 }
 
-/// <summary>One remote endpoint's non-secret settings. See the credential note on
-/// <see cref="FileDownloaderSettings"/> for why usernames and passwords are NOT here.</summary>
-public sealed class FileDownloaderEndpoint
+/// <summary>Request quirks for one Link source.</summary>
+public sealed class LinkSourceOptions
 {
-    /// <summary>Hostname. Empty disables the endpoint.</summary>
-    public string Host { get; set; } = string.Empty;
-
-    /// <summary>Port. 21 for FTP, 22 for SFTP.</summary>
-    public int Port { get; set; } = 21;
-
-    /// <summary>Remote directory to enumerate.</summary>
-    public string RemoteDirectory { get; set; } = "/";
-
-    /// <summary>UNC or local directory the files land in.</summary>
-    public string DestinationPath { get; set; } = string.Empty;
+    /// <summary>Extra request headers (GasQuest refuses a bare GET).</summary>
+    public Dictionary<string, string> Headers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Filename filter using the original app's <c>%</c> convention, carried over
-    /// verbatim so the existing per-feed filters keep their meaning:
-    /// <c>PREFIX%</c> = starts-with, <c>%SUFFIX</c> = ends-with, bare = exact match.
-    /// Empty accepts every file in the directory.
+    /// Body texts meaning "this document does not exist", for sites that answer a missing
+    /// document with HTTP 200 and an error page (Vector: <c>File not found</c>, NW Natural:
+    /// <c>Document Not Found</c>). A match records the row as
+    /// <see cref="FileDownloadStatus.NotFound"/> and stamps <c>IsNotFound</c>, exactly as
+    /// the original did. Only bodies up to <see cref="NotFoundBodyMaxBytes"/> are inspected,
+    /// so a real document is never read into memory to be searched.
+    /// </summary>
+    public List<string> NotFoundBodyMarkers { get; set; } = new();
+
+    /// <summary>Largest body inspected for <see cref="NotFoundBodyMarkers"/>.</summary>
+    public int NotFoundBodyMaxBytes { get; set; } = 262_144;
+}
+
+/// <summary>
+/// One FTP/SFTP source whose files are discovered by listing a remote directory.
+///
+/// <para>Path templates. <see cref="RemoteDirectory"/> may contain <c>{yyyy}</c> and
+/// <c>{MM}</c> (the run's start date, US Central) and whole-segment <c>*</c> wildcards,
+/// each matching any one sub-directory. <see cref="LocalFileName"/> may use
+/// <c>{name}</c> (remote file name), <c>{stem}</c>, <c>{ext}</c> (with its dot),
+/// <c>{dir1}</c>..<c>{dirN}</c> (the directory names the wildcards matched, in order) and
+/// <c>{run:FORMAT}</c> (the run's start date, US Central, in a .NET date format).</para>
+/// </summary>
+public sealed class ListingSource
+{
+    /// <summary>Source name: the manifest's <c>SourceName</c> and part of every unit key. Never rename a live source.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary><c>Sftp</c> or <c>Ftp</c>.</summary>
+    public string Mode { get; set; } = string.Empty;
+
+    public bool Enabled { get; set; }
+
+    public string Host { get; set; } = string.Empty;
+
+    /// <summary>0 = protocol default (22 SFTP, 21 FTP).</summary>
+    public int Port { get; set; }
+
+    /// <summary>Credential set: <c>Platts</c>, <c>Argus</c>, <c>Spp</c> or <c>WellsFargo</c>.</summary>
+    public string Credential { get; set; } = string.Empty;
+
+    public string RemoteDirectory { get; set; } = "/";
+
+    /// <summary>
+    /// One filter per <c>*</c> segment of <see cref="RemoteDirectory"/>, in order, with the
+    /// same syntax as <see cref="FilePattern"/>; an empty or missing entry matches every
+    /// sub-directory.
+    ///
+    /// <para>⚠ Load-bearing for Platts: its History folder goes back to 2005, but the
+    /// original only ever walked 2014 onward. A bare <c>*</c> found 108 extra month files of
+    /// 200-500 MB each (~40 GB) on 2026-12-11 that the share has never held and that
+    /// ExcelParser would then ingest.</para>
+    /// </summary>
+    public List<string> WildcardFilters { get; set; } = new();
+
+    /// <summary>
+    /// File filter. The original app's <c>%</c> convention, kept verbatim:
+    /// <c>PREFIX%</c> = starts-with, <c>%SUFFIX</c> = ends-with, bare = exact name, empty =
+    /// every file. <c>regex:...</c> is a case-insensitive regular expression.
     /// </summary>
     public string FilePattern { get; set; } = string.Empty;
 
-    /// <summary>How many transfers to run at once against this endpoint.</summary>
+    /// <summary>UNC or local directory the files land in. Must already exist.</summary>
+    public string DestinationPath { get; set; } = string.Empty;
+
+    /// <summary>Destination name template; see the class note. Default keeps the remote name.</summary>
+    public string LocalFileName { get; set; } = "{name}";
+
+    /// <summary>
+    /// US Central hours (0-23) this source runs in. Empty = every run. Matched against the
+    /// run's scheduled slot (else its start) — the IHSPointLogic <c>RunHoursCST</c> rule —
+    /// and bypassed by an on-demand request, which runs every enabled source.
+    /// </summary>
+    public List<int> RunHoursCentral { get; set; } = new();
+
+    /// <summary>Transfers in flight at once against this source (SSH/FTP clients are per transfer).</summary>
     public int MaxConcurrentTransfers { get; set; } = 1;
 
-    /// <summary>Set false to leave the endpoint configured but inactive.</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>Pause after each transfer. The original slept 10s between FTP downloads.</summary>
+    public int DelayBetweenTransfersMs { get; set; }
 }

@@ -64,8 +64,11 @@ public sealed class LinkWorkUnitTests
         public Dictionary<int, List<FileDownloaderQueueRow>> Queues { get; } = new();
         public List<(int InfoId, int RowId, bool NotFound)> Stamped { get; } = new();
 
-        public Task<IReadOnlyList<FileDownloaderInfo>> GetActiveSourcesAsync(CancellationToken _) =>
-            Task.FromResult<IReadOnlyList<FileDownloaderInfo>>(Sources);
+        public Task<IReadOnlyList<FileDownloaderInfo>> GetActiveSourcesAsync(CancellationToken _)
+        {
+            Calls.Add("sources");
+            return Task.FromResult<IReadOnlyList<FileDownloaderInfo>>(Sources);
+        }
 
         public Task<IReadOnlyList<FileDownloaderQueueRow>> GetQueueAsync(int infoId, CancellationToken _) =>
             Task.FromResult<IReadOnlyList<FileDownloaderQueueRow>>(
@@ -76,16 +79,106 @@ public sealed class LinkWorkUnitTests
             Stamped.Add((infoId, rowId, isNotFound));
             return Task.CompletedTask;
         }
+
+        /// <summary>Every call in order: "sync:&lt;proc&gt;" and "sources".</summary>
+        public List<string> Calls { get; } = new();
+
+        public Task SyncQueueAsync(string procedureName, CancellationToken _)
+        {
+            Calls.Add($"sync:{procedureName}");
+            return Task.CompletedTask;
+        }
     }
 
     private static LinkWorkUnitProvider Provider(FakeCatalog catalog, params string[] modes) =>
+        ProviderWithSync(catalog, "download.usp_Sync_Download_Links", modes);
+
+    private static LinkWorkUnitProvider ProviderWithSync(FakeCatalog catalog, string syncProc, params string[] modes) =>
         new(catalog,
             Options.Create(new FileDownloaderSettings
             {
                 ConnectionString = "unused",
+                LinkQueueSyncProcedure = syncProc,
                 EnabledModes = modes.Length == 0 ? new List<string> { "Link" } : modes.ToList()
             }),
             NullLogger<LinkWorkUnitProvider>.Instance);
+
+    // ------------------------------------------------------------------ queue sync
+
+    [Fact]
+    public async Task Runs_the_queue_sync_procedure_before_reading_the_queue()
+    {
+        // The legacy Link task ran usp_Sync_Download_Links via sqlcmd BEFORE the exe;
+        // without it the date-driven queues never gain new rows.
+        var catalog = new FakeCatalog();
+        catalog.Sources.Add(new FileDownloaderInfo(3, "Transco", "https://v/{0}", @"\\x\t", "T_"));
+        catalog.Queues[3] = new() { new FileDownloaderQueueRow(1, "a", "T_1.xlsx") };
+
+        await Provider(catalog).GetWorkUnitsAsync(Context());
+
+        Assert.Equal(new[] { "sync:download.usp_Sync_Download_Links", "sources" }, catalog.Calls);
+    }
+
+    [Fact]
+    public async Task A_blank_sync_procedure_is_skipped()
+    {
+        var catalog = new FakeCatalog();
+        await ProviderWithSync(catalog, "  ").GetWorkUnitsAsync(Context());
+        Assert.Equal(new[] { "sources" }, catalog.Calls);
+    }
+
+    [Fact]
+    public async Task Link_disabled_does_not_run_the_sync_procedure()
+    {
+        var catalog = new FakeCatalog();
+        await Provider(catalog, "Sftp").GetWorkUnitsAsync(Context());
+        Assert.Empty(catalog.Calls);
+    }
+
+    // ------------------------------------------------------------------ secrets
+
+    [Fact]
+    public void A_doubled_brace_secret_placeholder_survives_string_Format_and_is_resolved_later()
+    {
+        // 🔒 Quantum CI's token moves out of BaseURL into core.Param. BaseURL says
+        // token={{secret:QuantumToken}}; string.Format halves the braces.
+        var formatted = UrlTemplate.Build(
+            "https://q.example/api/?from={0}&date={1}&token={{secret:QuantumToken}}", "2026-12-01;2026-12-10", "Quantum");
+
+        Assert.Equal("https://q.example/api/?from=2026-12-01&date=2026-12-10&token={secret:QuantumToken}", formatted);
+
+        var resolved = UrlTemplate.ResolveSecrets(formatted, name => name == "QuantumToken" ? "abc123" : throw new Exception(name));
+        Assert.EndsWith("&token=abc123", resolved);
+    }
+
+    [Fact]
+    public void Secret_values_are_url_encoded_and_never_format_parsed()
+    {
+        var resolved = UrlTemplate.ResolveSecrets("https://x/?k={secret:K}", _ => "a b&{0}");
+        Assert.Equal("https://x/?k=a%20b%26%7B0%7D", resolved);
+    }
+
+    [Fact]
+    public void A_url_without_placeholders_is_returned_unchanged_and_the_store_is_not_asked()
+    {
+        var asked = false;
+        Assert.Equal("https://x/a?b=1", UrlTemplate.ResolveSecrets("https://x/a?b=1", _ => { asked = true; return ""; }));
+        Assert.False(asked);
+    }
+
+    [Fact]
+    public async Task Enumerated_units_carry_the_UNRESOLVED_placeholder_never_the_secret()
+    {
+        var catalog = new FakeCatalog();
+        catalog.Sources.Add(new FileDownloaderInfo(17, "Quantum", "https://q/?d={0}&token={{secret:QuantumToken}}", @"\\x\q", "Q_"));
+        catalog.Queues[17] = new() { new FileDownloaderQueueRow(1, "2026-12-10", "Q_20261210.csv") };
+
+        var unit = Assert.Single(await Provider(catalog).GetWorkUnitsAsync(Context()));
+
+        Assert.EndsWith("token={secret:QuantumToken}", unit.RemoteLocator);
+        Assert.DoesNotContain("token", unit.Key);
+        Assert.DoesNotContain("token", unit.DisplayName);
+    }
 
     private static LoaderRunContext Context() => new()
     {
@@ -162,10 +255,63 @@ public sealed class LinkWorkUnitTests
 
         var units = await Provider(catalog).GetWorkUnitsAsync(Context());
 
-        Assert.Equal(2, units.Count);
-        Assert.DoesNotContain(units, u => u.FileName == "B_1.xlsx");
-        Assert.Contains(units, u => u.FileName == "B_2.xlsx");   // same source still runs
-        Assert.Contains(units, u => u.FileName == "H_1.csv");    // other source untouched
+        Assert.Equal(3, units.Count);
+        var bad = Assert.Single(units, u => u.RejectedReason is not null);
+        Assert.Equal("B_1.xlsx", bad.FileName);                  // reported as its own failing unit
+        Assert.Contains("Broken", bad.RejectedReason);
+        Assert.Contains(units, u => u.FileName == "B_2.xlsx" && u.RejectedReason is null);   // same source still runs
+        Assert.Contains(units, u => u.FileName == "H_1.csv" && u.RejectedReason is null);    // other source untouched
+    }
+
+    private sealed class ThrowingQueueCatalog : IFileDownloaderCatalog
+    {
+        public Task<IReadOnlyList<FileDownloaderInfo>> GetActiveSourcesAsync(CancellationToken _) =>
+            Task.FromResult<IReadOnlyList<FileDownloaderInfo>>(new[]
+            {
+                new FileDownloaderInfo(1, "Dropped view", "https://v/{0}", @"\\x\a", null),
+                new FileDownloaderInfo(2, "Healthy", "https://v/{0}", @"\\x\h", null)
+            });
+
+        public Task<IReadOnlyList<FileDownloaderQueueRow>> GetQueueAsync(int infoId, CancellationToken _) =>
+            infoId == 1
+                ? throw new InvalidOperationException("FileDownloader_Info.ListTable does not resolve to an existing object.")
+                : Task.FromResult<IReadOnlyList<FileDownloaderQueueRow>>(new[]
+                  {
+                      new FileDownloaderQueueRow(5, "x", "H.csv"),
+                      new FileDownloaderQueueRow(6, "y", "")      // NULL/blank FileName from a view
+                  });
+
+        public Task StampAsync(int infoId, int rowId, bool isNotFound, CancellationToken _) => Task.CompletedTask;
+        public Task SyncQueueAsync(string procedureName, CancellationToken _) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_broken_queue_or_blank_FileName_fails_only_its_own_unit()
+    {
+        // One dropped queue view used to stop all 18 Link sources.
+        var units = await new LinkWorkUnitProvider(new ThrowingQueueCatalog(),
+                Options.Create(new FileDownloaderSettings { EnabledModes = new() { "Link" }, LinkQueueSyncProcedure = "" }),
+                NullLogger<LinkWorkUnitProvider>.Instance)
+            .GetWorkUnitsAsync(Context());
+
+        Assert.Equal(3, units.Count);
+        Assert.Single(units, u => u.RejectedReason is null && u.FileName == "H.csv");
+        Assert.Contains(units, u => u.SourceName == "Dropped view" && u.RejectedReason!.Contains("queue"));
+        Assert.Contains(units, u => u.SourceName == "Healthy" && u.RejectedReason is not null);
+        Assert.Equal(3, units.Select(u => u.Key).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Link_units_carry_the_run_so_a_reset_queue_row_is_fetched_again()
+    {
+        var catalog = new FakeCatalog();
+        catalog.Sources.Add(new FileDownloaderInfo(3, "Transco", "https://v/{0}", @"\\x\t", "T_"));
+        catalog.Queues[3] = new() { new FileDownloaderQueueRow(1, "a", "T_1.xlsx") };
+
+        var first = Assert.Single(await Provider(catalog).GetWorkUnitsAsync(Context()));
+        var second = Assert.Single(await Provider(catalog).GetWorkUnitsAsync(Context()));
+
+        Assert.NotEqual(first.Key, second.Key);
     }
 
     [Fact]

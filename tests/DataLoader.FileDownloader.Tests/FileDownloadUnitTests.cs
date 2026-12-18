@@ -30,20 +30,38 @@ public sealed class FileDownloadUnitTests
     };
 
     [Fact]
-    public void Key_is_stable_across_runs()
+    public void Listing_key_is_stable_across_runs()
     {
-        // ⚠ The whole point. A published file is immutable once fetched, so its unit must
-        // settle permanently. If anything run-scoped (a date stamp, a run id) leaked into
-        // the key, core.LoadLog could never match it and every run would re-download the
-        // entire back catalogue.
-        var a = Link(1, new DateTime(2026, 11, 3), "ercot_2026-11-03.zip").Key;
-        var b = Link(1, new DateTime(2026, 11, 3), "ercot_2026-11-03.zip").Key;
-
+        // ⚠ A listing source has no queue: its LoadLog key IS the record of what is done.
+        // Anything run-scoped in it would re-download the entire back catalogue every run.
+        var a = Remote(FileAcquisitionMode.Sftp, "WellsFargo", "/RECEIVE/x.csv").Key;
+        var b = Remote(FileAcquisitionMode.Sftp, "WellsFargo", "/RECEIVE/x.csv").Key;
         Assert.Equal(a, b);
     }
 
     [Fact]
-    public void Key_contains_no_run_token_or_todays_date()
+    public void Link_key_is_run_scoped_because_the_queue_is_the_record_of_done()
+    {
+        // ⚠ With a permanent Link key, resetting a queue row's DateDownloaded (the runbook's
+        // re-fetch), clearing IsNotFound, or a re-queued name would be skipped by LoadLog
+        // forever while the run reported success.
+        var run1 = Link(1, new DateTime(2026, 11, 3), "a.zip");
+        Assert.NotEqual(
+            WithRun(run1, "r1").Key,
+            WithRun(run1, "r2").Key);
+        Assert.Equal(WithRun(run1, "r1").Key, WithRun(run1, "r1").Key);
+        Assert.Contains("row=", WithRun(run1, "r1").Key);
+    }
+
+    private static FileDownloadUnit WithRun(FileDownloadUnit u, string run) => new()
+    {
+        Mode = u.Mode, SourceName = u.SourceName, RemoteLocator = u.RemoteLocator,
+        DestinationPath = u.DestinationPath, FileName = u.FileName, InfoId = u.InfoId,
+        ListRowId = 7, FileDate = u.FileDate, RunToken = run
+    };
+
+    [Fact]
+    public void Listing_key_contains_no_run_token_or_todays_date()
     {
         var key = Remote(FileAcquisitionMode.Sftp, "Platts", "/outbound/Pipeline Flows_2026_Nov.csv").Key;
 

@@ -1,54 +1,49 @@
+USE [DataLoaderPlatform];
+GO
+
 /*
     FileDownloader loader - 004 - seed core.Param credentials.
 
-    Target database: DataLoaderPlatform  (NOT Mako - 001-003 target Mako; core.Param
-    lives in the platform database alongside core.LoadLog and core.LoaderRun).
+    Target database: DataLoaderPlatform (NOT Mako - 001-003 target Mako; core.Param lives
+    in the platform database beside core.LoadLog). 🔒 PROD write: owner only.
 
     ============================================================================
     *** DO NOT COMMIT REAL VALUES INTO THIS FILE. ***
-    Fill the placeholders in your SSMS session, run it, then close the window
-    WITHOUT saving. The guard below refuses to run while a placeholder is
-    unchanged, so a half-filled script cannot write a literal like
-    '<SPP_FTP_PASSWORD>' into core.Param and make a loader fail with a password
-    that looks almost right.
+    Fill the placeholders in your SSMS session, run it, then close the window WITHOUT
+    saving. The guard refuses to run while a placeholder is unchanged, so a half-filled
+    script cannot write '<WELLS_FARGO_SFTP_USERNAME>' into core.Param.
     ============================================================================
 
-    WHY ONLY TWO ROWS
+    Every loader reads ONLY its own rows (core.usp_GetParam @LoaderName, @ParamName), so
+    FileDownloader gets its own copy of each credential (decision 2026-12-11):
 
-    The standalone etl-tools/FileDownloader carries four hardcoded credential pairs.
-    Verified 2026-11-05 by comparing SHA2_256 of each literal against
-    HASHBYTES('SHA2_256', Value) of the existing rows (values never displayed):
+      COPIED row-to-row, never displayed - the same vendor accounts the Platts and Argus
+      loaders use (verified 2026-11-05 by hash: the standalone app's literals equal them):
+        Platts/SftpUsername -> FileDownloader/PlattsSftpUsername
+        Platts/SftpPassword -> FileDownloader/PlattsSftpPassword
+        Argus/Username      -> FileDownloader/ArgusFtpUsername
+        Argus/Password      -> FileDownloader/ArgusFtpPassword
+      ⚠ A rotation of either vendor account must now update BOTH loaders' rows. Re-running
+        this script after rotating the Platts/Argus rows re-copies them.
 
-      Program.cs L123-124  Platts SFTP user/pass  == core.Param Platts/SftpUsername,
-                                                     Platts/SftpPassword      IDENTICAL
-      Program.cs L403-404  Argus  FTP user/pass   == core.Param Argus/Username,
-                                                     Argus/Password           IDENTICAL
+      TYPED below (no existing row):
+        FileDownloader/WellsFargoSftpUsername
+        FileDownloader/WellsFargoSftpPrivateKey   the key TEXT, all lines including
+                                                  -----BEGIN/END OPENSSH PRIVATE KEY-----
+                                                  (the legacy app read it from
+                                                  \\arm.local\data\AssetRisk\Models\Wells Fargo\Key\wf_key_20240808;
+                                                  2,622 bytes, fits NVARCHAR(4000)).
+        FileDownloader/WellsFargoSftpPrivateKeyPassphrase  only if the key is encrypted;
+                                                  leave the placeholder as N'' otherwise
+                                                  and the row is not written.
 
-    FileDownloader uses the SAME vendor accounts as this platform's own Platts and
-    Argus loaders. Those four secrets are therefore already in core.Param and must not
-    be duplicated here - see the OPTIONAL block at the bottom for why, and for what to
-    do if you choose duplication anyway.
+    NOT seeded: SppFtpPassword. The SPP sources ship disabled; when enabling them, add the
+    row (anonymous-FTP convention: a contact e-mail address) and set
+    Loaders:FileDownloader:SppFtpPassword to SEE_DB in appsettings.json.
 
-    Two literals have no existing row and genuinely need one:
-
-      Program.cs L328  SPP FTP password          -> FileDownloader/SppFtpPassword
-      Program.cs L77   Wells Fargo SFTP username -> FileDownloader/WellsFargoSftpUsername
-
-    Two more are NOT secrets and belong in appsettings.json, not here:
-
-      Program.cs L327  SPP FTP username = the literal 'anonymous'
-      Program.cs L79   Wells Fargo private-key PATH. The path is not a secret; the key
-                       FILE it names is, and it stays on the share under ACL.
-
-    ROTATE FIRST. All of these appear in 7 commits of the etl-tools GitLab history, so
-    they are already disclosed. Seeding them unrotated moves a known secret rather than
-    protecting it. Rotate at the vendor, then seed the NEW values here - and remember the
-    Platts/Argus rotation must also update their existing rows, which this platform's
-    live Platts and Argus loaders depend on.
+    Every row here is required by appsettings.json except the Argus pair, which is copied
+    now so enabling Argus later is a config change only.
 */
-
-USE DataLoaderPlatform;
-GO
 
 SET ANSI_NULLS ON;
 GO
@@ -57,37 +52,74 @@ GO
 SET XACT_ABORT ON;
 GO
 
-DECLARE @SppFtpPassword           NVARCHAR(4000) = N'<SPP_FTP_PASSWORD>';
 DECLARE @WellsFargoSftpUsername   NVARCHAR(4000) = N'<WELLS_FARGO_SFTP_USERNAME>';
+DECLARE @WellsFargoSftpPrivateKey NVARCHAR(4000) = N'<WELLS_FARGO_SFTP_PRIVATE_KEY>';
+DECLARE @WellsFargoKeyPassphrase  NVARCHAR(4000) = N'';
 
--- Fail closed. An unfilled placeholder must never reach core.Param: the loader would
--- authenticate with a plausible-looking string and the vendor would answer with a
--- generic auth failure, which is a slow thing to diagnose.
-IF @SppFtpPassword         LIKE N'<%>' COLLATE Latin1_General_BIN2
-OR @WellsFargoSftpUsername LIKE N'<%>' COLLATE Latin1_General_BIN2
-    THROW 50010, 'Placeholder value still present - fill every placeholder before running.', 1;
+-- Fail closed: an unfilled placeholder must never reach core.Param.
+IF (   @WellsFargoSftpUsername   LIKE N'<%>' COLLATE Latin1_General_BIN2
+    OR @WellsFargoSftpPrivateKey LIKE N'<%>' COLLATE Latin1_General_BIN2
+    OR @WellsFargoKeyPassphrase  LIKE N'<%>' COLLATE Latin1_General_BIN2)
+    BEGIN
+        THROW 50010, 'Placeholder value still present - fill every placeholder before running.', 1;
+    END
 
-IF @SppFtpPassword = N'' OR @WellsFargoSftpUsername = N''
-    THROW 50011, 'Empty credential - core.Param.Value is NOT NULL and a blank value is never correct.', 1;
+IF (@WellsFargoSftpUsername = N'' OR @WellsFargoSftpPrivateKey = N'')
+    BEGIN
+        THROW 50011, 'Empty credential - core.Param.Value is NOT NULL and a blank value is never correct.', 1;
+    END
+
+IF (@WellsFargoSftpPrivateKey NOT LIKE N'-----BEGIN %PRIVATE KEY-----%')
+    BEGIN
+        THROW 50012, 'WellsFargoSftpPrivateKey must be the key TEXT starting with -----BEGIN ... PRIVATE KEY-----, not a path.', 1;
+    END
+
+-- The four copied rows must exist at the source, or the copy would silently seed nothing.
+IF ((
+        SELECT COUNT(*)
+            FROM core.Param
+            WHERE (LoaderName = 'Platts' AND ParamName IN ('SftpUsername', 'SftpPassword'))
+               OR (LoaderName = 'Argus'  AND ParamName IN ('Username', 'Password'))
+    ) <> 4)
+    BEGIN
+        THROW 50013, 'Expected Platts/SftpUsername, Platts/SftpPassword, Argus/Username, Argus/Password in core.Param.', 1;
+    END
+
+DECLARE @Source TABLE (LoaderName VARCHAR(150) NOT NULL, ParamName VARCHAR(150) NOT NULL, [Value] NVARCHAR(4000) NOT NULL);
+
+INSERT @Source (LoaderName, ParamName, [Value])
+    SELECT 'FileDownloader', m.TargetName, p.[Value]
+        FROM core.Param AS p
+            JOIN (VALUES ('Platts', 'SftpUsername', 'PlattsSftpUsername'),
+                         ('Platts', 'SftpPassword', 'PlattsSftpPassword'),
+                         ('Argus',  'Username',     'ArgusFtpUsername'),
+                         ('Argus',  'Password',     'ArgusFtpPassword'))
+                 AS m (FromLoader, FromParam, TargetName)
+                ON m.FromLoader = p.LoaderName AND m.FromParam = p.ParamName;
+
+INSERT @Source (LoaderName, ParamName, [Value])
+    VALUES ('FileDownloader', 'WellsFargoSftpUsername',   @WellsFargoSftpUsername),
+           ('FileDownloader', 'WellsFargoSftpPrivateKey', @WellsFargoSftpPrivateKey);
+
+IF (@WellsFargoKeyPassphrase <> N'')
+    BEGIN
+        INSERT @Source (LoaderName, ParamName, [Value])
+            VALUES ('FileDownloader', 'WellsFargoSftpPrivateKeyPassphrase', @WellsFargoKeyPassphrase);
+    END
 
 BEGIN TRANSACTION;
 
     /*
-        MERGE, not INSERT: re-running after a rotation must update in place. A second
-        row for the same (LoaderName, ParamName) would violate the unique constraint
-        that lets core.usp_GetParam return at most one row.
+        MERGE, not INSERT: re-running after a rotation updates in place. UQ_Param_LoaderName_ParamName
+        keeps it to one row per (LoaderName, ParamName).
     */
     MERGE core.Param AS target
-    USING
-    (
-        VALUES
-            ('FileDownloader', 'SppFtpPassword',         @SppFtpPassword),
-            ('FileDownloader', 'WellsFargoSftpUsername', @WellsFargoSftpUsername)
-    ) AS source (LoaderName, ParamName, [Value])
+    USING @Source AS source
         ON  target.LoaderName = source.LoaderName
         AND target.ParamName  = source.ParamName
 
-    WHEN MATCHED AND target.[Value] <> source.[Value] THEN
+    -- Binary compare: a rotated secret differing only in letter case must still update.
+    WHEN MATCHED AND target.[Value] COLLATE Latin1_General_BIN2 <> source.[Value] COLLATE Latin1_General_BIN2 THEN
         UPDATE SET target.[Value] = source.[Value],
                    target.ModifiedAtUtc = SYSUTCDATETIME()
 
@@ -99,55 +131,11 @@ COMMIT TRANSACTION;
 GO
 
 /*
-    Verification. Names and lengths only - never select Value, because a result grid is
-    saved in .sql session files, screenshotted and pasted into tickets.
+    Verification. Names and lengths only - never select Value: result grids get saved,
+    screenshotted and pasted into tickets. Expect 6 rows (7 with a passphrase).
 */
-SELECT
-    LoaderName,
-    ParamName,
-    ValueLength   = LEN([Value]),
-    ModifiedAtUtc
-FROM core.Param
-WHERE LoaderName = 'FileDownloader'
-ORDER BY ParamName;
+SELECT LoaderName, ParamName, ValueLength = LEN([Value]), ModifiedAtUtc
+    FROM core.Param
+    WHERE LoaderName = 'FileDownloader'
+    ORDER BY ParamName;
 GO
-
-/*
-    ------------------------------------------------------------------------------
-    OPTIONAL - and NOT recommended. Only if you decide FileDownloader should carry
-    its own copies of the Platts and Argus credentials rather than sharing the rows
-    the Platts and Argus loaders already use.
-
-    The platform's SEE_DB mechanism resolves a setting by calling
-    core.usp_GetParam(<LoaderId>, <PropertyName>), so a loader can only read its OWN
-    rows: 'FileDownloader' cannot read 'Platts/SftpPassword'. Duplication is the
-    zero-code way to give it access.
-
-    The cost is a silent-divergence trap: one vendor password would then live in two
-    rows, and a rotation that updates only one leaves the other authenticating with a
-    dead credential until that loader next runs. The better fix is to let the sentinel
-    name a source - SEE_DB:Platts:SftpPassword - which keeps one row per secret; that
-    is a small additive change to SeeDbSettingsResolver, not a schema change.
-
-    MERGE core.Param AS target
-    USING
-    (
-        SELECT 'FileDownloader', 'PlattsSftpUsername', [Value] FROM core.Param WHERE LoaderName='Platts' AND ParamName='SftpUsername'
-        UNION ALL
-        SELECT 'FileDownloader', 'PlattsSftpPassword', [Value] FROM core.Param WHERE LoaderName='Platts' AND ParamName='SftpPassword'
-        UNION ALL
-        SELECT 'FileDownloader', 'ArgusFtpUsername',   [Value] FROM core.Param WHERE LoaderName='Argus'  AND ParamName='Username'
-        UNION ALL
-        SELECT 'FileDownloader', 'ArgusFtpPassword',   [Value] FROM core.Param WHERE LoaderName='Argus'  AND ParamName='Password'
-    ) AS source (LoaderName, ParamName, [Value])
-        ON target.LoaderName = source.LoaderName AND target.ParamName = source.ParamName
-    WHEN MATCHED AND target.[Value] <> source.[Value] THEN
-        UPDATE SET target.[Value] = source.[Value], target.ModifiedAtUtc = SYSUTCDATETIME()
-    WHEN NOT MATCHED BY TARGET THEN
-        INSERT (DateCreated, LoaderName, ParamName, [Value], ModifiedAtUtc)
-        VALUES (GETDATE(), source.LoaderName, source.ParamName, source.[Value], SYSUTCDATETIME());
-
-    (Copying row-to-row like this never displays a value, which is why it is written
-    as a SELECT from the existing rows rather than as typed literals.)
-    ------------------------------------------------------------------------------
-*/
