@@ -203,10 +203,44 @@ public sealed class IceTvpContractTests
     public void Merge_procedure_deduplicates_its_source(string tableName)
     {
         var table = Table(tableName);
+        if (table.ReplacesByReportDate) return;   // no MERGE, no key: see the replace test below
+
         var body = TvpParser.ProcedureBody(ProcSql, table.MergeProc);
 
         Assert.Contains("ROW_NUMBER() OVER", body, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("WHERE rn = 1", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// A snapshot table's proc replaces exactly the ReportDates in the batch, inside
+    /// one transaction, and the hotfix that deploys it carries the identical proc.
+    /// </summary>
+    [Fact]
+    public void Snapshot_procedure_replaces_only_the_batch_report_dates_atomically()
+    {
+        var table = IceDescriptors.PromptDateChargeTable;
+        Assert.True(table.ReplacesByReportDate);
+        Assert.Single(IceDescriptors.AllTables, t => t.ReplacesByReportDate);
+
+        var body = TvpParser.ProcedureBody(ProcSql, table.MergeProc);
+        var flat = Regex.Replace(body, @"\s+", " ");
+
+        Assert.Contains("SET XACT_ABORT ON", flat, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("BEGIN TRANSACTION", flat, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"DELETE tgt FROM {table.TableName} AS tgt WHERE tgt.ReportDate IN ( SELECT DISTINCT r.ReportDate FROM @Records AS r )",
+            flat, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("COMMIT TRANSACTION", flat, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("MERGE ", flat, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("AS RecordsProcessed", flat, StringComparison.OrdinalIgnoreCase);
+
+        // The prod deploy path (the hotfix) must create the same objects as 001/002/003.
+        var hotfix = File.ReadAllText(RepoPaths.PromptDateChargeHotfix);
+        Assert.Equal(Normalise(body), Normalise(TvpParser.ProcedureBody(hotfix, table.MergeProc)));
+        Assert.Equal(TvpParser.Parse(TvpSql, table.TvpType), TvpParser.Parse(hotfix, table.TvpType));
+        Assert.Equal(Normalise(TvpParser.CreateTableBody(SchemaSql, table.TableName)),
+                     Normalise(TvpParser.CreateTableBody(hotfix, table.TableName)));
+
+        static string Normalise(string sql) => Regex.Replace(sql, @"\s+", " ").Trim();
     }
 
     /// <summary>
@@ -217,6 +251,10 @@ public sealed class IceTvpContractTests
     [MemberData(nameof(AllTableNames))]
     public void Merge_procedure_never_deletes_by_absence(string tableName)
     {
+        // A snapshot table DOES replace its ReportDate on purpose; its DELETE is pinned
+        // by Snapshot_procedure_replaces_only_the_batch_report_dates_atomically.
+        if (Table(tableName).ReplacesByReportDate) return;
+
         var body = TvpParser.ProcedureBody(ProcSql, Table(tableName).MergeProc);
         Assert.DoesNotContain("NOT MATCHED BY SOURCE", body, StringComparison.OrdinalIgnoreCase);
     }
@@ -359,6 +397,8 @@ internal static class RepoPaths
     public static string TvpScript => Path.Combine(SqlDirectory, "002_CreateIceTvpTypes.sql");
     public static string ProceduresScript => Path.Combine(SqlDirectory, "003_CreateIceProcedures.sql");
     public static string DropScript => Path.Combine(SqlDirectory, "999_DropIceObjects.sql");
+    public static string PromptDateChargeHotfix =>
+        Path.Combine(SqlDirectory, "hotfixes", "2026-12-15_AddPromptDateCharge.sql");
 
     private static string FindSqlDirectory()
     {

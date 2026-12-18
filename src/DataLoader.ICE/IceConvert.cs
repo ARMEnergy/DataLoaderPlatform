@@ -31,6 +31,17 @@ internal static class IceConvert
     };
 
     /// <summary>
+    /// Day-first date shapes for <see cref="IceColumnType.DateDayFirst"/> only — ICE
+    /// Clear Europe's <c>prompt_date_charge.csv</c> writes <c>10/08/2026</c> for
+    /// 10 August 2026. Kept apart from <see cref="DateFormats"/> on purpose.
+    /// </summary>
+    public static readonly string[] DayFirstDateFormats =
+    {
+        "dd/MM/yyyy",
+        "d/M/yyyy"
+    };
+
+    /// <summary>
     /// Timestamp shapes. The <b>12-hour with AM/PM</b> form is the one the Crude
     /// Index feeds actually use (<c>2026-08-28 03:00:00 PM</c>); a 24-hour-only
     /// parser would reject every row. The 24-hour forms are defensive.
@@ -102,6 +113,12 @@ internal static class IceConvert
                 if (DateOnly.TryParseExact(raw, DateFormats, CultureInfo.InvariantCulture,
                         DateTimeStyles.None, out var date))
                 { value = date.ToDateTime(TimeOnly.MinValue); return true; }
+                break;
+
+            case IceColumnType.DateDayFirst:
+                if (DateOnly.TryParseExact(raw, DayFirstDateFormats, CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var dayFirst))
+                { value = dayFirst.ToDateTime(TimeOnly.MinValue); return true; }
                 break;
 
             case IceColumnType.DateTime:

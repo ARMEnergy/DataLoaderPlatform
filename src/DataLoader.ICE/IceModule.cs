@@ -66,6 +66,9 @@ public sealed class IceModule : ILoaderModule
 {
     public const string Id = "ICE";
 
+    /// <summary>Named HttpClient for the public, unauthenticated, unthrottled www.ice.com files.</summary>
+    internal const string PublicClientName = "ICE.Public";
+
     public string LoaderId => Id;
     public string DisplayName => "ICE settlement reports, crude index and options greeks";
 
@@ -102,6 +105,21 @@ public sealed class IceModule : ILoaderModule
         })
         .AddHttpMessageHandler<IceRateLimitingHandler>();
 
+        // A SEPARATE client for the public www.ice.com files: the same retry policy,
+        // but NO rate limiter (the 30/min budget is downloads.ice.com's) and never an
+        // SSO cookie, which only the downloads reader adds.
+        services.AddHttpClient(PublicClientName, (sp, client) =>
+        {
+            var settings = sp.GetRequiredService<IOptions<IceSettings>>().Value;
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(30, settings.HttpTimeoutSeconds));
+        })
+        .AddPolicyHandler((sp, _) =>
+        {
+            var settings = sp.GetRequiredService<IOptions<IceSettings>>().Value;
+            var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("ICE.PublicHttp");
+            return IceHttpPolicy.Build(settings.RetryCount, settings.RetryDelayMs, logger);
+        });
+
         // Singletons shared by all 18 pipelines. The authenticator especially: it
         // holds ONE token behind a semaphore, so 18 concurrent readers that hit
         // expiry together trigger one re-authentication rather than twenty-one.
@@ -130,7 +148,27 @@ public sealed class IceModule : ILoaderModule
         // Same paced client as the downloads: a HEAD spends the same 30/minute budget.
         var probe = new IceHeadVersionProbe(http, auth, options, loggerFactory.CreateLogger("ICE.VersionProbe"));
 
-        var pipelines = new List<IIcePipeline>(IceDescriptors.All.Count);
+        var pipelines = new List<IIcePipeline>(IceDescriptors.All.Count + 1);
+
+        // The public prompt date charge snapshot goes FIRST. Pipelines run in order,
+        // and its ReportDate comes from the run's start, so it must be read before the
+        // dated feeds' HEAD pass (up to ~26 min) and not after it. Otherwise a run that
+        // starts just before midnight Central would stamp a file read after midnight
+        // with the previous day. It has its own provider and reader, and shares the
+        // descriptor-driven sink.
+        var pdcFeed = IceDescriptors.PromptDateChargeFeedId;
+        pipelines.Add(new IcePromptDateChargePipeline(
+            new IcePromptDateChargeUnitProvider(),
+            new IcePromptDateChargeReader(
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient(PublicClientName),
+                fileLog, options.Value.PromptDateChargeUrl,
+                loggerFactory.CreateLogger($"ICE.{pdcFeed}.Reader"),
+                options.Value.PromptDateChargeMinRows),
+            new IceTableSink(
+                IceDescriptors.PromptDateChargeTable, options.Value.ConnectionString,
+                loggerFactory.CreateLogger($"ICE.{pdcFeed}.Sink")),
+            loadLog, options.Value,
+            loggerFactory.CreateLogger($"ICE.{pdcFeed}.Pipeline")));
 
         foreach (var feed in IceDescriptors.All)
         {
@@ -187,7 +225,8 @@ public sealed class IceModule : ILoaderModule
             // is new, changed, or not yet confirmed missing.
             var full = IceWorkUnitProvider.IsFullVersionCheck(settings, context.ScheduleClockUtc, context.IsOnDemandRequest);
             var checkDays = IceWorkUnitProvider.VersionCheckDays(settings, context.ScheduleClockUtc, context.IsOnDemandRequest);
-            var heads = enabled.Count * (checkDays + 1);
+            // Only the dated downloads.ice.com feeds HEAD; the public snapshot does not.
+            var heads = enabled.Count(p => IceDescriptors.Find(p.FeedId) is not null) * (checkDays + 1);
 
             logger.LogInformation(
                 "ICE: running {Count} of {Total} feed(s); {Mode} version check over {CheckDays} day(s) = {Heads} HEAD(s) " +
@@ -199,7 +238,9 @@ public sealed class IceModule : ILoaderModule
         else
         {
             // Worst case is a cold cache: every feed × every date is a real request.
-            var worstCaseRequests = enabled.Count * (Math.Max(0, settings.DaysBack) + 1);
+            // Dated downloads.ice.com feeds only; the public snapshot is one request off-budget.
+            var worstCaseRequests = enabled.Count(p => IceDescriptors.Find(p.FeedId) is not null) *
+                                    (Math.Max(0, settings.DaysBack) + 1);
             var pacedMinutes = settings.RequestsPerMinute > 0
                 ? worstCaseRequests / (double)settings.RequestsPerMinute
                 : 0;
@@ -268,7 +309,7 @@ public sealed class IceModule : ILoaderModule
     private static void WarnAboutConfiguration(IceSettings settings, ILogger logger)
     {
         foreach (var id in settings.EnabledFeeds)
-            if (IceDescriptors.Find(id) is null)
+            if (!IceDescriptors.IsKnownFeedId(id))
                 logger.LogWarning("ICE: EnabledFeeds contains unknown feed id '{FeedId}' — ignored", id);
 
         if (IceTime.UsingUtcFallback)

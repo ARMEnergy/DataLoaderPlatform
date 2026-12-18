@@ -1,3 +1,5 @@
+USE [ICE];
+GO
 -- =============================================================================
 -- 003_CreateIceProcedures.sql
 -- Database : ICE
@@ -36,8 +38,6 @@
 -- All CREATE OR ALTER, so the script is re-runnable.
 -- =============================================================================
 
-USE ICE;
-GO
 
 -- ----------------------------------------------------------------------------
 -- arm.usp_UpsertFileLog — one hub row per (feed, trade date), for EVERY outcome
@@ -890,5 +890,50 @@ BEGIN
     SELECT Severity, Check_ AS [Check], Detail, Cnt AS [Count]
     FROM @Findings
     ORDER BY CASE Severity WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 ELSE 3 END, Check_, Detail;
+END
+GO
+
+-- ----------------------------------------------------------------------------
+-- arm.usp_ReplacePromptDateCharge -> arm.PromptDateCharge
+--
+-- REPLACES every ReportDate present in @Records: one DELETE and one INSERT in a
+-- single transaction, so a reader never sees a half-written day. This is safe
+-- only because the loader writes the whole file in ONE call; a second call for the
+-- same day would delete the first call's rows. The reader also refuses an empty or
+-- partly unparseable file, so a bad download cannot replace a good day with less.
+-- ----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE arm.usp_ReplacePromptDateCharge
+    @Records arm.PromptDateChargeTvp READONLY
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Inserted INT;
+
+    BEGIN TRANSACTION;
+
+    DELETE tgt
+        FROM arm.PromptDateCharge AS tgt
+        WHERE tgt.ReportDate IN
+            (
+                SELECT DISTINCT r.ReportDate
+                    FROM @Records AS r
+            );
+
+    INSERT INTO arm.PromptDateCharge
+        (ReportDate, EffectiveDate, ExchCode, LogicalCommodity, OutrightCharge, PreviousOutrightCharge,
+         SpreadCharge, PreviousSpreadCharge, LongOrShort, Description, MarginUnits, Currency,
+         AssetClass, Sector, SourcePath, ModifiedAtUtc)
+    SELECT r.ReportDate, r.EffectiveDate, r.ExchCode, r.LogicalCommodity, r.OutrightCharge, r.PreviousOutrightCharge,
+        r.SpreadCharge, r.PreviousSpreadCharge, r.LongOrShort, r.Description, r.MarginUnits, r.Currency,
+        r.AssetClass, r.Sector, r.SourcePath, SYSUTCDATETIME()
+        FROM @Records AS r;
+
+    SET @Inserted = @@ROWCOUNT;
+
+    COMMIT TRANSACTION;
+
+    SELECT @Inserted AS RecordsProcessed;
 END
 GO

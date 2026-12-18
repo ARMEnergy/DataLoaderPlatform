@@ -262,6 +262,22 @@ public sealed class IceSettings : LoaderSettingsBase
         "FcaOptions", "FusFinOptions", "FusSoftOptions",
         "IfllOptions",
         "GasOptions", "OilOptions",
-        "IcePhysEnv", "NgxPhysEnv", "IcePhysEnvOptions"
+        "IcePhysEnv", "NgxPhysEnv", "IcePhysEnvOptions",
+        IceDescriptors.PromptDateChargeFeedId
     };
+
+    /// <summary>
+    /// The public ICE Clear Europe prompt date charge CSV (feed
+    /// <c>PromptDateCharge</c>). No authentication: the SSO cookie is never sent
+    /// to it, and it does not count against the <c>downloads.ice.com</c> rate limit.
+    /// </summary>
+    public string PromptDateChargeUrl { get; set; } =
+        "https://www.ice.com/publicdocs/clear_europe/irmParameters/prompt_date_charge.csv";
+
+    /// <summary>
+    /// Fewest rows <c>PromptDateCharge</c> accepts before it refuses to replace the
+    /// day. A file cut off on a line boundary still parses cleanly, so this floor is
+    /// what catches it. The file had 141 rows on 2026-12-15. 0 turns the check off.
+    /// </summary>
+    public int PromptDateChargeMinRows { get; set; } = 100;
 }

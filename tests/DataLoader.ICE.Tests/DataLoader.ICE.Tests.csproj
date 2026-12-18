@@ -17,6 +17,10 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Real files downloaded from ICE, kept byte-for-byte (BOM included). -->
+    <None Include="Samples\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\DataLoader.ICE\DataLoader.ICE.csproj" />
   </ItemGroup>
 </Project>

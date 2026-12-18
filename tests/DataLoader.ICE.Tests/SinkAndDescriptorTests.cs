@@ -76,10 +76,15 @@ public sealed class SinkAndDescriptorTests
     // ---------------------------------------------------------------- descriptors
 
     [Fact]
-    public void There_are_twentyone_feeds_and_fourteen_tables()
+    public void There_are_twentyone_dated_feeds_and_fifteen_tables()
     {
+        // 21 dated downloads.ice.com feeds; the public PromptDateCharge snapshot is the
+        // 22nd feed but is deliberately not in All (its own pipeline), while its table
+        // IS in AllTables so the TVP contract test covers it.
         Assert.Equal(21, IceDescriptors.All.Count);
-        Assert.Equal(14, IceDescriptors.AllTables.Count);
+        Assert.Equal(15, IceDescriptors.AllTables.Count);
+        Assert.Null(IceDescriptors.Find(IceDescriptors.PromptDateChargeFeedId));
+        Assert.Contains(IceDescriptors.PromptDateChargeTable, IceDescriptors.AllTables);
     }
 
     [Fact]
@@ -132,7 +137,7 @@ public sealed class SinkAndDescriptorTests
         }
     }
 
-    /// <summary>Only SourcePath may be derived; anything else must come from a header.</summary>
+    /// <summary>Derived columns (SourcePath, SourceSystem, ReportDate) aside, every column must come from a header.</summary>
     [Fact]
     public void Non_derived_columns_all_declare_at_least_one_header()
     {
@@ -270,8 +275,11 @@ public sealed class SinkAndDescriptorTests
     {
         var enabled = new IceSettings().EnabledFeeds;
 
-        Assert.Equal(IceDescriptors.All.Count, enabled.Count);
+        Assert.Equal(IceDescriptors.All.Count + 1, enabled.Count);
         foreach (var id in enabled)
-            Assert.NotNull(IceDescriptors.Find(id));
+            Assert.True(IceDescriptors.IsKnownFeedId(id), $"'{id}' is not a known feed id.");
+        foreach (var feed in IceDescriptors.All)
+            Assert.Contains(feed.FeedId, enabled);
+        Assert.Contains(IceDescriptors.PromptDateChargeFeedId, enabled);
     }
 }

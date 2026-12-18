@@ -1,4 +1,6 @@
-﻿-- =============================================================================
+USE [ICE];
+GO
+-- =============================================================================
 -- 999_DropIceObjects.sql
 -- Database : ICE
 -- Schema   : arm
@@ -11,8 +13,6 @@
 -- arm.FileLog before arm.Status because of the FK.
 -- =============================================================================
 
-USE ICE;
-GO
 
 -- ---- procedures -------------------------------------------------------------
 DROP PROCEDURE IF EXISTS arm.usp_CompareArmToDbo;
@@ -32,6 +32,7 @@ DROP PROCEDURE IF EXISTS arm.usp_BulkMergeIfllOptions;
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergeOptions;
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergePhysEnvFutures;
 DROP PROCEDURE IF EXISTS arm.usp_BulkMergePhysEnvOptions;
+DROP PROCEDURE IF EXISTS arm.usp_ReplacePromptDateCharge;
 GO
 
 -- ---- table types ------------------------------------------------------------
@@ -49,6 +50,7 @@ DROP TYPE IF EXISTS arm.IfllOptionsTvp;
 DROP TYPE IF EXISTS arm.OptionsTvp;
 DROP TYPE IF EXISTS arm.PhysEnvFuturesTvp;
 DROP TYPE IF EXISTS arm.PhysEnvOptionsTvp;
+DROP TYPE IF EXISTS arm.PromptDateChargeTvp;
 GO
 
 -- ---- fact tables ------------------------------------------------------------
@@ -66,6 +68,7 @@ DROP TABLE IF EXISTS arm.IFLL_Options;
 DROP TABLE IF EXISTS arm.Options;
 DROP TABLE IF EXISTS arm.PhysEnvFutures;
 DROP TABLE IF EXISTS arm.PhysEnvOptions;
+DROP TABLE IF EXISTS arm.PromptDateCharge;
 GO
 
 -- ---- audit hub (FileLog first: FK to Status) --------------------------------

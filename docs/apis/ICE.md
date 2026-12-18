@@ -438,6 +438,86 @@ HTTP 200 with the SSO or directory-index page and the classifier will report
 
 ---
 
+## 4B. ICE Clear Europe prompt date charge (feed `PromptDateCharge`, added 2026-12-15)
+
+`https://www.ice.com/publicdocs/clear_europe/irmParameters/prompt_date_charge.csv`
+→ `arm.PromptDateCharge`. Verified live on 2026-12-15: HTTP 200, `text/csv`, 23,550
+bytes, 141 data rows, `Last-Modified: Fri, 07 Aug 2026 13:37:04 GMT`.
+
+None of §1–§2a applies to it. It is **public**: no SSO, and the cookie is never sent
+to `www.ice.com`. It is not on `downloads.ice.com`, so it does not spend the 30/min
+budget. It has no "No Files Available" page, and a plain GET with no User-Agent works.
+It is also **undated**: ICE overwrites one file in place, and there is no history to
+backfill. So it is not in `IceDescriptors.All`. It has its own small pipeline
+(`IcePromptDateCharge.cs`) with one unit per run, and `EnabledFeeds` still switches it.
+
+| # | Header in file | Column | Type |
+|---|---|---|---|
+| — | *(loader)* | `ReportDate` | `DATE NOT NULL`: the run's **US Central** date |
+| 1 | `Effective Date` | `EffectiveDate` | `DATE NOT NULL` |
+| 2 | `Exch Code` | `ExchCode` | `VARCHAR(10) NOT NULL` |
+| 3 | `Logical Commodity` | `LogicalCommodity` | `VARCHAR(20) NOT NULL` |
+| 4 | `Outright Charge` | `OutrightCharge` | `DECIMAL(18,6)` |
+| 5 | ` Previous Outright Charge` | `PreviousOutrightCharge` | `DECIMAL(18,6)` |
+| 6 | ` Spread Charge` | `SpreadCharge` | `DECIMAL(18,6)` |
+| 7 | ` Previous Spread Charge` | `PreviousSpreadCharge` | `DECIMAL(18,6)` |
+| 8 | `Long or Short` | `LongOrShort` | `VARCHAR(50)` |
+| 9 | `Description` | `Description` | `VARCHAR(500)` |
+| 10 | ` Margin Units` | `MarginUnits` | `VARCHAR(20)` |
+| 11 | ` Currency` | `Currency` | `VARCHAR(10)` |
+| 12 | `Asset Class` | `AssetClass` | `VARCHAR(50)` |
+| 13 | `Sector` | `Sector` | `VARCHAR(50)` |
+| — | *(loader)* | `SourcePath` | `VARCHAR(500)` |
+
+Four facts are silent if you get them wrong:
+
+- ⚠ **`Effective Date` is DAY FIRST** (`dd/MM/yyyy`). `10/08/2026` is 10 Aug 2026, a
+  Monday, three days after the file's `Last-Modified`. Read month first, it would be
+  8 Oct. `11/03/2025` is 11 Mar 2025. Both readings parse, so the feed has its own
+  column type (`IceColumnType.DateDayFirst`). It is not in the month-first list the
+  other feeds share. A date like `08/31/2026` fails the file instead of being swapped.
+- ⚠ **There is no natural key.** `(Exch Code, Logical Commodity)` repeats: `I`/`BRN` has
+  two rows (spread charge 712 and 2053), one per charge tier, which differ only in
+  `Description`. Adding `Description` made the rows unique, but in ONE file only. That is
+  not a verified key (CLAUDE.md, NUCORE). So the table has no PK. A load **replaces its
+  own `ReportDate` only** (`arm.usp_ReplacePromptDateCharge`: DELETE + INSERT in one
+  transaction, the DELETE scoped to the ReportDates in the batch). Tomorrow's load
+  carries tomorrow's ReportDate and cannot touch today's rows.
+- ⚠ **At most once per Central day.** The resume key is `ice:PromptDateCharge:{yyyy-MM-dd}`,
+  stable for the day. ICE runs about 12 times a day (15:05–20:05 every 30 min, plus
+  21:30). The first successful run of the day loads the file, and the rest skip it
+  before sending any request. A failed attempt is retried by the next run. A change ICE
+  makes to the file later in the day appears in the next day's snapshot.
+- **`EffectiveDate` is stored as a real `DATE`.** The file's UK `10/08/2026` lands as
+  2026-08-10 and shows as `08/10/2026` in US format (owner decision 2026-12-15:
+  "read UK, store as US").
+- ⚠ **The replace makes the reader strict.** A short read would silently shrink the day.
+  The unit fails, and writes nothing, if any of these happens:
+  - ANY mapped header is missing, optional or not. A renamed column would otherwise go
+    NULL on every row.
+  - A record's field count differs from the header's.
+  - A non-blank cell does not convert, or a value is longer than its column.
+  - The body is not valid UTF-8.
+  - The file has fewer rows than `PromptDateChargeMinRows` (default 100, 141 on
+    2026-12-15). A file cut off on a line boundary parses cleanly, so this floor is what
+    catches it.
+
+  A header the loader does not map is only warned about.
+- `ReportDate` is the US Central date of the **run's start**. The pipeline runs first
+  in the module, before the dated feeds' HEAD pass, so the read happens close to that
+  time. ICE Clear Europe works on London time, so the 21:30 Central run reads the file
+  at 03:30 London on the next day. `EffectiveDate` is ICE's own date.
+- **Header spellings carry a leading space** and the file starts with a UTF-8 BOM. The
+  header map trims both. The file has no quoting, and `Description` contains no commas
+  today. The field-count check is what catches a comma arriving later.
+
+Measured 2026-12-15: 137 rows effective 2026-08-10, 4 effective 2025-03-11. 138 Gas,
+3 Oil. All `I`, `Lots`, `USD`. Charges are integers but load as `DECIMAL(18,6)`. The
+longest `Description` is 91 characters. The full file is the test fixture
+`tests/DataLoader.ICE.Tests/Samples/prompt_date_charge_2026-12-15.csv`.
+
+---
+
 ## 5. Primary-key findings (all measured on 2026-08-28)
 
 ### 5.1 `arm.Futures` — the declared PK is **not unique**

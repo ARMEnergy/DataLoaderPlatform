@@ -1,3 +1,5 @@
+USE [ICE];
+GO
 -- =============================================================================
 -- 002_CreateIceTvpTypes.sql
 -- Database : ICE
@@ -31,8 +33,6 @@
 -- reference it, drop the type, then re-run 002 and 003 (999 does this in order).
 -- =============================================================================
 
-USE ICE;
-GO
 
 -- ----------------------------------------------------------------------------
 -- arm.EnvFuturesTvp -> arm.EnvFutures   (feed: EnvFutures)
@@ -396,3 +396,32 @@ BEGIN
     );
 END
 GO
+
+-- ----------------------------------------------------------------------------
+-- arm.PromptDateChargeTvp -> arm.PromptDateCharge   (feed: PromptDateCharge)
+-- Column NAME + ORDER + TYPE must match IceDescriptors.PromptDateChargeTable;
+-- IceTvpContractTests asserts it against 002, which holds the same definition.
+-- ----------------------------------------------------------------------------
+IF (TYPE_ID('arm.PromptDateChargeTvp') IS NULL)
+    BEGIN
+        CREATE TYPE arm.PromptDateChargeTvp AS TABLE
+        (
+            ReportDate             DATE          NOT NULL,
+            EffectiveDate          DATE          NOT NULL,
+            ExchCode               VARCHAR(10)   NOT NULL,
+            LogicalCommodity       VARCHAR(20)   NOT NULL,
+            OutrightCharge         DECIMAL(18,6) NULL,
+            PreviousOutrightCharge DECIMAL(18,6) NULL,
+            SpreadCharge           DECIMAL(18,6) NULL,
+            PreviousSpreadCharge   DECIMAL(18,6) NULL,
+            LongOrShort            VARCHAR(50)   NULL,
+            Description            VARCHAR(500)  NULL,
+            MarginUnits            VARCHAR(20)   NULL,
+            Currency               VARCHAR(10)   NULL,
+            AssetClass             VARCHAR(50)   NULL,
+            Sector                 VARCHAR(50)   NULL,
+            SourcePath             VARCHAR(500)  NULL
+        );
+    END
+GO
+

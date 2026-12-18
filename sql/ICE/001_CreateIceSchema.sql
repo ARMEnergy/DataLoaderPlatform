@@ -1,3 +1,5 @@
+USE [ICE];
+GO
 -- =============================================================================
 -- 001_CreateIceSchema.sql
 -- Database : ICE            (create/select it before running this script)
@@ -34,8 +36,6 @@
 -- Guarded with IF OBJECT_ID(...) IS NULL so the script is re-runnable.
 -- =============================================================================
 
-USE ICE;
-GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE [name] = 'arm')
     EXEC ('CREATE SCHEMA arm AUTHORIZATION dbo;');
@@ -677,3 +677,50 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = 'IX_Options_ModifiedAtUtc' AND object_id = OBJECT_ID('arm.Options'))
     CREATE NONCLUSTERED INDEX IX_Options_ModifiedAtUtc ON arm.Options (ModifiedAtUtc);
 GO
+
+-- ----------------------------------------------------------------------------
+-- arm.PromptDateCharge
+--
+-- No primary key, on purpose. (ExchCode, LogicalCommodity) repeats: BRN has two
+-- rows, one per charge tier, that differ only by Description. The only unique
+-- combination seen includes free-text Description, and it was checked on one file
+-- only. The write replaces a whole ReportDate, so it needs no key to match on.
+-- EffectiveDate is written dd/MM/yyyy in the file. The loader parses it day first.
+-- ----------------------------------------------------------------------------
+IF (OBJECT_ID('arm.PromptDateCharge', 'U') IS NULL)
+    BEGIN
+        CREATE TABLE arm.PromptDateCharge
+        (
+            ReportDate             DATE          NOT NULL,
+            EffectiveDate          DATE          NOT NULL,
+            ExchCode               VARCHAR(10)   NOT NULL,
+            LogicalCommodity       VARCHAR(20)   NOT NULL,
+            OutrightCharge         DECIMAL(18,6) NULL,
+            PreviousOutrightCharge DECIMAL(18,6) NULL,
+            SpreadCharge           DECIMAL(18,6) NULL,
+            PreviousSpreadCharge   DECIMAL(18,6) NULL,
+            LongOrShort            VARCHAR(50)   NULL,
+            Description            VARCHAR(500)  NULL,
+            MarginUnits            VARCHAR(20)   NULL,
+            Currency               VARCHAR(10)   NULL,
+            AssetClass             VARCHAR(50)   NULL,
+            Sector                 VARCHAR(50)   NULL,
+            SourcePath             VARCHAR(500)  NULL,
+            ModifiedAtUtc          DATETIME2(3)  NOT NULL CONSTRAINT DF_ICE_PromptDateCharge_ModifiedAtUtc DEFAULT (SYSUTCDATETIME())
+        );
+    END
+GO
+
+IF (NOT EXISTS
+    (
+        SELECT 1
+            FROM sys.indexes
+            WHERE [name] = 'CIX_PromptDateCharge_ReportDate'
+                AND object_id = OBJECT_ID('arm.PromptDateCharge')
+    ))
+    BEGIN
+        CREATE CLUSTERED INDEX CIX_PromptDateCharge_ReportDate
+            ON arm.PromptDateCharge (ReportDate, ExchCode, LogicalCommodity);
+    END
+GO
+

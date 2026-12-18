@@ -25,7 +25,16 @@ public enum IceColumnType
     Date,
 
     /// <summary><c>DATETIME2</c> -> <see cref="DateTime"/>.</summary>
-    DateTime
+    DateTime,
+
+    /// <summary>
+    /// <c>DATE</c> -> <see cref="DateTime"/>, written DAY FIRST (<c>dd/MM/yyyy</c>).
+    /// Only the ICE Clear Europe public files use it (<c>prompt_date_charge.csv</c>).
+    /// It is a separate type, not another entry in <see cref="IceConvert.DateFormats"/>,
+    /// because <c>10/08/2026</c> parses under both orders. A shared list would quietly
+    /// read 10 August as 8 October.
+    /// </summary>
+    DateDayFirst
 }
 
 /// <summary>
@@ -45,7 +54,14 @@ public enum IceDerived
     /// told apart — <c>icecleared_physenv</c> and <c>ngxphysical_env</c> both land in
     /// <c>arm.PhysEnvFutures</c>.
     /// </summary>
-    SourceSystem
+    SourceSystem,
+
+    /// <summary>
+    /// The US Central date of the run that downloaded the file. Used only by
+    /// <c>arm.PromptDateCharge</c>: the file is a current-state snapshot with no date
+    /// of its own, so this column is what makes each day's copy a separate set of rows.
+    /// </summary>
+    ReportDate
 }
 
 /// <summary>
@@ -100,6 +116,7 @@ public sealed record IceColumn(
         IceColumnType.Decimal => typeof(decimal),
         IceColumnType.Date => typeof(DateTime),
         IceColumnType.DateTime => typeof(DateTime),
+        IceColumnType.DateDayFirst => typeof(DateTime),
         _ => throw new NotSupportedException($"Unmapped IceColumnType '{Type}'.")
     };
 
@@ -128,6 +145,15 @@ public sealed record IceColumn(
 
     public static IceColumn Dtm(string name, string header, bool required = false) =>
         new(name, "DATETIME2(7)", IceColumnType.DateTime, new[] { header }, required);
+
+    /// <summary>A <c>DATE</c> written day first (<c>dd/MM/yyyy</c>); see <see cref="IceColumnType.DateDayFirst"/>.</summary>
+    public static IceColumn DatDayFirst(string name, string header, bool required = false) =>
+        new(name, "DATE", IceColumnType.DateDayFirst, new[] { header }, required);
+
+    /// <summary>The run's US Central date; see <see cref="IceDerived.ReportDate"/>. Required (it leads the key).</summary>
+    public static IceColumn ReportDate() =>
+        new("ReportDate", "DATE", IceColumnType.Date,
+            Array.Empty<string>(), Required: true, Derived: IceDerived.ReportDate);
 
     /// <summary>The provenance column every table ends with.</summary>
     public static IceColumn SourcePath() =>
@@ -161,6 +187,13 @@ public sealed record IceTableDescriptor(
     string MergeProc,
     IReadOnlyList<IceColumn> Columns)
 {
+    /// <summary>
+    /// True for a snapshot table (it has a <see cref="IceDerived.ReportDate"/>
+    /// column): its proc REPLACES each ReportDate in the batch instead of merging
+    /// on a key, so it has no source de-dup and does delete the day's old rows.
+    /// </summary>
+    public bool ReplacesByReportDate => Columns.Any(c => c.Derived == IceDerived.ReportDate);
+
     /// <summary>Headers the reader must find. A missing one fails the whole file.</summary>
     public IEnumerable<string> RequiredHeaders =>
         Columns.Where(c => c.Derived == IceDerived.None && c.Required)
@@ -596,13 +629,55 @@ public static class IceDescriptors
             IceColumn.SourcePath()
         });
 
+    /// <summary>
+    /// arm.PromptDateCharge &lt;- ICE Clear Europe's public
+    /// <c>irmParameters/prompt_date_charge.csv</c> (docs/apis/ICE.md 4B).
+    ///
+    /// <para>
+    /// The file is a CURRENT-STATE snapshot with no date of its own, so
+    /// <c>ReportDate</c> (the run's Central date) leads the column list, and each
+    /// run REPLACES that day's rows (<c>arm.usp_ReplacePromptDateCharge</c>) instead
+    /// of merging them. There is no natural key to merge on:
+    /// <c>(ExchCode, LogicalCommodity)</c> repeats (BRN has two rows, one per
+    /// charge tier, differing only by Description), and the only unique
+    /// combination seen so far includes free-text Description, verified on one
+    /// file only.
+    /// </para>
+    /// <para>
+    /// Header names are matched after trimming, because the file writes several of
+    /// them with a leading space (<c>" Previous Outright Charge"</c>).
+    /// </para>
+    /// </summary>
+    public static readonly IceTableDescriptor PromptDateChargeTable = new(
+        TableName: "arm.PromptDateCharge",
+        TvpType: "arm.PromptDateChargeTvp",
+        MergeProc: "arm.usp_ReplacePromptDateCharge",
+        Columns: new[]
+        {
+            IceColumn.ReportDate(),
+            IceColumn.DatDayFirst("EffectiveDate", "Effective Date", required: true),
+            IceColumn.Str("ExchCode", 10, "Exch Code", required: true),
+            IceColumn.Str("LogicalCommodity", 20, "Logical Commodity", required: true),
+            IceColumn.Dec("OutrightCharge", "Outright Charge"),
+            IceColumn.Dec("PreviousOutrightCharge", "Previous Outright Charge"),
+            IceColumn.Dec("SpreadCharge", "Spread Charge"),
+            IceColumn.Dec("PreviousSpreadCharge", "Previous Spread Charge"),
+            IceColumn.Str("LongOrShort", 50, "Long or Short"),
+            IceColumn.Str("Description", 500, "Description"),
+            IceColumn.Str("MarginUnits", 20, "Margin Units"),
+            IceColumn.Str("Currency", 10, "Currency"),
+            IceColumn.Str("AssetClass", 50, "Asset Class"),
+            IceColumn.Str("Sector", 50, "Sector"),
+            IceColumn.SourcePath()
+        });
+
     /// <summary>Every target table, for the TVP contract test.</summary>
     public static IReadOnlyList<IceTableDescriptor> AllTables { get; } = new[]
     {
         EnvFuturesTable, EnvOptionsTable, FuturesTable, CrudeIndexTable, CrudeIndexTradesTable,
         PowerFuturesTable, PowerOptionsTable, FcaOptionsTable, FusFinOptionsTable,
         FusSoftOptionsTable, IfllOptionsTable, OptionsTable,
-        PhysEnvFuturesTable, PhysEnvOptionsTable
+        PhysEnvFuturesTable, PhysEnvOptionsTable, PromptDateChargeTable
     };
 
     // ===================== the 21 feeds =====================
@@ -708,6 +783,21 @@ public static class IceDescriptors
             DateDashed, IceFileFormat.Xlsx, PhysEnvOptionsTable)
     };
 
+
+    /// <summary>
+    /// Feed id of the ICE Clear Europe prompt date charge snapshot. It is NOT in
+    /// <see cref="All"/>: that list holds the dated <c>downloads.ice.com</c> files
+    /// (SSO, HEAD version probe, file cache, 30/min budget), none of which applies to
+    /// a public, undated file on <c>www.ice.com</c>. It has its own pipeline
+    /// (<see cref="IcePromptDateChargePipeline"/>) and is still switched on and off
+    /// through <c>EnabledFeeds</c>.
+    /// </summary>
+    public const string PromptDateChargeFeedId = "PromptDateCharge";
+
+    /// <summary>True for any id <c>EnabledFeeds</c> may name: every <see cref="All"/> feed plus the snapshot.</summary>
+    public static bool IsKnownFeedId(string feedId) =>
+        Find(feedId) is not null ||
+        string.Equals(feedId, PromptDateChargeFeedId, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Case-insensitive feed lookup; null when the id is unknown.</summary>
     public static IceFeedDescriptor? Find(string feedId) =>
