@@ -134,7 +134,7 @@ foreach ($p in $Path) {
     elseif (Test-Path $full -PathType Leaf) { $files += $full }
     else { throw "Path not found: $full" }
 }
-$files = $files | Sort-Object -Unique
+$files = @($files | Sort-Object -Unique)   # @(): one file must stay an array under strict mode
 if ($files.Count -eq 0) { Write-Output 'No .sql files found.'; exit 0 }
 
 # ---------------------------------------------------------------------------------------

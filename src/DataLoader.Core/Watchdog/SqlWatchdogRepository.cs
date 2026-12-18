@@ -183,8 +183,10 @@ ORDER BY r.StartedAtUtc, r.RunId;";
             return new RecentFailuresResult(Array.Empty<RecentFailure>(), Array.Empty<RecentFailure>());
 
         // Same shape as GetFailedRunCandidatesAsync, keyed on RunId instead of the
-        // look-back window. Only the handful of currently-open FAILED findings ever
-        // reach here, so one IN list is fine.
+        // look-back window. Callers pass the open FAILED findings leaving the window, or the
+        // aged-out ones the LoadedLater re-check reads (capped at
+        // SqlWatchdogFindingStore.MaxAgedOutFailedRechecked), so one IN list stays well under
+        // SQL Server's ~2,100-parameter limit.
         var ids = runIds.Distinct().ToList();
         var paramNames = ids.Select((_, i) => $"@r{i}").ToArray();
         var sql = @"
@@ -505,35 +507,55 @@ ORDER BY frs.StartTime DESC;";
     }
 
     /// <summary>
-    /// The successful (<c>IsComplete = 1</c>) <c>core.LoadLog</c> rows that could resolve
-    /// <paramref name="failedUnits"/> — scoped to the loaders involved and bounded to
-    /// <c>StartedAtUtc</c> at or after the earliest failure, so this stays proportional to
-    /// the look-back window rather than scanning the table's full history.
+    /// The LATEST successful (<c>IsComplete = 1</c>) <c>core.LoadLog</c> start per
+    /// <c>(LoaderId, WorkUnitDisplay)</c>, for the displays in <paramref name="failedUnits"/>,
+    /// after the earliest of those failures. One row per
+    /// display, which is all <see cref="WatchdogFailureResolver"/> ever uses (only the latest
+    /// success per display can decide "is there a success after this failure").
+    ///
+    /// <para>⚠ Aggregated in SQL since 2026-12-16. It used to return EVERY success row of the
+    /// loaders involved and let the resolver pick the latest, which was fine for a 2-hour
+    /// window but not for the LoadedLater re-check, whose failures can be 30 days old:
+    /// StormVista alone wrote ~310,000 success rows between 2026-12-05 and 12-16. The matching
+    /// rule itself is unchanged and still lives in the resolver; this only stops shipping rows
+    /// it would discard.</para>
+    ///
+    /// <para>Bounded by <c>LoadLogId</c>, the clustered key, from the first row of the failed
+    /// runs. <c>core.LoadLog</c> has no index on <c>StartedAtUtc</c> or
+    /// <c>WorkUnitDisplay</c>, so the old <c>StartedAtUtc</c> bound scanned all 6.3M rows; this
+    /// one is a range seek. It is safe because <c>usp_BeginLoadLog</c> inserts one row per
+    /// attempt with <c>StartedAtUtc = SYSUTCDATETIME()</c>, so a unit that STARTED after a
+    /// failure was inserted after it and has a higher <c>LoadLogId</c> (verified on
+    /// production's proc, 2026-12-16). The <c>StartedAtUtc</c> bound stays as a residual.</para>
+    ///
+    /// <para>Rows come back with <see cref="SuccessfulWorkUnit.WorkUnitKey"/> EMPTY: one row
+    /// stands for many keys (that is the point of hot keys), and resolution never reads it.</para>
+    ///
+    /// <para>⚠ The SQL only NARROWS; the resolver still decides. The database collation
+    /// (<c>Latin1_General_CI_AS_KS_WS</c>) treats <c>'X'</c> and <c>'X '</c>, or <c>'ß'</c> and
+    /// <c>'ss'</c>, as equal, so grouping by the column would merge displays the resolver's
+    /// <c>OrdinalIgnoreCase</c> keeps apart and return one arbitrary spelling. Grouping by the
+    /// display <c>COLLATE Latin1_General_BIN2</c> keeps every exact spelling as its own row, as
+    /// the old per-row read did; the CI <c>EXISTS</c> may let a few extra spellings through,
+    /// which the resolver then ignores. Blank and NULL displays are never returned, so a
+    /// failure whose display is NULL (read as empty) can never be resolved by anything.</para>
     /// </summary>
     private async Task<IReadOnlyList<SuccessfulWorkUnit>> GetLaterSuccessesAsync(
         IReadOnlyList<FailedWorkUnit> failedUnits, CancellationToken cancellationToken)
     {
         if (failedUnits.Count == 0) return Array.Empty<SuccessfulWorkUnit>();
 
-        var loaderIds = failedUnits.Select(f => f.LoaderId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // Only runs that actually have failed units can contribute displays.
+        var runIds = failedUnits.Select(f => f.RunId).Distinct().ToList();
         var earliestFailure = failedUnits.Min(f => f.StartedAtUtc);
 
         await using var conn = new SqlConnection(_settings.LoadLogConnectionString);
         await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
 
-        var paramNames = new string[loaderIds.Count];
-        for (var i = 0; i < loaderIds.Count; i++)
-            paramNames[i] = $"@l{i}";
-
-        var sql =
-            "SELECT LoaderId, WorkUnitKey, WorkUnitDisplay, StartedAtUtc " +
-            "FROM core.LoadLog " +
-            $"WHERE IsComplete = 1 AND StartedAtUtc > @EarliestFailure AND LoaderId IN ({string.Join(",", paramNames)});";
-
-        await using var cmd = Command(conn, sql);
-        cmd.Parameters.AddWithValue("@EarliestFailure", earliestFailure);
-        for (var i = 0; i < loaderIds.Count; i++)
-            cmd.Parameters.AddWithValue(paramNames[i], loaderIds[i]);
+        await using var cmd = Command(conn, LaterSuccessesSql(runIds.Count));
+        cmd.Parameters.Add("@EarliestFailure", System.Data.SqlDbType.DateTime2).Value = earliestFailure;
+        for (var i = 0; i < runIds.Count; i++)
+            cmd.Parameters.Add($"@r{i}", System.Data.SqlDbType.UniqueIdentifier).Value = runIds[i];
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var rows = new List<SuccessfulWorkUnit>();
@@ -541,10 +563,46 @@ ORDER BY frs.StartTime DESC;";
         {
             rows.Add(new SuccessfulWorkUnit(
                 reader.GetString(0),
+                string.Empty,
                 reader.GetString(1),
-                reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
-                reader.GetDateTime(3)));
+                reader.GetDateTime(2)));
         }
         return rows;
+    }
+
+    /// <summary>
+    /// The SQL behind <see cref="GetLaterSuccessesAsync"/> for <paramref name="runCount"/> run ids
+    /// (<c>@r0</c>…). Internal so a test can pin its shape: the <c>LoadLogId</c> lower bound,
+    /// the restriction to failed, non-blank displays, and one row per exact
+    /// <c>(LoaderId, WorkUnitDisplay)</c>.
+    /// </summary>
+    internal static string LaterSuccessesSql(int runCount)
+    {
+        if (runCount <= 0) throw new ArgumentOutOfRangeException(nameof(runCount));
+        var runs = string.Join(", ", Enumerable.Range(0, runCount).Select(i => $"@r{i}"));
+
+        return $@"
+DECLARE @MinLoadLogId BIGINT = (
+    SELECT MIN(LoadLogId)
+        FROM core.LoadLog
+        WHERE RunId IN ({runs}));
+
+SELECT s.LoaderId, s.WorkUnitDisplay COLLATE Latin1_General_BIN2 AS WorkUnitDisplay,
+       MAX(s.StartedAtUtc) AS LatestSuccessUtc
+    FROM core.LoadLog AS s
+    WHERE s.IsComplete = 1
+      AND s.LoadLogId > @MinLoadLogId
+      AND s.StartedAtUtc > @EarliestFailure
+      AND s.WorkUnitDisplay <> N''
+      AND EXISTS (
+            SELECT 1
+                FROM core.LoadLog AS f
+                WHERE f.RunId IN ({runs})
+                  AND f.IsComplete = 0
+                  AND f.LoaderId = s.LoaderId
+                  AND f.WorkUnitDisplay = s.WorkUnitDisplay
+          )
+    GROUP BY s.LoaderId, s.WorkUnitDisplay COLLATE Latin1_General_BIN2
+    OPTION (RECOMPILE);";
     }
 }

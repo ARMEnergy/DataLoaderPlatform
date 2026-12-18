@@ -26,6 +26,19 @@ public interface IWatchdogFindingStore
     /// <summary>One call to <c>core.usp_RecordWatchdogPass</c>.</summary>
     Task<WatchdogPersistResult> RecordPassAsync(
         WatchdogPassRecord pass, IReadOnlyList<WatchdogResolutionHint> hints, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// FAILED findings closed <c>AgedOutUnresolved</c> in the last <paramref name="days"/> days
+    /// (by <c>ResolvedAtUtc</c>) that carry a RunId — the candidates for
+    /// <see cref="WatchdogResolutionReasons.LoadedLater"/>.
+    ///
+    /// <para>⚠ The default returns NOTHING, so the many test doubles of this interface need
+    /// not implement a read they do not exercise. <see cref="SqlWatchdogFindingStore"/>
+    /// overrides it, and a new production implementation MUST override it too, or the
+    /// re-check silently never finds anything.</para>
+    /// </summary>
+    Task<IReadOnlyList<AgedOutFailedFinding>> ReadAgedOutFailedFindingsAsync(int days, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<AgedOutFailedFinding>>(Array.Empty<AgedOutFailedFinding>());
 }
 
 /// <summary>

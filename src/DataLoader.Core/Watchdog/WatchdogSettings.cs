@@ -103,6 +103,33 @@ public sealed class WatchdogSettings
     public bool SkipAlertIfResolved { get; set; } = true;
 
     /// <summary>
+    /// How far back (days, by <c>ResolvedAtUtc</c>) a FAILED finding closed
+    /// <c>AgedOutUnresolved</c> is re-checked each pass. When every one of its failed work units
+    /// has succeeded since, the row is re-closed as
+    /// <see cref="WatchdogResolutionReasons.LoadedLater"/> (added 2026-12-16). 0 switches the
+    /// re-check off. Clamped to 0-180 (<see cref="EffectiveRecheckAgedOutFailedDays"/>); 180 is
+    /// the findings' retention.
+    ///
+    /// <para>Why it exists: a FAILED finding's verdict was decided ONCE, when it left the 2-hour
+    /// window. StormVista's four failures of 2026-12-05..09 closed AgedOutUnresolved because
+    /// the data really was missing then; it loaded on 12-09 after a manual reseed, and nothing
+    /// ever looked again, so DBAdmin kept four alerts open over data that was present.</para>
+    ///
+    /// <para>30 matches the DBA Agent's WATCHDOG rule, which surfaces AgedOutUnresolved
+    /// findings for 30 days. The re-check reads <c>core.LoadLog</c> from the oldest such
+    /// failure onward (a <c>LoadLogId</c> range seek: 8 runs over 26 days took 3.9s on
+    /// 2026-12-16), at most the newest
+    /// <see cref="SqlWatchdogFindingStore.MaxAgedOutFailedRechecked"/> findings. It runs LAST,
+    /// capped at a quarter of <see cref="PersistTimeoutSeconds"/> and always finished by half
+    /// of it, so the proc call keeps the other half. A slow or failed re-check is logged and
+    /// skipped; it never degrades FAILED.</para>
+    /// </summary>
+    public int RecheckAgedOutFailedDays { get; set; } = 30;
+
+    /// <summary><see cref="RecheckAgedOutFailedDays"/> clamped to 0-180.</summary>
+    public int EffectiveRecheckAgedOutFailedDays => Math.Clamp(RecheckAgedOutFailedDays, 0, 180);
+
+    /// <summary>
     /// Record each pass and its findings in <c>core.WatchdogPass</c> /
     /// <c>core.WatchdogFinding</c> via <c>core.usp_RecordWatchdogPass</c>
     /// (<c>sql/Core/007</c>). Set false to switch the sink off without a redeploy —

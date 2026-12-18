@@ -1,3 +1,5 @@
+USE [DataLoaderPlatform];
+GO
 -- =============================================================================
 -- 007_WatchdogFindings.Tests.sql
 -- Behaviour tests for core.usp_RecordWatchdogPass (sql/Core/007). The proc's
@@ -10,6 +12,10 @@
 -- CLAUDE.md's production rule: run it on a DEV/test copy of DataLoaderPlatform
 -- with 007 deployed, never on ARMH-OPSDB01 unless specifically asked.
 --
+-- Scenario 28 also DROPS CK_WatchdogFinding_ResolutionReason inside the same
+-- transaction (the final ROLLBACK restores it), so it holds a schema lock on
+-- core.WatchdogFinding until the script ends.
+--
 -- Note the proc closes EVERY open finding of a checked signal that a pass does
 -- not report — real ones included. That is fine here (all rolled back), and is
 -- why every assertion filters to this script's own 'zzTest' keys.
@@ -17,9 +23,6 @@
 -- Output: one 'PASS <n>' line per scenario, then 'ALL WATCHDOG PROC TESTS
 -- PASSED'. Any failure THROWs 50000+<n> naming the scenario.
 -- =============================================================================
-
-USE DataLoaderPlatform;
-GO
 
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -318,6 +321,202 @@ BEGIN TRY
     IF NOT EXISTS (SELECT 1 FROM core.WatchdogFinding WHERE FindingKey = N'ADDPROC_FAILED|zzTest_A|2' AND ResolutionReason = 'AgedOutUnresolved')
         THROW 50029, '22: ADDPROC_FAILED not re-detected with no hint must close AgedOutUnresolved', 1;
     PRINT 'PASS 21 + 22 (ADDPROC_FAILED closes like FAILED)';
+
+    ---------------------------------------------------------------------------
+    -- 23-28. LoadedLater (2026-12-16, step 2e). A FAILED finding closed
+    --  AgedOutUnresolved on an EARLIER pass is re-closed LoadedLater on a hint,
+    --  by the hinting pass, with the age-out kept in DetailJson (23). Nothing
+    --  changes while FAILED is degraded (24), for a SelfHealed row or another
+    --  signal (25), or for a key detected this pass (27). An OPEN finding hinted
+    --  LoadedLater closes AgedOutUnresolved and is not re-closed that same pass
+    --  (26). Without LoadedLater in the CHECK, 2e does nothing and the pass still
+    --  records (28). Test 23 also proves the CHECK accepts LoadedLater.
+    ---------------------------------------------------------------------------
+    DECLARE @LlHealed UNIQUEIDENTIFIER = NEWID();
+    DECLARE @LlBlind  UNIQUEIDENTIFIER = NEWID();
+    DECLARE @LlOpen   UNIQUEIDENTIFIER = NEWID();
+    DECLARE @LlSeen   UNIQUEIDENTIFIER = NEWID();
+    DECLARE @kLlHealed NVARCHAR(300) = N'FAILED|' + CONVERT(NVARCHAR(36), @LlHealed);
+    DECLARE @kLlBlind  NVARCHAR(300) = N'FAILED|' + CONVERT(NVARCHAR(36), @LlBlind);
+    DECLARE @kLlOpen   NVARCHAR(300) = N'FAILED|' + CONVERT(NVARCHAR(36), @LlOpen);
+    DECLARE @kLlSeen   NVARCHAR(300) = N'FAILED|' + CONVERT(NVARCHAR(36), @LlSeen);
+    DECLARE @AgedPass BIGINT;
+    DECLARE @AgedAt DATETIME2(3);
+    DECLARE @NoFailed VARCHAR(200) = 'OVERDUE,MISCONFIGURED,STUCK,DEGRADED';
+    -- DISPATCH_FAILED checked too, so test 25 proves 2e's w.Signal = 'FAILED'
+    -- rather than the @Checked join (every zzTest DISPATCH row is closed by now).
+    DECLARE @AllAndDispatch VARCHAR(200) = @All + ',DISPATCH_FAILED';
+
+    -- Open three FAILED findings, then let them leave the window un-hinted.
+    DELETE @F;
+    DELETE @H;
+    INSERT @F VALUES (@kLlHealed, 'FAILED', N'zzTest_A', @LlHealed, 'Warning', N'f', N'{"keep":"x"}', 0),
+                     (@kLlBlind,  'FAILED', N'zzTest_A', @LlBlind,  'Warning', N'f', N'{}', 0),
+                     (@kLlSeen,   'FAILED', N'zzTest_A', @LlSeen,   'Warning', N'f', N'{}', 0);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @F;
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    SET @AgedPass = @PassId;
+    SELECT @AgedAt = ResolvedAtUtc
+        FROM core.WatchdogFinding
+        WHERE FindingKey = @kLlHealed;
+
+    IF ((SELECT COUNT(*)
+             FROM core.WatchdogFinding
+             WHERE FindingKey IN (@kLlHealed, @kLlBlind, @kLlSeen)
+               AND ResolutionReason = 'AgedOutUnresolved'
+               AND ResolvedPassId = @AgedPass) <> 3)
+        BEGIN
+            THROW 50030, '23: setup: three FAILED findings must have closed AgedOutUnresolved', 1;
+        END
+
+    -- 24. Hinted while FAILED is degraded: nothing changes.
+    INSERT @H VALUES (@kLlBlind, 'LoadedLater');
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Degraded', @NoFailed, 'FAILED', NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @H;
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlBlind
+                  AND ResolutionReason = 'AgedOutUnresolved'
+                  AND ResolvedPassId = @AgedPass
+        ))
+        BEGIN
+            THROW 50031, '24: a LoadedLater hint must change nothing while FAILED is degraded', 1;
+        END
+    PRINT 'PASS 24 (LoadedLater ignored while FAILED is degraded)';
+
+    -- 23 + 25 + 27. Hinted with FAILED checked. @kLlSeen is ALSO detected this
+    -- pass, so its closed row must stay as it is (2c opens a new row for it).
+    -- @kFailHealed is SelfHealed (5) and DISPATCH_FAILED|zzTest_aged is
+    -- AgedOutUnresolved under another signal (15): both must stay as they are.
+    INSERT @F VALUES (@kLlSeen, 'FAILED', N'zzTest_A', @LlSeen, 'Warning', N'f', N'{}', 0);
+    INSERT @H VALUES (@kLlHealed, 'LoadedLater'),
+                     (@kLlSeen,   'LoadedLater'),
+                     (@kFailHealed, 'LoadedLater'),
+                     (N'DISPATCH_FAILED|zzTest_aged', 'LoadedLater');
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @AllAndDispatch, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @H;
+    DELETE @F;
+
+    IF ((SELECT COUNT(*)
+             FROM core.WatchdogFinding
+             WHERE FindingKey = @kLlHealed) <> 1)
+        BEGIN
+            THROW 50032, '23: LoadedLater must update the row in place, not add one', 1;
+        END
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlHealed
+                  AND ResolutionReason = 'LoadedLater'
+                  AND ResolvedPassId = @PassId
+                  AND ResolvedAtUtc IS NOT NULL
+                  AND JSON_VALUE(DetailJson, '$.agedOutPassId') = CONVERT(NVARCHAR(20), @AgedPass)
+                  AND JSON_VALUE(DetailJson, '$.agedOutAtUtc') = CONVERT(VARCHAR(23), @AgedAt, 126) + 'Z'
+                  AND JSON_VALUE(DetailJson, '$.keep') = N'x'
+        ))
+        BEGIN
+            THROW 50032, '23: expected LoadedLater by this pass, age-out kept in DetailJson, original detail kept', 1;
+        END
+    PRINT 'PASS 23 (AgedOutUnresolved FAILED re-closed LoadedLater, history kept)';
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kFailHealed
+                  AND ResolutionReason = 'SelfHealed'
+        ))
+        BEGIN
+            THROW 50033, '25: a SelfHealed FAILED row must ignore a LoadedLater hint', 1;
+        END
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = N'DISPATCH_FAILED|zzTest_aged'
+                  AND ResolutionReason = 'AgedOutUnresolved'
+        ))
+        BEGIN
+            THROW 50033, '25: LoadedLater applies to FAILED only', 1;
+        END
+    PRINT 'PASS 25 (LoadedLater touches AgedOutUnresolved FAILED rows only)';
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlSeen
+                  AND ResolvedAtUtc IS NOT NULL
+                  AND ResolutionReason = 'AgedOutUnresolved'
+                  AND ResolvedPassId = @AgedPass
+        ))
+        BEGIN
+            THROW 50034, '27: a key detected this pass must not be re-closed LoadedLater', 1;
+        END
+    PRINT 'PASS 27 (LoadedLater skips a key detected this pass)';
+
+    -- 26. An OPEN finding hinted LoadedLater closes AgedOutUnresolved this pass,
+    -- and only a LATER pass may re-close it LoadedLater.
+    INSERT @F VALUES (@kLlOpen, 'FAILED', N'zzTest_A', @LlOpen, 'Warning', N'f', N'{}', 0);
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @F;
+    INSERT @H VALUES (@kLlOpen, 'LoadedLater');
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlOpen
+                  AND ResolutionReason = 'AgedOutUnresolved'
+                  AND ResolvedPassId = @PassId
+        ))
+        BEGIN
+            THROW 50035, '26: an OPEN finding hinted LoadedLater must close AgedOutUnresolved first', 1;
+        END
+
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @H;
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlOpen
+                  AND ResolutionReason = 'LoadedLater'
+                  AND ResolvedPassId = @PassId
+        ))
+        BEGIN
+            THROW 50035, '26: on the NEXT pass the same hint must re-close it LoadedLater', 1;
+        END
+    PRINT 'PASS 26 (open finding: AgedOutUnresolved first, LoadedLater only on a later pass)';
+
+    -- 28. Guard: on a table whose CHECK lacks LoadedLater (here: dropped inside
+    -- this transaction, which the final ROLLBACK restores), step 2e does nothing
+    -- and the pass still records. Without the guard this pass would fail.
+    ALTER TABLE core.WatchdogFinding DROP CONSTRAINT CK_WatchdogFinding_ResolutionReason;
+    INSERT @H VALUES (@kLlBlind, 'LoadedLater');
+    EXEC core.usp_RecordWatchdogPass @Now, N'zzTest', 'Complete', @All, NULL, NULL, @F, @H, @PassId OUTPUT, @Ret OUTPUT;
+    DELETE @H;
+
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogFinding
+                WHERE FindingKey = @kLlBlind
+                  AND ResolutionReason = 'AgedOutUnresolved'
+                  AND ResolvedPassId = @AgedPass
+        ))
+        BEGIN
+            THROW 50036, '28: without LoadedLater in the CHECK, step 2e must do nothing', 1;
+        END
+    IF (NOT EXISTS (
+            SELECT 1
+                FROM core.WatchdogPass
+                WHERE PassId = @PassId
+                  AND CompletedAtUtc IS NOT NULL
+        ))
+        BEGIN
+            THROW 50036, '28: the pass must still record when step 2e is skipped', 1;
+        END
+    PRINT 'PASS 28 (step 2e waits for the CHECK; the pass still records)';
 
     -- The view exposes exactly the open rows.
     IF EXISTS (SELECT 1 FROM core.vw_WatchdogFinding_Open v

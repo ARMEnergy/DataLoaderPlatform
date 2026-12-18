@@ -126,10 +126,15 @@ public sealed record FailedWorkUnit(
     Guid RunId, string LoaderId, string WorkUnitKey, string WorkUnitDisplay, DateTime StartedAtUtc);
 
 /// <summary>
-/// One <c>core.LoadLog</c> row with <c>IsComplete = 1</c> for a loader that also has a
-/// failure in the window — the "did it later succeed" half of resolution. Not tied to any
-/// particular run: a hot-keyed failure is resolved by a DIFFERENT run's success row, so
-/// this type carries no <see cref="FailedRunCandidate.RunId"/>.
+/// A successful (<c>IsComplete = 1</c>) <c>core.LoadLog</c> start for a display that also
+/// failed — the "did it later succeed" half of resolution. Not tied to any particular run: a
+/// hot-keyed failure is resolved by a DIFFERENT run's success row, so this type carries no
+/// <see cref="FailedRunCandidate.RunId"/>.
+///
+/// <para>Since 2026-12-16 <c>SqlWatchdogRepository</c> returns ONE per
+/// <c>(LoaderId, WorkUnitDisplay)</c>, the latest, with <see cref="WorkUnitKey"/> empty
+/// (one row stands for many keys). The resolver accepts any number per display and only ever
+/// uses the latest, and never reads <see cref="WorkUnitKey"/>.</para>
 /// </summary>
 public sealed record SuccessfulWorkUnit(
     string LoaderId, string WorkUnitKey, string WorkUnitDisplay, DateTime StartedAtUtc);
@@ -458,6 +463,12 @@ public sealed record WatchdogVolumeResult(
 /// <summary>One currently-open finding, as read back from <c>core.vw_WatchdogFinding_Open</c>.</summary>
 public sealed record OpenWatchdogFinding(string FindingKey, string Signal, string? LoaderName, Guid? RunId);
 
+/// <summary>
+/// One FAILED finding already CLOSED as <c>AgedOutUnresolved</c>, read back so a later pass can
+/// ask whether its data has loaded since (<see cref="WatchdogResolutionReasons.LoadedLater"/>).
+/// </summary>
+public sealed record AgedOutFailedFinding(string FindingKey, Guid RunId);
+
 /// <summary>One row of <c>core.WatchdogResolutionHintType</c>.</summary>
 public sealed record WatchdogResolutionHint(string FindingKey, string ResolutionReason);
 
@@ -469,4 +480,18 @@ public static class WatchdogResolutionReasons
     public const string AgedOutUnresolved = "AgedOutUnresolved";
     public const string LoaderDisabled = "LoaderDisabled";
     public const string ConfigRemoved = "ConfigRemoved";
+
+    /// <summary>
+    /// A FAILED finding that closed <see cref="AgedOutUnresolved"/> (nothing had recovered when it
+    /// left the window), and whose every failed work unit has succeeded SINCE (added 2026-12-16).
+    /// A later pass re-closes the row with this reason; the original age-out moves into
+    /// <c>DetailJson</c> as <c>agedOutAtUtc</c> / <c>agedOutPassId</c>.
+    ///
+    /// <para>Kept apart from <see cref="SelfHealed"/> on purpose: SelfHealed recovered before
+    /// the finding left the window, without anyone; LoadedLater recovered after it was reported
+    /// as not fixed, usually because someone fixed it. And <see cref="AgedOutUnresolved"/> keeps
+    /// meaning "not fixed". ⚠ The column and the hint TVP are VARCHAR(20), which is why this is
+    /// not <c>EquivalentLoadedLater</c> (21 characters).</para>
+    /// </summary>
+    public const string LoadedLater = "LoadedLater";
 }

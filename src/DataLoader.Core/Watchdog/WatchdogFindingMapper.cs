@@ -398,6 +398,37 @@ public static class WatchdogFindingMapper
     }
 
     /// <summary>
+    /// <see cref="WatchdogResolutionReasons.LoadedLater"/> hints for FAILED findings already closed
+    /// <c>AgedOutUnresolved</c> whose run <paramref name="resolution"/> now reports healed (in
+    /// <see cref="RecentFailuresResult.Suppressed"/>: every failed unit has a later success, by
+    /// the same <see cref="WatchdogFailureResolver"/> rule as everywhere else).
+    ///
+    /// <para>Nothing is hinted for a run still in <see cref="RecentFailuresResult.Failures"/>,
+    /// for a run the resolver did not return at all (no summary row, or no failed units to
+    /// judge: absence of evidence is not recovery), or for a key detected again this pass
+    /// (<paramref name="current"/>). With <paramref name="resolution"/> null, nothing.</para>
+    /// </summary>
+    public static IReadOnlyList<WatchdogResolutionHint> BuildLoadedLaterHints(
+        IReadOnlyList<AgedOutFailedFinding> agedOut,
+        IReadOnlyList<WatchdogFindingRow> current,
+        RecentFailuresResult? resolution)
+    {
+        if (resolution is null || agedOut.Count == 0) return Array.Empty<WatchdogResolutionHint>();
+
+        var currentKeys = new HashSet<string>(current.Select(c => c.FindingKey), StringComparer.OrdinalIgnoreCase);
+        var healed = new HashSet<Guid>(resolution.Suppressed.Select(s => s.RunId));
+        // A run listed in BOTH lists cannot happen (one verdict per run), but if it ever did,
+        // "still broken" must win: never claim a recovery nobody confirmed.
+        healed.ExceptWith(resolution.Failures.Select(f => f.RunId));
+
+        return agedOut
+            .Where(a => healed.Contains(a.RunId) && !currentKeys.Contains(a.FindingKey))
+            .GroupBy(a => a.FindingKey, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new WatchdogResolutionHint(g.Key, WatchdogResolutionReasons.LoadedLater))
+            .ToList();
+    }
+
+    /// <summary>
     /// The release folder name when running from <c>Releases\&lt;folder&gt;\</c> — what
     /// <c>current.txt</c> named when this process started. Read from the exe's own
     /// location rather than <c>current.txt</c>, which a deploy can flip mid-pass.

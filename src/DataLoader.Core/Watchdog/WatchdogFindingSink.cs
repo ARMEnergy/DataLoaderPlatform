@@ -27,6 +27,12 @@ namespace DataLoader.Core.Watchdog;
 /// <para>DISPATCH_FAILED is resolved the same way through IDispatcherWatchRepository.ResolveAsync
 /// (DEGRADED|DISPATCH_RESOLUTION on failure); with Platform:Dispatcher:Enabled = false the sink closes
 /// any dispatcher finding still open.</para>
+///
+/// <para>LoadedLater (2026-12-16): FAILED findings already closed <c>AgedOutUnresolved</c> within
+/// <see cref="WatchdogSettings.RecheckAgedOutFailedDays"/> are run through the same resolver again;
+/// each whose every failed unit has succeeded since gets a <c>LoadedLater</c> hint, and the proc
+/// re-closes it. Unlike the resolutions above this one never degrades anything: if it cannot run,
+/// those rows simply stay AgedOutUnresolved, which already says "not fixed".</para>
 /// </summary>
 public sealed class WatchdogFindingSink : IWatchdogFindingSink
 {
@@ -68,6 +74,7 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
 
     public async Task<WatchdogPersistResult> RecordPassAsync(WatchdogPassRecord pass, CancellationToken cancellationToken)
     {
+        var sinkStarted = System.Diagnostics.Stopwatch.GetTimestamp(); // the runner's PersistTimeoutSeconds clock starts about here
         long? deadlineTimestamp = null; // shared resolution deadline (Stopwatch ticks), set by the first resolution
         var findings = pass.Findings.ToList();
         var signalsChecked = pass.SignalsChecked.ToList();
@@ -234,6 +241,15 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                 }
             }
 
+            // LoadedLater (2026-12-16): ask again, for FAILED findings ALREADY closed AgedOutUnresolved,
+            // whether every failed unit has loaded since. Last of the resolutions, on what is left of the
+            // shared budget. It never degrades anything: a re-check that cannot run leaves those rows
+            // AgedOutUnresolved ("not fixed"), which is the conservative state, and FAILED itself was
+            // already decided above.
+            IReadOnlyList<WatchdogResolutionHint> loadedLaterHints = Array.Empty<WatchdogResolutionHint>();
+            if (signalsChecked.Contains(WatchdogSignals.Failed) && _settings.EffectiveRecheckAgedOutFailedDays > 0)
+                loadedLaterHints = await RecheckAgedOutFailedAsync(findings).ConfigureAwait(false);
+
             hints = WatchdogFindingMapper.BuildHints(open, findings, _settings, resolution);
             if (signalsChecked.Contains(WatchdogSignals.DispatchFailed))
                 hints = hints.Concat(WatchdogFindingMapper.BuildDispatchHints(open, findings, dispatchResolution)).ToList();
@@ -251,6 +267,11 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
                 if (volumeHints.Count > 0)
                     hints = hints.Concat(volumeHints).ToList();
             }
+
+            // LAST: the hints table keeps the first hint per key, so a hint for an OPEN finding
+            // always wins over this one (the two cannot share a key in practice anyway).
+            if (loadedLaterHints.Count > 0)
+                hints = hints.Concat(loadedLaterHints).ToList();
         }
 
         // §A4: the master switch is off but findings it opened are still open. Close them as
@@ -276,6 +297,83 @@ public sealed class WatchdogFindingSink : IWatchdogFindingSink
             var remaining = TimeSpan.FromSeconds((deadlineTimestamp.Value - now) / (double)System.Diagnostics.Stopwatch.Frequency);
             if (remaining <= TimeSpan.Zero) return null;
             return remaining < ResolutionBudget ? remaining : ResolutionBudget;
+        }
+
+        // The LoadedLater re-check's own budget, tighter than the shared one. It runs on nearly every
+        // pass (any FAILED finding aged out in the last 30 days), so unlike the other resolutions it
+        // must never be what squeezes the proc call out of the runner's PersistTimeoutSeconds:
+        //  - it ends by HALF of PersistTimeoutSeconds after the sink started, so a slow
+        //    ReadOpenFindingsAsync (which runs before the shared deadline starts) cannot push it later;
+        //  - it gets at most a QUARTER of PersistTimeoutSeconds (15s at the default 60);
+        //  - and never more than what is left of the shared resolution deadline.
+        // Null when nothing is left.
+        TimeSpan? RecheckBudget()
+        {
+            var shared = RemainingBudget();
+            if (shared is null) return null;
+
+            var untilHalfway = TimeSpan.FromSeconds(_settings.PersistTimeoutSeconds / 2.0)
+                               - System.Diagnostics.Stopwatch.GetElapsedTime(sinkStarted);
+            var cap = TimeSpan.FromSeconds(Math.Max(1, _settings.PersistTimeoutSeconds / 4.0));
+            var budget = new[] { shared.Value, untilHalfway, cap }.Min();
+            return budget > TimeSpan.Zero ? budget : null;
+        }
+
+        // FAILED findings closed AgedOutUnresolved within RecheckAgedOutFailedDays whose every failed
+        // unit has a later success, by the same resolver as the open ones. Bounded by RecheckBudget;
+        // on any failure or timeout it logs and returns nothing, so nothing is re-closed.
+        async Task<IReadOnlyList<WatchdogResolutionHint>> RecheckAgedOutFailedAsync(IReadOnlyList<WatchdogFindingRow> current)
+        {
+            var budget = RecheckBudget();
+            if (budget is null)
+            {
+                _logger.LogWarning(
+                    "Watchdog skipped the LoadedLater re-check of AgedOutUnresolved FAILED findings: no time left " +
+                    "in the pass's budget. They stay AgedOutUnresolved until a later pass re-checks them");
+                return Array.Empty<WatchdogResolutionHint>();
+            }
+
+            using var recheckCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            recheckCts.CancelAfter(budget.Value);
+            try
+            {
+                return await RecheckCoreAsync(current, recheckCts.Token)
+                    .WaitAsync(budget.Value, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // WaitAsync can give up a moment before CancelAfter fires, and disposing the source
+                // does not cancel it: cancel explicitly so an abandoned LoadLog read does not keep
+                // running beside the proc call until its command timeout.
+                recheckCts.Cancel();
+
+                var reason = ex is TimeoutException or OperationCanceledException
+                    ? $"timed out after {budget.Value.TotalSeconds:F1}s"
+                    : $"{ex.GetType().Name}: {ErrorTextRedactor.Clean(ex.Message, WatchdogFindingMapper.MaxReasonChars)}";
+                _logger.LogWarning(
+                    "Watchdog could not re-check AgedOutUnresolved FAILED findings ({Reason}); none is re-closed " +
+                    "LoadedLater this pass, and nothing else is affected", reason);
+                return Array.Empty<WatchdogResolutionHint>();
+            }
+        }
+
+        async Task<IReadOnlyList<WatchdogResolutionHint>> RecheckCoreAsync(
+            IReadOnlyList<WatchdogFindingRow> current, CancellationToken token)
+        {
+            var agedOut = await _store
+                .ReadAgedOutFailedFindingsAsync(_settings.EffectiveRecheckAgedOutFailedDays, token)
+                .ConfigureAwait(false);
+            if (agedOut.Count == 0) return Array.Empty<WatchdogResolutionHint>();
+
+            var runIds = agedOut.Select(a => a.RunId).Distinct().ToList();
+            var resolution = await _repository.ResolveFailuresByRunIdAsync(runIds, token).ConfigureAwait(false);
+            var found = WatchdogFindingMapper.BuildLoadedLaterHints(agedOut, current, resolution);
+            if (found.Count > 0)
+                _logger.LogInformation(
+                    "Watchdog: {Count} FAILED finding(s) closed AgedOutUnresolved have had every failed unit load " +
+                    "since; re-closing as LoadedLater: {Keys}", found.Count, string.Join(", ", found.Select(h => h.FindingKey)));
+            return found;
         }
 
         void AddDegraded(string code, string label, string reason) =>

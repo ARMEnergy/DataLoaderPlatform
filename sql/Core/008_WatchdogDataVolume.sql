@@ -1,3 +1,5 @@
+USE [DataLoaderPlatform];
+GO
 -- =============================================================================
 -- 008_WatchdogDataVolume.sql
 -- Teaches core.usp_RecordWatchdogPass how to close DATA_VOLUME findings, and
@@ -28,12 +30,18 @@
 --      closes like FAILED (SelfHealed on hint, otherwise AgedOutUnresolved).
 --   5. ADDPROC_FAILED joins that branch (2026-12-01). Its CHECK code is added
 --      by 007, which must therefore run first.
+--   6. Step 2e re-closes a FAILED finding closed AgedOutUnresolved as
+--      LoadedLater when the caller hints it (2026-12-16). The CHECK value
+--      LoadedLater is added by 007; until it is there, step 2e does nothing.
 --
 -- No table, TVP type, constraint, index or view changes: 'DATA_VOLUME' is
 -- already allowed by CK_WatchdogFinding_Signal (007).
 --
 -- ⚠ ORDER: 007 must already be deployed. 007 carries this same proc body
 --   (WatchdogProcScriptsInSyncTests), so re-running it no longer reverts the proc.
+-- ⚠ For the LoadedLater change run 007, not only this script: 007 adds the CHECK
+--   value. This proc's step 2e checks for it and does nothing without it, so
+--   running only this script is safe but leaves LoadedLater switched off.
 -- ⚠ Collation and ANSI settings: see 007's header. The proc uses table
 --   variables, not #temp tables, and ANSI_NULLS / QUOTED_IDENTIFIER are set ON
 --   before it because the table carries filtered indexes.
@@ -41,9 +49,6 @@
 -- Re-runnable: CREATE OR ALTER keeps the proc's existing grants; the grant is
 -- idempotent and guarded on the principal existing.
 -- =============================================================================
-
-USE DataLoaderPlatform;
-GO
 
 SET ANSI_NULLS ON;
 GO
@@ -87,6 +92,14 @@ GO
 --   suppressed row (a later successful attempt of the same step), which step 2b
 --   closes SelfHealed. A finding that just ages out of the window with no hint
 --   closes AgedOutUnresolved.
+-- * LOADED LATER (2026-12-16, step 2e). A FAILED finding closed
+--   AgedOutUnresolved on an EARLIER pass is re-closed as LoadedLater, by this
+--   pass, when the caller hints 'LoadedLater' (it re-ran the resolver and every
+--   failed unit has since succeeded). Its original ResolvedAtUtc/ResolvedPassId
+--   are copied into DetailJson as agedOutAtUtc/agedOutPassId. Ignored unless
+--   FAILED is checked this pass, for a key detected this pass, and while
+--   CK_WatchdogFinding_ResolutionReason lacks LoadedLater (007 adds it).
+--   AgedOutUnresolved itself keeps meaning "not fixed".
 -- * 007 carries this SAME proc body (WatchdogProcScriptsInSyncTests), so running
 --   007 after 008 no longer reverts it.
 -- ----------------------------------------------------------------------------
@@ -190,6 +203,49 @@ BEGIN
      WHERE f.IsSuppressed = 1
        AND NOT EXISTS (SELECT 1 FROM core.WatchdogFinding AS w WITH (UPDLOCK, HOLDLOCK)
                        WHERE w.FindingKey = f.FindingKey);
+
+    -- 2e. Loaded later (2026-12-16): a FAILED finding closed AgedOutUnresolved on
+    --     an EARLIER pass, whose every failed unit has since succeeded. The caller
+    --     re-ran the resolver for it and hinted 'LoadedLater'. It is re-closed by
+    --     this pass; its original ResolvedAtUtc/ResolvedPassId are copied into
+    --     DetailJson (agedOutAtUtc, agedOutPassId). Only FAILED, only while FAILED
+    --     was checked this pass (a degraded signal resolves nothing), and never a
+    --     key detected this pass. It runs before 3-5, so a row closed THIS pass is
+    --     still open here and cannot be re-closed in the same pass.
+    --     ⚠ Skipped unless CK_WatchdogFinding_ResolutionReason already allows
+    --     'LoadedLater' (007 adds it). Without the guard, this proc on a table with
+    --     the old CHECK (008 run alone, or 007's CHECK batch failed) would fail
+    --     EVERY pass's transaction: the sink re-sends the hint each pass. A caller
+    --     that cannot see the constraint also skips it -- the safe direction.
+    IF (EXISTS (
+            SELECT 1
+                FROM sys.check_constraints
+                WHERE parent_object_id = OBJECT_ID(N'core.WatchdogFinding')
+                  AND name = N'CK_WatchdogFinding_ResolutionReason'
+                  AND definition LIKE N'%LoadedLater%'
+        ))
+        BEGIN
+            UPDATE w
+                SET ResolvedAtUtc    = @Now,
+                    ResolvedPassId   = @PassId,
+                    ResolutionReason = 'LoadedLater',
+                    DetailJson       = JSON_MODIFY(
+                                           JSON_MODIFY(w.DetailJson, '$.agedOutAtUtc',
+                                                       CONVERT(VARCHAR(23), w.ResolvedAtUtc, 126) + 'Z'),
+                                           '$.agedOutPassId', w.ResolvedPassId)
+                FROM core.WatchdogFinding AS w WITH (UPDLOCK, HOLDLOCK)
+                    JOIN @ResolvedHints AS h ON h.FindingKey = w.FindingKey
+                    JOIN @Checked AS c ON c.Signal = w.Signal
+                WHERE w.Signal = 'FAILED'
+                  AND w.ResolvedAtUtc IS NOT NULL
+                  AND w.ResolutionReason = 'AgedOutUnresolved'
+                  AND h.ResolutionReason = 'LoadedLater'
+                  AND NOT EXISTS (
+                        SELECT 1
+                            FROM @Findings AS f
+                            WHERE f.FindingKey = w.FindingKey
+                      );
+        END
 
     -- 3-5. Close open findings that were NOT detected this pass -- only for
     --      signals that were actually checked (degraded ones are absent from

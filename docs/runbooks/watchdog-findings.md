@@ -79,6 +79,9 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
     open, and as `NotDetected` once the run row has closed.
   - A FAILED finding closes as `SelfHealed` only when the resolver confirms that every
     failed unit later succeeded. Otherwise it closes as `AgedOutUnresolved`.
+  - A FAILED finding closed `AgedOutUnresolved` is re-checked every pass for 30 days. Once
+    every failed unit has succeeded, it is re-closed as `LoadedLater` (see
+    [LoadedLater](#loadedlater-a-failed-finding-that-aged-out-then-loaded)).
 - **Other closing reasons:**
   - OVERDUE and MISCONFIGURED close as `LoaderDisabled` (the loader's config was set to
     `Enabled = false`), `ConfigRemoved` (the loader was removed from
@@ -94,6 +97,7 @@ GROUP BY LoaderName, Signal ORDER BY Findings DESC;
 |---|---|
 | Email line `Findings were NOT persisted: …` | The sink failed. The email and exit code are unaffected. Full exception is in `Log\Watchdog.log`. Common causes: 007 not deployed, platform DB unreachable, timeout. The budget is a hard bound: `PersistTimeoutSeconds` (default 60), capped at 15s when the history read already failed, with half of it given to the FAILED resolution read. |
 | Open `DEGRADED\|FAILURE_RESOLUTION` | The no-window read that decides SelfHealed vs AgedOutUnresolved failed or timed out. Open FAILED findings are frozen, not closed, until it succeeds on a later pass. |
+| `Watchdog could not re-check AgedOutUnresolved FAILED findings` or `skipped the LoadedLater re-check` (Warning in log) | The LoadedLater re-check did not run this pass. Nothing else is affected: those findings stay `AgedOutUnresolved`, and the next pass tries again. If it repeats every pass, the read is too slow for the budget; lower `RecheckAgedOutFailedDays`. |
 | No new `WatchdogPass` row for > 90 min | Either the watchdog isn't running (check the `\DLP\Watchdog` task and `Log\Watchdog.log`) or every pass is failing to persist on an all-clear (no email is sent in that case, so the log is the only place it shows). |
 | Latest pass `Status = 'Failed'` | The primary history query failed. A `DEGRADED\|HISTORY_QUERY` finding is open, and the fallback email went out. |
 | Pass row with `CompletedAtUtc` NULL | Shouldn't happen: the pass is one transaction. Investigate. |
@@ -482,6 +486,71 @@ JOIN core.AdditionalProcesses ap ON ap.Id = l.APId
 JOIN core.LoaderInfo li ON li.Id = ap.LoaderId
 WHERE l.StartTime >= DATEADD(hour, -24, GETDATE()) AND ISNULL(l.IsComplete, 0) = 0
 ORDER BY l.StartTime DESC;
+```
+
+## LoadedLater: a FAILED finding that aged out, then loaded
+
+Added 2026-12-16. A FAILED finding's verdict used to be decided once, when it left the 2-hour window. If
+nothing had recovered by then, it closed `AgedOutUnresolved` for good, even if someone fixed the cause the
+next day.
+
+**The case that prompted it.** StormVista's 06:10 Central runs on 12-05, 12-07, 12-08 and 12-09 failed on six
+`iso` regions missing from `StormVista.dbo.Region` (FindingIds 26, 29, 34, 39). Each closed `AgedOutUnresolved`
+at about 09:00 Central the same day, correctly, because the data was missing then. The regions were reseeded on
+12-09 at 16:06 Central, and the 16:27 run loaded all 1,662 failed units. Nothing looked again, so DBAdmin kept
+four WATCHDOG alerts open over data that was present.
+
+The resolver was never the problem. It matches on `WorkUnitDisplay`, which carries no run id
+(`Regional gfs 20261205 00z pw_cdd regiso`), not on `WorkUnitKey` (`…:regiso:run=845a4d80…`).
+
+**What happens now.** Every pass (unless FAILED is degraded) the sink reads the FAILED findings closed
+`AgedOutUnresolved` in the last `RecheckAgedOutFailedDays` (30), the newest 500 at most. It runs the same resolver
+on their runs, with no window. A finding whose every failed unit has a later success is hinted `LoadedLater`. The
+proc (step 2e) then:
+
+- re-closes the row with this pass: `ResolvedAtUtc`, `ResolvedPassId`, `ResolutionReason = 'LoadedLater'`;
+- copies the original age-out into `DetailJson` as `agedOutAtUtc` and `agedOutPassId`. The pass id is a plain
+  value, so after 90 days the pass row it names may have been deleted by retention.
+
+It never touches an open finding, a `SelfHealed` row, another signal, or a key detected this pass. A run with no
+failed-unit rows (for example a post-run chain failure) can never be confirmed, so it stays `AgedOutUnresolved`.
+
+**Cost and isolation.** The re-check reads `core.LoadLog` from the oldest failure it covers, a range seek on
+`LoadLogId`: all eight aged-out runs (26 days) took 3.9 seconds on 2026-12-16. It runs last, capped at a quarter
+of `PersistTimeoutSeconds` (15s at the default 60), and always ends by half of it, so the proc call keeps the
+other half. If it times out or fails, the pass logs a Warning and carries on: FAILED is not degraded, nothing is
+closed, nothing is emailed.
+
+**Settings.** `Platform:Watchdog:RecheckAgedOutFailedDays`, default 30 (the DBA Agent surfaces
+`AgedOutUnresolved` findings for 30 days), clamped 0–180; 0 switches it off. It is not in `appsettings.json`, so
+the default applies until someone adds it.
+
+⚠ **DBAdmin does not follow automatically.** Its WATCHDOG rule raises an `AgedOutUnresolved` finding with
+`ManualCloseOnly = 1`, and `alert.usp_Evaluate` keeps that flag once set and never auto-resolves such an event.
+So an event raised for a finding that is later re-closed `LoadedLater` drops out of the rule's hits but stays
+open until a person closes it. Making those events close by themselves needs a change on the DbaAgent side.
+
+**Deploying.** Run `sql/Core/007`. It adds `LoadedLater` to `CK_WatchdogFinding_ResolutionReason` and carries
+the proc with step 2e. Either order with the release is safe: the old proc ignores the hint. Step 2e checks the
+CHECK first and does nothing until it allows `LoadedLater`, so running only `sql/Core/008` (or 007 with a failed
+CHECK batch) leaves the feature off but never fails a pass.
+
+**Closing the DBAdmin events.** Close them only AFTER the first pass that re-closes their findings `LoadedLater`.
+`alert.usp_Ack` notes that a closed event whose condition still exists is raised again as a new event, and an
+`AgedOutUnresolved` finding is still a condition for 30 days. On 2026-12-16 the events to close then were 86,
+101, 112 and 124 (StormVista), 7 (IHSPointLogic, finding 3) and 67 (EIA, finding 17). Events 2 and 3 (GridStatusIO,
+findings 1 and 2) stay: that day was never loaded.
+
+```sql
+-- Read-only: what the re-check has done, and what is still aged out.
+SELECT FindingId, LoaderName, RunId, ResolutionReason, ResolvedAtUtc, ResolvedPassId,
+       JSON_VALUE(DetailJson, '$.agedOutAtUtc') AS AgedOutAtUtc,
+       JSON_VALUE(DetailJson, '$.agedOutPassId') AS AgedOutPassId,
+       JSON_VALUE(DetailJson, '$.unresolvedUnits') AS UnresolvedUnitsAtAgeOut
+    FROM core.WatchdogFinding
+    WHERE Signal = 'FAILED'
+      AND ResolutionReason IN ('AgedOutUnresolved', 'LoadedLater')
+    ORDER BY FindingId DESC;
 ```
 
 ## Retention

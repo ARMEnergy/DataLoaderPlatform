@@ -53,6 +53,44 @@ public sealed class SqlWatchdogFindingStore : IWatchdogFindingStore
         return rows;
     }
 
+    /// <summary>
+    /// At most this many aged-out findings are re-checked per pass, newest first. Every run id
+    /// becomes one SQL parameter in the resolver's reads, and SQL Server allows about 2,100 per
+    /// command: without a cap, three hourly loaders failing for a month would make the re-check
+    /// fail on every pass. The oldest are dropped first; they are also the least likely to recover.
+    /// </summary>
+    public const int MaxAgedOutFailedRechecked = 500;
+
+    /// <summary>
+    /// The SQL behind <see cref="ReadAgedOutFailedFindingsAsync"/>. Internal so a test can pin
+    /// it. The table holds a few hundred rows (180-day retention), so no index is needed.
+    /// </summary>
+    internal static readonly string AgedOutFailedSql = $@"
+SELECT TOP ({MaxAgedOutFailedRechecked}) FindingKey, RunId
+    FROM core.WatchdogFinding
+    WHERE Signal = 'FAILED'
+      AND ResolutionReason = 'AgedOutUnresolved'
+      AND RunId IS NOT NULL
+      AND ResolvedAtUtc >= DATEADD(DAY, -@Days, SYSUTCDATETIME())
+    ORDER BY ResolvedAtUtc DESC;";
+
+    public async Task<IReadOnlyList<AgedOutFailedFinding>> ReadAgedOutFailedFindingsAsync(
+        int days, CancellationToken cancellationToken)
+    {
+        if (days <= 0) return Array.Empty<AgedOutFailedFinding>();
+
+        await using var conn = new SqlConnection(_platform.LoadLogConnectionString);
+        await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = new SqlCommand(AgedOutFailedSql, conn) { CommandTimeout = CommandTimeoutSeconds };
+        cmd.Parameters.Add(new SqlParameter("@Days", SqlDbType.Int) { Value = days });
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = new List<AgedOutFailedFinding>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            rows.Add(new AgedOutFailedFinding(reader.GetString(0), reader.GetGuid(1)));
+        return rows;
+    }
+
     public async Task<WatchdogPersistResult> RecordPassAsync(
         WatchdogPassRecord pass, IReadOnlyList<WatchdogResolutionHint> hints, CancellationToken cancellationToken)
     {

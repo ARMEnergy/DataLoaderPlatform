@@ -501,7 +501,7 @@ public class WatchdogVolumeMapperTests
     {
         var sql = File.ReadAllText(RepoFile("sql", "Core", "008_WatchdogDataVolume.sql"));
         var firstStatement = Regex.Replace(sql, @"/\*.*?\*/|--[^\n]*", "", RegexOptions.Singleline).TrimStart();
-        Assert.Matches(new Regex(@"^USE\s+DataLoaderPlatform\s*;\s*GO\b", RegexOptions.IgnoreCase), firstStatement);
+        Assert.Matches(new Regex(@"^USE\s+\[?DataLoaderPlatform\]?\s*;\s*GO\b", RegexOptions.IgnoreCase), firstStatement);
         Assert.Contains("KeepOpen", sql);
         // NOT (DATA_VOLUME AND hint = KeepOpen), NULL-safe over the LEFT JOIN.
         Assert.Matches(new Regex(
