@@ -1,0 +1,32 @@
+12/15/2026	12/14/2026	12/13/2026	12/12/2026	12/11/2026	12/10/2026	12/9/2026	12/8/2026	
+Beginning Inventory	4,314	4,232	4,239	4,351	4,201	4,206	4,121	4,197	
+Ending Inventory	4,262	4,314	4,232	4,239	4,351	4,201	4,206	4,121	
+Inventory Change	-52	82	-7	-112	150	-5	85	-76	
+Composite Temperature	46.2	48.3	45.6	45	47.2	46.3	46.8	47.7	
+On System Demand	2,900	2,926	2,877	2,920	2,857	3,053	3,040	2,952	
+SoCal Gas (KRS)	285	231	245	245	209	290	269	334	
+Southwest Gas	6	6	6	6	6	6	6	6	
+Kern River GT - HDL	5	0	0	0	0	0	0	0	
+Transmission Shrinkage	30	30	30	30	30	32	31	31	
+PG&E Storage	0	0	0	0	0	0	0	0	
+Wild Goose Storage	0	0	0	0	0	0	0	0	
+Central Valley Storage	0	0	0	0	0	0	0	0	
+Lodi Storage	0	0	0	0	0	0	0	0	
+Gill Ranch Storage	0	0	0	0	0	0	0	0	
+TOTAL SYSTEM DEMAND	3,227	3,194	3,158	3,201	3,103	3,381	3,347	3,323	
+Gas Transmission Northwest	1,647	1,608	1,676	1,581	1,646	1,764	1,739	1,667	
+Ruby	237	240	240	240	273	271	257	264	
+California Production	20	20	20	21	20	20	20	20	
+SoCal Gas (KRS)	-0	-0	-0	-0	-0	-0	-0	-0	
+Kern River GT - HDL	-0	-0	-0	-0	-0	-0	-0	-0	
+Kern River GT Daggett	40	28	26	19	51	103	97	48	
+Southern Trails	50	48	50	48	1	50	49	50	
+El Paso Natural Gas	248	237	259	286	256	204	207	240	
+Transwestern	95	101	95	88	62	74	62	68	
+PG&E Storage	73	185	1	16	294	345	298	113	
+Wild Goose Storage	605	546	545	545	331	260	420	480	
+Central Valley Storage	26	67	42	88	114	49	97	101	
+Lodi Storage	127	134	135	137	144	156	108	128	
+Gill Ranch Storage	6	63	63	20	60	81	78	67	
+TOTAL SYSTEM SUPPLY	3,175	3,276	3,151	3,089	3,253	3,376	3,432	3,247	
+TOTAL CUSTOMER IMBALANCE	-35	-64	-15	-8	-130	-339	-267	-93	

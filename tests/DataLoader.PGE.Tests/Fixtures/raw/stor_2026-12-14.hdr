@@ -1,0 +1,22 @@
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://myaccount.pge.com
+Content-Security-Policy: frame-ancestors 'self' https://myaccount.pge.com
+x-sky-isauth: 0
+x-vhost: dotcom-publish
+Content-Type: text/plain;charset=utf-8
+X-Content-Type-Options: nosniff
+X-Served-By: cache-dfw-kdfw8210109-DFW
+X-Timer: S1797449983.170231,VS0,VS0,VE55
+Expires: Wed, 16 Dec 2026 19:39:43 GMT
+Cache-Control: max-age=0, no-cache, no-store
+Pragma: no-cache
+Date: Wed, 16 Dec 2026 19:39:43 GMT
+Content-Length: 440
+Connection: keep-alive
+Set-Cookie: affinity="e8d6e19fd469aa80"; Path=/; HttpOnly; secure
+Set-Cookie: cdn=invalid; expires=Sun, 01-Sep-2024 16:46:24 GMT; path=/
+Set-Cookie: cdnm=invalid; expires=Mon, 08-Jul-2024 17:01:16 GMT; path=/
+Referrer-Policy: no-referrer-when-downgrade
+Akamai-GRN: 0.a425c017.1797449983.5b3f7ad
+Strict-Transport-Security: max-age=2628000
+

@@ -1,0 +1,21 @@
+1/3/2023	1/2/2023	1/1/2023	
+Injection
+PG&E Core and Market Center	60	60	60	
+Wild Goose	464	466	487	
+Lodi	117	124	124	
+Gill Ranch	0	0	0	
+Central Valley	8	8	32	
+Pipeline Balancing Injection	0	0	82	
+Withdrawal
+PG&E Core and Market Center	146	147	2	
+Wild Goose	1,117	896	851	
+Lodi	160	136	120	
+Gill Ranch	20	81	65	
+Central Valley	191	191	7	
+Pipeline Balancing Injection	298	352	0	
+Balancing Gas
+Imbalance Gas in Storage	-163	105	459	
+Inventory
+PG&E Working Gas in Storage	4,454	4,892	4,752	
+PG&E Base Gas in Storage	N/A	N/A	N/A	
+PG&E Total Gas in Storage	N/A	N/A	N/A	

@@ -1,0 +1,32 @@
+12/14/2026	
+Beginning Inventory	4,232	
+Ending Inventory	4,314	
+Inventory Change	82	
+Composite Temperature	48.3	
+On System Demand	2,926	
+SoCal Gas (KRS)	231	
+Southwest Gas	6	
+Kern River GT - HDL	0	
+Transmission Shrinkage	30	
+PG&E Storage	0	
+Wild Goose Storage	0	
+Central Valley Storage	0	
+Lodi Storage	0	
+Gill Ranch Storage	0	
+TOTAL SYSTEM DEMAND	3,194	
+Gas Transmission Northwest	1,608	
+Ruby	240	
+California Production	20	
+SoCal Gas (KRS)	-0	
+Kern River GT - HDL	-0	
+Kern River GT Daggett	28	
+Southern Trails	48	
+El Paso Natural Gas	237	
+Transwestern	101	
+PG&E Storage	185	
+Wild Goose Storage	546	
+Central Valley Storage	67	
+Lodi Storage	134	
+Gill Ranch Storage	63	
+TOTAL SYSTEM SUPPLY	3,276	
+TOTAL CUSTOMER IMBALANCE	-64	

@@ -1,0 +1,21 @@
+
+Injection
+PG&E Core and Market Center	
+Wild Goose	
+Lodi	
+Gill Ranch	
+Central Valley	
+Pipeline Balancing Injection	
+Withdrawal
+PG&E Core and Market Center	
+Wild Goose	
+Lodi	
+Gill Ranch	
+Central Valley	
+Pipeline Balancing Injection	
+Balancing Gas
+Imbalance Gas in Storage	
+Inventory
+PG&E Working Gas in Storage	
+PG&E Base Gas in Storage	
+PG&E Total Gas in Storage	

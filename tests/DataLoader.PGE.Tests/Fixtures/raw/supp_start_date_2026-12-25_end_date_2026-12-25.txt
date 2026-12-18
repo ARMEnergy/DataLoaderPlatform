@@ -1,0 +1,32 @@
+
+Beginning Inventory	
+Ending Inventory	
+Inventory Change	
+Composite Temperature	
+On System Demand	
+SoCal Gas (KRS)	
+Southwest Gas	
+Kern River GT - HDL	
+Transmission Shrinkage	
+PG&E Storage	
+Wild Goose Storage	
+Central Valley Storage	
+Lodi Storage	
+Gill Ranch Storage	
+TOTAL SYSTEM DEMAND	
+Gas Transmission Northwest	
+Ruby	
+California Production	
+SoCal Gas (KRS)	
+Kern River GT - HDL	
+Kern River GT Daggett	
+Southern Trails	
+El Paso Natural Gas	
+Transwestern	
+PG&E Storage	
+Wild Goose Storage	
+Central Valley Storage	
+Lodi Storage	
+Gill Ranch Storage	
+TOTAL SYSTEM SUPPLY	
+TOTAL CUSTOMER IMBALANCE	
