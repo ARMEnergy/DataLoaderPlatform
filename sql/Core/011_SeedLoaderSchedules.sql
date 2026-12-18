@@ -87,7 +87,8 @@ INSERT @Cron (LoaderName, CronExpression) VALUES
     ('OilX',              '10 5 * * *'),
     ('OPIS',              '5 17 * * 1-5'),
     ('OPIS',              '35 19 * * 1-5'),
-    ('Platts',            '0 5,17,19,20 * * 1-5'),
+    ('Platts',            '0 5,19,21 * * 1-5'),     -- the task's -06:00 triggers fire 05/19/21 all year; see hotfixes/2026-12-09_PlattsCron.sql
+    ('Platts',            '0 17 1-5 * *'),          -- monthly trigger: days 1-5, weekends included
     ('StormVista',        '10 6 * * *'),
     ('Vulcan',            '5 6 * * *');
 
