@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- Matches the loader's InternalsVisibleTo, so the descriptors, time rules, readers, provider,
+         HTTP classification and pipeline (all internal) are testable. -->
+    <AssemblyName>DataLoader.ERCOT.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!-- Binds the SHIPPED src/DataLoader.Host/appsettings.json for the settings tests. -->
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DataLoader.ERCOT\DataLoader.ERCOT.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Small cuts of the live probe bodies of 2026-12-16/17 (docs/design/ERCOT.md §13a), trimmed and
+         scanned for credentials before they were copied. Read-only. -->
+    <None Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-16 01:42:31","code":400,"status":"BAD_REQUEST","message":"One or more of the query parameters specified are not available for this resource.","data":["operatingDateFrom","operatingDateTo"]}

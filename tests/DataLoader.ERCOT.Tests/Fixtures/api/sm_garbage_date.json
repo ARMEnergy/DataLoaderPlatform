@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-16 01:42:28","code":400,"status":"BAD_REQUEST","message":"The specified value of \"garbage\" for the date based parameter \"operatingDayFrom\" is invalid. The value must be in the format of yyyy-MM-dd."}
