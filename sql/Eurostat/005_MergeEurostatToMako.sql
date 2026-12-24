@@ -3,7 +3,7 @@ GO
 
 -- =====================================================================================
 -- Eurostat H3 - Mako: DLP.merge_eurostat (design §9.2, §9.3, §9.4, P6 with refinements
--- P6a composite-key batching and P6b the label touch)
+-- P6a composite-key batching, P6b the label touch and P6c skipping rows already merged)
 --
 -- WHERE IT RUNS    ARMH-OPSDB01 / Mako. 🔒 PROD write: owner only.
 -- NUMBERING        Numbered after 004 to sit with this loader's scripts, but NOT run with 001-004:
@@ -26,17 +26,27 @@ GO
 --     cursor = (@lo, '', '', '', '', '', 0001-01-01); then, while time is left:
 --       the next @BatchRows arm rows in (ModifiedAtUtc, natural key) order AFTER the cursor,
 --       up to @upTo (P6a: a tie group larger than @BatchRows - a first load stamps ~2.66M ti
---       rows with one instant - is split by key instead of riding along whole). The keyset
---       predicate is "ModifiedAtUtc >= cursor AND (ModifiedAtUtc > cursor OR key > cursor key)",
---       the key comparison written out column by column; IX_<ds>_ModifiedAtUtc carries the
---       clustered key, so it is read in exactly this order;
+--       rows with one instant - is split by key instead of riding along whole), that the MERGE
+--       would act on (P6c, below). The keyset predicate is "ModifiedAtUtc >= cursor AND
+--       (ModifiedAtUtc > cursor OR key > cursor key)", the key comparison written out column by
+--       column; IX_<ds>_ModifiedAtUtc carries the clustered key, so it is read in exactly this
+--       order;
 --       label guard: a LIVE source row whose code has no label stops the part (the other
 --       parts still run) and the proc THROWs 51695 at the end - a NULL label never reaches
 --       Mako (cb_gasm's label columns are NOT NULL there anyway);
 --       one transaction: MERGE (below), conduit.usp_Log_Loader_Results 'Eurostat', COMMIT;
 --       the cursor moves to the batch's last row. A batch shorter than @BatchRows ends the part.
---     A run that stops mid-group restarts from @lo next time; rows already merged fail the
---     stamp test and are no-ops.
+--     P6c (2026-12-21): the batch takes only rows the MERGE acts on. Each arm row's Mako twin is
+--     read with one seek (OUTER APPLY ... WITH (FORCESEEK (UX_<table>_NaturalKey ...)), so it
+--     can never become a scan of Mako); a live row is taken when Mako lacks it or holds it with
+--     no or an older stamp, a tombstone when Mako still holds the row - exactly the MERGE's WHEN
+--     clauses, so the result is unchanged by construction (no reliance on stamp order). Without
+--     it, every call restarted at @lo and re-merged the whole tie behind the watermark as no-op
+--     batches: ~2.66M ti + ~2.48M te rows share one stamp each, that took longer than the 900 s
+--     budget, and the 2026-12-21 catch-up stalled at 2,100,000 of 2,475,592 te rows with every
+--     call reporting "not caught up". The re-read window is still scanned each call (a seek and
+--     two lookups per row), never merged. Since the label guard reads only the batch, a code
+--     with no label now stops a part only when that row needs writing.
 --   MERGE ON (TimeYear, TimeMonth, FreqCode, <codes>) - UX_<table>_NaturalKey (H1, H2):
 --     MATCHED, arm tombstone (IsDeleted = 1)                         -> DELETE   (§9.4)
 --     MATCHED, live, dlp_last_update NULL or < arm ModifiedAtUtc -> UPDATE every mapped
@@ -72,6 +82,8 @@ GO
 --   no parameters (core.AdditionalProcesses runs the bare name) behave exactly as before.
 -- REVERT  Disable the step first (core.AdditionalProcesses.Enabled = 0), then
 --         DROP PROCEDURE DLP.merge_eurostat; (a new object: no earlier definition exists).
+--         To undo only P6c, re-run this file as of the commit before 2026-12-21 (git history);
+--         possible only until DropLegacy, after which the preconditions above refuse.
 -- =====================================================================================
 
 SET NOCOUNT ON;
@@ -317,6 +329,18 @@ BEGIN
             INSERT INTO #b (ModifiedAtUtc, K1, K2, K3, K4, K5, Period)
                 SELECT TOP (@BatchRows) a.ModifiedAtUtc, a.Freq, a.Unit, a.IndicNrg, a.Geo, '', a.Period
                     FROM Eurostat.arm.nrg_chdd_m AS a
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   m.dlp_last_update AS Stamp
+                                FROM ESTAT.nrg_chdd_m AS m WITH (FORCESEEK (UX_nrg_chdd_m_NaturalKey (TimeYear, TimeMonth, FreqCode, UnitCode, IndicNrgCode, GeoCode)))
+                                WHERE m.TimeYear = YEAR(a.Period)
+                                  AND m.TimeMonth = MONTH(a.Period)
+                                  AND m.FreqCode = a.Freq
+                                  AND m.UnitCode = a.Unit
+                                  AND m.IndicNrgCode = a.IndicNrg
+                                  AND m.GeoCode = a.Geo
+                        ) AS tw
                     WHERE a.ModifiedAtUtc >= @cM
                       AND a.ModifiedAtUtc <= @upTo
                       AND (   a.ModifiedAtUtc > @cM
@@ -325,6 +349,10 @@ BEGIN
                            OR (a.Freq = @c1 AND a.Unit = @c2 AND a.IndicNrg > @c3)
                            OR (a.Freq = @c1 AND a.Unit = @c2 AND a.IndicNrg = @c3 AND a.Geo > @c4)
                            OR (a.Freq = @c1 AND a.Unit = @c2 AND a.IndicNrg = @c3 AND a.Geo = @c4 AND a.Period > @cP))
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
                     ORDER BY a.ModifiedAtUtc, a.Freq, a.Unit, a.IndicNrg, a.Geo, a.Period;
 
             SET @n = @@ROWCOUNT;
@@ -508,6 +536,19 @@ BEGIN
             INSERT INTO #b (ModifiedAtUtc, K1, K2, K3, K4, K5, Period)
                 SELECT TOP (@BatchRows) a.ModifiedAtUtc, a.Freq, a.NrgBal, a.Siec, a.Unit, a.Geo, a.Period
                     FROM Eurostat.arm.nrg_cb_gasm AS a
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   m.dlp_last_update AS Stamp
+                                FROM ESTAT.nrg_cb_gasm AS m WITH (FORCESEEK (UX_nrg_cb_gasm_NaturalKey (TimeYear, TimeMonth, FreqCode, NrgBalCode, SiecCode, UnitCode, GeoCode)))
+                                WHERE m.TimeYear = YEAR(a.Period)
+                                  AND m.TimeMonth = MONTH(a.Period)
+                                  AND m.FreqCode = a.Freq
+                                  AND m.NrgBalCode = a.NrgBal
+                                  AND m.SiecCode = a.Siec
+                                  AND m.UnitCode = a.Unit
+                                  AND m.GeoCode = a.Geo
+                        ) AS tw
                     WHERE a.ModifiedAtUtc >= @cM
                       AND a.ModifiedAtUtc <= @upTo
                       AND (   a.ModifiedAtUtc > @cM
@@ -517,6 +558,10 @@ BEGIN
                            OR (a.Freq = @c1 AND a.NrgBal = @c2 AND a.Siec = @c3 AND a.Unit > @c4)
                            OR (a.Freq = @c1 AND a.NrgBal = @c2 AND a.Siec = @c3 AND a.Unit = @c4 AND a.Geo > @c5)
                            OR (a.Freq = @c1 AND a.NrgBal = @c2 AND a.Siec = @c3 AND a.Unit = @c4 AND a.Geo = @c5 AND a.Period > @cP))
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
                     ORDER BY a.ModifiedAtUtc, a.Freq, a.NrgBal, a.Siec, a.Unit, a.Geo, a.Period;
 
             SET @n = @@ROWCOUNT;
@@ -714,6 +759,18 @@ BEGIN
             INSERT INTO #b (ModifiedAtUtc, K1, K2, K3, K4, K5, Period)
                 SELECT TOP (@BatchRows) a.ModifiedAtUtc, a.Freq, a.Siec, a.Unit, a.Geo, '', a.Period
                     FROM Eurostat.arm.nrg_cb_pem AS a
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   m.dlp_last_update AS Stamp
+                                FROM ESTAT.nrg_cb_pem AS m WITH (FORCESEEK (UX_nrg_cb_pem_NaturalKey (TimeYear, TimeMonth, FreqCode, SiecCode, UnitCode, GeoCode)))
+                                WHERE m.TimeYear = YEAR(a.Period)
+                                  AND m.TimeMonth = MONTH(a.Period)
+                                  AND m.FreqCode = a.Freq
+                                  AND m.SiecCode = a.Siec
+                                  AND m.UnitCode = a.Unit
+                                  AND m.GeoCode = a.Geo
+                        ) AS tw
                     WHERE a.ModifiedAtUtc >= @cM
                       AND a.ModifiedAtUtc <= @upTo
                       AND (   a.ModifiedAtUtc > @cM
@@ -722,6 +779,10 @@ BEGIN
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Unit > @c3)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Unit = @c3 AND a.Geo > @c4)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Unit = @c3 AND a.Geo = @c4 AND a.Period > @cP))
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
                     ORDER BY a.ModifiedAtUtc, a.Freq, a.Siec, a.Unit, a.Geo, a.Period;
 
             SET @n = @@ROWCOUNT;
@@ -905,6 +966,19 @@ BEGIN
             INSERT INTO #b (ModifiedAtUtc, K1, K2, K3, K4, K5, Period)
                 SELECT TOP (@BatchRows) a.ModifiedAtUtc, a.Freq, a.Siec, a.Partner, a.Unit, a.Geo, a.Period
                     FROM Eurostat.arm.nrg_ti_gasm AS a
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   m.dlp_last_update AS Stamp
+                                FROM ESTAT.nrg_ti_gasm AS m WITH (FORCESEEK (UX_nrg_ti_gasm_NaturalKey (TimeYear, TimeMonth, FreqCode, SiecCode, PartnerCode, UnitCode, GeoCode)))
+                                WHERE m.TimeYear = YEAR(a.Period)
+                                  AND m.TimeMonth = MONTH(a.Period)
+                                  AND m.FreqCode = a.Freq
+                                  AND m.SiecCode = a.Siec
+                                  AND m.PartnerCode = a.Partner
+                                  AND m.UnitCode = a.Unit
+                                  AND m.GeoCode = a.Geo
+                        ) AS tw
                     WHERE a.ModifiedAtUtc >= @cM
                       AND a.ModifiedAtUtc <= @upTo
                       AND (   a.ModifiedAtUtc > @cM
@@ -914,6 +988,10 @@ BEGIN
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit > @c4)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit = @c4 AND a.Geo > @c5)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit = @c4 AND a.Geo = @c5 AND a.Period > @cP))
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
                     ORDER BY a.ModifiedAtUtc, a.Freq, a.Siec, a.Partner, a.Unit, a.Geo, a.Period;
 
             SET @n = @@ROWCOUNT;
@@ -1114,6 +1192,19 @@ BEGIN
             INSERT INTO #b (ModifiedAtUtc, K1, K2, K3, K4, K5, Period)
                 SELECT TOP (@BatchRows) a.ModifiedAtUtc, a.Freq, a.Siec, a.Partner, a.Unit, a.Geo, a.Period
                     FROM Eurostat.arm.nrg_te_gasm AS a
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   m.dlp_last_update AS Stamp
+                                FROM ESTAT.nrg_te_gasm AS m WITH (FORCESEEK (UX_nrg_te_gasm_NaturalKey (TimeYear, TimeMonth, FreqCode, SiecCode, PartnerCode, UnitCode, GeoCode)))
+                                WHERE m.TimeYear = YEAR(a.Period)
+                                  AND m.TimeMonth = MONTH(a.Period)
+                                  AND m.FreqCode = a.Freq
+                                  AND m.SiecCode = a.Siec
+                                  AND m.PartnerCode = a.Partner
+                                  AND m.UnitCode = a.Unit
+                                  AND m.GeoCode = a.Geo
+                        ) AS tw
                     WHERE a.ModifiedAtUtc >= @cM
                       AND a.ModifiedAtUtc <= @upTo
                       AND (   a.ModifiedAtUtc > @cM
@@ -1123,6 +1214,10 @@ BEGIN
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit > @c4)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit = @c4 AND a.Geo > @c5)
                            OR (a.Freq = @c1 AND a.Siec = @c2 AND a.Partner = @c3 AND a.Unit = @c4 AND a.Geo = @c5 AND a.Period > @cP))
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
                     ORDER BY a.ModifiedAtUtc, a.Freq, a.Siec, a.Partner, a.Unit, a.Geo, a.Period;
 
             SET @n = @@ROWCOUNT;

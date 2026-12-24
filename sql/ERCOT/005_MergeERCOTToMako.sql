@@ -60,8 +60,11 @@ GO
 --     51720  a REAL price (DAM SPP, DAM / RTM hub/zone) that does not round-trip: |x| >= 131,072 or
 --            CAST(ROUND(CAST(x AS FLOAT), 2) AS REAL) <> x (the §13a item 3 test, applied to the value
 --            as the target will store it)
---     51721  an LF posting whose arm PostedWall has non-zero seconds (CAST to SMALLDATETIME would round
---            it): read from ERCOT.arm.LoadForecastStudyArea / LoadForecastWeatherZone (design §8.2)
+--     51721  an LF posting the SMALLDATETIME cast cannot hold: arm PostedWall seconds >= 30 (rounds to
+--            the next minute), or another arm posting within 30 s of the same minute (key collision).
+--            Seconds 1-29 round down to what the legacy stored and pass (2026-12-23: 608 LFWZ postings
+--            of 2023-12-11..2024-03-16 are stamped HH:30:01 / :02). Read from
+--            ERCOT.arm.LoadForecastStudyArea / LoadForecastWeatherZone (design §8.2)
 --     51722  a fuel-mix interval whose arm GenDateTime has non-zero seconds: the target key is
 --            SMALLDATETIME and the view matches the batch on CONVERT(DATETIME2(3), <SMALLDATETIME>),
 --            so it would silently never match (the cursor moving past it), and two stamps in one
@@ -1787,17 +1790,41 @@ BEGIN
                 FROM #bp AS b
                 ORDER BY b.Stamp DESC, b.Scope DESC;
 
-            -- 51721: a posting with seconds would be rounded by the SMALLDATETIME cast (design 9.3).
+            -- 51721: a posting the SMALLDATETIME cast cannot hold (design 9.3). Seconds 1-29 round DOWN
+            -- to the posting's own minute, which is what the legacy stored (2026-12-23: ERCOT stamped
+            -- 608 LFWZ postings of 2023-12-11..2024-03-16 at HH:30:01 / :02, and Mako holds each at
+            -- HH:30:00 with the same 1,344 rows). Refused: seconds >= 30 (the cast moves the posting
+            -- to the next minute) and another arm posting within 30 s of the same minute (two postings
+            -- would collide on one target key). Checked once per DISTINCT posting, the neighbour test
+            -- as two PK range seeks (below / above it) so it never reads the posting's own rows.
             IF (EXISTS (
                     SELECT 1
-                        FROM ERCOT.arm.LoadForecastStudyArea AS a
-                        WHERE a.ModifiedAtUtc >= @bMin
-                          AND a.ModifiedAtUtc <= @bMax
-                          AND DATEPART(SECOND, a.PostedWall) <> 0
+                        FROM (
+                            SELECT DISTINCT a.PostedWall, a.PostedRepeatFlag
+                                FROM ERCOT.arm.LoadForecastStudyArea AS a
+                                WHERE a.ModifiedAtUtc >= @bMin
+                                  AND a.ModifiedAtUtc <= @bMax
+                                  AND DATEPART(SECOND, a.PostedWall) <> 0
+                        ) AS p
+                        WHERE DATEPART(SECOND, p.PostedWall) >= 30
+                           OR EXISTS (
+                                SELECT 1
+                                    FROM ERCOT.arm.LoadForecastStudyArea AS o
+                                    WHERE o.PostedWall >= DATEADD(SECOND, -30 - DATEPART(SECOND, p.PostedWall), p.PostedWall)
+                                      AND o.PostedWall < p.PostedWall
+                                      AND o.PostedRepeatFlag = p.PostedRepeatFlag
+                              )
+                           OR EXISTS (
+                                SELECT 1
+                                    FROM ERCOT.arm.LoadForecastStudyArea AS o
+                                    WHERE o.PostedWall > p.PostedWall
+                                      AND o.PostedWall < DATEADD(SECOND, 30 - DATEPART(SECOND, p.PostedWall), p.PostedWall)
+                                      AND o.PostedRepeatFlag = p.PostedRepeatFlag
+                              )
                 ))
                 BEGIN
                     SET @ErrNo = ISNULL(@ErrNo, 51721);
-                    SET @Errors = LEFT(CONCAT(@Errors, N' ', @TableName, N': an arm PostedWall has non-zero seconds (SMALLDATETIME would round it); the part stopped before that batch.'), 2000);
+                    SET @Errors = LEFT(CONCAT(@Errors, N' ', @TableName, N': an arm PostedWall has seconds >= 30 or shares its minute with another posting (SMALLDATETIME cannot hold it); the part stopped before that batch.'), 2000);
                     BREAK;
                 END
 
@@ -2029,16 +2056,35 @@ BEGIN
                 FROM #bp AS b
                 ORDER BY b.Stamp DESC, b.Scope DESC;
 
+            -- 51721: as LFSA (Part 6) - seconds 1-29 round down to the legacy's own minute.
             IF (EXISTS (
                     SELECT 1
-                        FROM ERCOT.arm.LoadForecastWeatherZone AS a
-                        WHERE a.ModifiedAtUtc >= @bMin
-                          AND a.ModifiedAtUtc <= @bMax
-                          AND DATEPART(SECOND, a.PostedWall) <> 0
+                        FROM (
+                            SELECT DISTINCT a.PostedWall, a.PostedRepeatFlag
+                                FROM ERCOT.arm.LoadForecastWeatherZone AS a
+                                WHERE a.ModifiedAtUtc >= @bMin
+                                  AND a.ModifiedAtUtc <= @bMax
+                                  AND DATEPART(SECOND, a.PostedWall) <> 0
+                        ) AS p
+                        WHERE DATEPART(SECOND, p.PostedWall) >= 30
+                           OR EXISTS (
+                                SELECT 1
+                                    FROM ERCOT.arm.LoadForecastWeatherZone AS o
+                                    WHERE o.PostedWall >= DATEADD(SECOND, -30 - DATEPART(SECOND, p.PostedWall), p.PostedWall)
+                                      AND o.PostedWall < p.PostedWall
+                                      AND o.PostedRepeatFlag = p.PostedRepeatFlag
+                              )
+                           OR EXISTS (
+                                SELECT 1
+                                    FROM ERCOT.arm.LoadForecastWeatherZone AS o
+                                    WHERE o.PostedWall > p.PostedWall
+                                      AND o.PostedWall < DATEADD(SECOND, 30 - DATEPART(SECOND, p.PostedWall), p.PostedWall)
+                                      AND o.PostedRepeatFlag = p.PostedRepeatFlag
+                              )
                 ))
                 BEGIN
                     SET @ErrNo = ISNULL(@ErrNo, 51721);
-                    SET @Errors = LEFT(CONCAT(@Errors, N' ', @TableName, N': an arm PostedWall has non-zero seconds (SMALLDATETIME would round it); the part stopped before that batch.'), 2000);
+                    SET @Errors = LEFT(CONCAT(@Errors, N' ', @TableName, N': an arm PostedWall has seconds >= 30 or shares its minute with another posting (SMALLDATETIME cannot hold it); the part stopped before that batch.'), 2000);
                     BREAK;
                 END
 

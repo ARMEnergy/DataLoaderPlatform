@@ -213,7 +213,7 @@ GO
 
 -- -------------------------------------------------------------------------------------
 -- Part 2. Archive table: the table's columns in its order (after Part 1) + RemovedAtUtc,
--- RemovedReason. The CROSS JOIN is deliberate: SELECT ... INTO with a join does not inherit the
+-- RemovedReason. The UNION ALL is deliberate: SELECT ... INTO from a UNION does not inherit the
 -- IDENTITY on Id, so DELETE ... OUTPUT deleted.* can store the original Ids.
 -- -------------------------------------------------------------------------------------
 IF (OBJECT_ID(N'vendor.TC_Energy_Gas_Day_Summary_Removed', N'U') IS NULL)
@@ -221,7 +221,10 @@ IF (OBJECT_ID(N'vendor.TC_Energy_Gas_Day_Summary_Removed', N'U') IS NULL)
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(50)) AS RemovedReason
             INTO vendor.TC_Energy_Gas_Day_Summary_Removed
             FROM vendor.TC_Energy_Gas_Day_Summary AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(50)) AS RemovedReason
+            FROM vendor.TC_Energy_Gas_Day_Summary AS t
             WHERE 1 = 0;
     END
 

@@ -580,7 +580,7 @@ BEGIN CATCH
 END CATCH
 GO
 
--- Archives: _New's columns + 2 (CROSS JOIN: Id loses its IDENTITY). PostedRepeatFlag NULL-able there,
+-- Archives: _New's columns + 2 (UNION ALL: Id loses its IDENTITY). PostedRepeatFlag NULL-able there,
 -- because an ambiguous legacy fall-back row has no known flag. Separate batch: names _New's columns.
 DECLARE @Msg NVARCHAR(2048);
 
@@ -590,7 +590,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.LF_By_Model_Study_Area_Archive
                 FROM ercot.LF_By_Model_Study_Area_New AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.LF_By_Model_Study_Area_New AS t
                 WHERE 1 = 0;
 
             ALTER TABLE ercot.LF_By_Model_Study_Area_Archive ALTER COLUMN PostedRepeatFlag BIT NULL;
@@ -604,7 +607,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.LF_By_Model_Weather_Zone_Archive
                 FROM ercot.LF_By_Model_Weather_Zone_New AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.LF_By_Model_Weather_Zone_New AS t
                 WHERE 1 = 0;
 
             ALTER TABLE ercot.LF_By_Model_Weather_Zone_Archive ALTER COLUMN PostedRepeatFlag BIT NULL;
@@ -618,7 +624,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.WPP_Hourly_Actual_Forecast_Geo_Archive
                 FROM ercot.WPP_Hourly_Actual_Forecast_Geo_New AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.WPP_Hourly_Actual_Forecast_Geo_New AS t
                 WHERE 1 = 0;
 
             ALTER TABLE ercot.WPP_Hourly_Actual_Forecast_Geo_Archive ALTER COLUMN PostedRepeatFlag BIT NULL;
@@ -632,7 +641,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.SPP_Hourly_Actual_Forecast_Geo_Archive
                 FROM ercot.SPP_Hourly_Actual_Forecast_Geo_New AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.SPP_Hourly_Actual_Forecast_Geo_New AS t
                 WHERE 1 = 0;
 
             ALTER TABLE ercot.SPP_Hourly_Actual_Forecast_Geo_Archive ALTER COLUMN PostedRepeatFlag BIT NULL;

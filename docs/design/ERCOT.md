@@ -139,7 +139,9 @@ All [V] unless marked; section numbers are the API doc's.
   on time**; no revisions seen; archive CSV header differs (`OperDay,HourEnding,NORTH,…,DSTFlag`,
   `MM/dd/yyyy`, `N`/`Y`) (§4.1).
 - LFWZ (NP3-565-CD) / LFSA (NP3-566-CD): hourly postings at HH:30 (one exception, 2025-06-15 12:32:00,
-  §13a), 1,536 / 768 rows, delivery days D..D+7; LFSA has no 25th hour; **on the fall-back day two
+  §13a). **Not always on the whole minute:** 608 LFWZ postings of 2023-12-11..2024-03-16 are stamped
+  HH:30:01 (one :02); the legacy stored them rounded down to HH:30:00, and `merge_ercot` stopped on
+  them at the 2026-12-23 switch until guard 51721 was narrowed (§8.2). 1,536 / 768 rows, delivery days D..D+7; LFSA has no 25th hour; **on the fall-back day two
   postings share `postedDatetime` 01:30 with no discriminator; the archive names them `…_csv` and
   `…_xhr_csv`, and their values differ** (759 of 768 on 2026-11-01); no archive CSV has a posted-time
   column (§4.2, §4.3). **Vintages are immutable** (§13a item 5: 29,184/29,184 values equal, 0 of 382
@@ -1001,7 +1003,7 @@ failure email and never changes the loader's success.
 | Target | Mapping |
 |---|---|
 | ASL | `OperatingDay`; `HourEnding` TINYINT; the five values `CAST(… AS FLOAT)`; `DSTFlag` BIT |
-| LF ×2 | `PostedDateTime = CAST(PostedWall AS SMALLDATETIME)` (exact: postings are at whole minutes, normally :30:00, once 12:32:00, §13a; `merge_ercot` refuses (THROW 51721, nothing written) a batch holding an LF `PostedWall` with non-zero seconds rather than let the cast round it); `DeliveryDate`; `HourEnding`; values FLOAT; `Model`; `InUseFlag` (WZ); `DSTFlag`; **new `PostedRepeatFlag`** |
+| LF ×2 | `PostedDateTime = CAST(PostedWall AS SMALLDATETIME)` (postings are normally at :30:00, once 12:32:00, §13a; 608 LFWZ postings of 2023-12-11..2024-03-16 at HH:30:01 / :02 round DOWN to the minute the legacy itself stored. `merge_ercot` refuses (THROW 51721, nothing written) a batch holding an LF `PostedWall` with seconds >= 30, or one within 30 s of another posting's minute, since the cast would move it or collide two postings; narrowed from "any non-zero seconds" on 2026-12-23); `DeliveryDate`; `HourEnding`; values FLOAT; `Model`; `InUseFlag` (WZ); `DSTFlag`; **new `PostedRepeatFlag`** |
 | WPP / solar | `PostedDateTime = CAST(PostedWall AS DATETIME)`; the value columns by vendor name (exact Mako names §13 item 1); `DSTFlag`; **new `PostedRepeatFlag`** |
 | Fuel mix | Pivot of `arm.FuelMix` by `arm.FuelMixFuel.MakoColumn`; `GenDateTime = CAST(<wall-clock of arm GenDateTime> AS SMALLDATETIME)`; **new `DSTFlag`** = 1 for the second occurrence (offset −06:00 on the fall-back day's 01:xx); **new `PowerStorageCharging`, `PowerStorageDischarging`**; a fuel absent from an interval is NULL (decision C; EH1 makes the columns nullable) |
 | DAM SPP | `DeliveryDate`, `HourEnding`, `SettlementPoint`, `SettlementPointPrice = CAST(Price AS REAL)`, `DSTFlag` `'N'`/`'Y'`, `ReportId` NULL |

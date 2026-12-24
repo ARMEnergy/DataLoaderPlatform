@@ -860,16 +860,76 @@ GO
 
 -- -------------------------------------------------------------------------------------
 -- Part 2. Archive tables ESTAT.<table>_Removed: the table's columns in its order (after
--- Part 1), + RemovedAtUtc, RemovedReason. The CROSS JOIN is deliberate: SELECT ... INTO with a
--- join does not inherit the IDENTITY on Id, so DELETE ... OUTPUT deleted.* can store the
--- original Ids. H5 reuses these tables (RemovedReason 'Ghost').
+-- Part 1), + RemovedAtUtc, RemovedReason. The UNION ALL is deliberate: SELECT ... INTO from a
+-- UNION does not inherit the IDENTITY on Id, so DELETE ... OUTPUT deleted.* can store the
+-- original Ids (a CROSS JOIN to a FROM-less derived table DOES inherit it). H5 reuses these
+-- tables (RemovedReason 'Ghost').
 -- -------------------------------------------------------------------------------------
+-- An archive created by this script before 2026-12-21 (the CROSS JOIN form) carries the IDENTITY,
+-- and Part 3's DELETE ... OUTPUT deleted.* INTO it then fails to compile (Msg 8101): the first run
+-- on 2026-12-21 stopped there, its four archives created and still empty. Such an archive is
+-- dropped here ONLY while it holds no row, and re-created below; a non-empty one is refused below.
+IF (COLUMNPROPERTY(OBJECT_ID(N'ESTAT.nrg_cb_gasm_Removed', N'U'), N'Id', 'IsIdentity') = 1
+    AND NOT EXISTS (
+            SELECT 1
+                FROM sys.partitions AS p
+                WHERE p.object_id = OBJECT_ID(N'ESTAT.nrg_cb_gasm_Removed', N'U')
+                  AND p.index_id IN (0, 1)
+                  AND p.rows > 0
+        ))
+    BEGIN
+        DROP TABLE ESTAT.nrg_cb_gasm_Removed;
+        PRINT N'H1 part 2: dropped the empty ESTAT.nrg_cb_gasm_Removed (it carried the IDENTITY on Id); re-created below.';
+    END
+
+IF (COLUMNPROPERTY(OBJECT_ID(N'ESTAT.nrg_ti_gasm_Removed', N'U'), N'Id', 'IsIdentity') = 1
+    AND NOT EXISTS (
+            SELECT 1
+                FROM sys.partitions AS p
+                WHERE p.object_id = OBJECT_ID(N'ESTAT.nrg_ti_gasm_Removed', N'U')
+                  AND p.index_id IN (0, 1)
+                  AND p.rows > 0
+        ))
+    BEGIN
+        DROP TABLE ESTAT.nrg_ti_gasm_Removed;
+        PRINT N'H1 part 2: dropped the empty ESTAT.nrg_ti_gasm_Removed (it carried the IDENTITY on Id); re-created below.';
+    END
+
+IF (COLUMNPROPERTY(OBJECT_ID(N'ESTAT.nrg_te_gasm_Removed', N'U'), N'Id', 'IsIdentity') = 1
+    AND NOT EXISTS (
+            SELECT 1
+                FROM sys.partitions AS p
+                WHERE p.object_id = OBJECT_ID(N'ESTAT.nrg_te_gasm_Removed', N'U')
+                  AND p.index_id IN (0, 1)
+                  AND p.rows > 0
+        ))
+    BEGIN
+        DROP TABLE ESTAT.nrg_te_gasm_Removed;
+        PRINT N'H1 part 2: dropped the empty ESTAT.nrg_te_gasm_Removed (it carried the IDENTITY on Id); re-created below.';
+    END
+
+IF (COLUMNPROPERTY(OBJECT_ID(N'ESTAT.nrg_cb_pem_Removed', N'U'), N'Id', 'IsIdentity') = 1
+    AND NOT EXISTS (
+            SELECT 1
+                FROM sys.partitions AS p
+                WHERE p.object_id = OBJECT_ID(N'ESTAT.nrg_cb_pem_Removed', N'U')
+                  AND p.index_id IN (0, 1)
+                  AND p.rows > 0
+        ))
+    BEGIN
+        DROP TABLE ESTAT.nrg_cb_pem_Removed;
+        PRINT N'H1 part 2: dropped the empty ESTAT.nrg_cb_pem_Removed (it carried the IDENTITY on Id); re-created below.';
+    END
+
 IF (OBJECT_ID(N'ESTAT.nrg_cb_gasm_Removed', N'U') IS NULL)
     BEGIN
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
             INTO ESTAT.nrg_cb_gasm_Removed
             FROM ESTAT.nrg_cb_gasm AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
+            FROM ESTAT.nrg_cb_gasm AS t
             WHERE 1 = 0;
     END
 
@@ -878,7 +938,10 @@ IF (OBJECT_ID(N'ESTAT.nrg_ti_gasm_Removed', N'U') IS NULL)
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
             INTO ESTAT.nrg_ti_gasm_Removed
             FROM ESTAT.nrg_ti_gasm AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
+            FROM ESTAT.nrg_ti_gasm AS t
             WHERE 1 = 0;
     END
 
@@ -887,7 +950,10 @@ IF (OBJECT_ID(N'ESTAT.nrg_te_gasm_Removed', N'U') IS NULL)
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
             INTO ESTAT.nrg_te_gasm_Removed
             FROM ESTAT.nrg_te_gasm AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
+            FROM ESTAT.nrg_te_gasm AS t
             WHERE 1 = 0;
     END
 
@@ -896,7 +962,10 @@ IF (OBJECT_ID(N'ESTAT.nrg_cb_pem_Removed', N'U') IS NULL)
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
             INTO ESTAT.nrg_cb_pem_Removed
             FROM ESTAT.nrg_cb_pem AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(20)) AS RemovedReason
+            FROM ESTAT.nrg_cb_pem AS t
             WHERE 1 = 0;
     END
 
@@ -921,6 +990,20 @@ SELECT @Bad = STRING_AGG(x.TableName, N', ')
 IF (@Bad IS NOT NULL)
     BEGIN
         RAISERROR(N'H1 part 2 refused: the _Removed archive of %s does not have its table''s columns + 2; inspect it. Nothing was deleted.', 16, 1, @Bad);
+        SET NOEXEC ON;
+    END
+
+SET @Bad = NULL;
+
+SELECT @Bad = STRING_AGG(x.TableName, N', ')
+    FROM (
+        VALUES (N'ESTAT.nrg_cb_gasm'), (N'ESTAT.nrg_ti_gasm'), (N'ESTAT.nrg_te_gasm'), (N'ESTAT.nrg_cb_pem')
+    ) AS x (TableName)
+    WHERE COLUMNPROPERTY(OBJECT_ID(x.TableName + N'_Removed'), N'Id', 'IsIdentity') = 1;
+
+IF (@Bad IS NOT NULL)
+    BEGIN
+        RAISERROR(N'H1 part 2 refused: the _Removed archive of %s carries the IDENTITY on Id and holds rows, so Part 3 cannot archive into it (Msg 8101); inspect it. Nothing was deleted.', 16, 1, @Bad);
         SET NOEXEC ON;
     END
 GO
