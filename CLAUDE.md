@@ -189,6 +189,12 @@ Project skills are under `.claude/skills/`:
 - `resume-key-and-status-matrix-check`
 - `sql-use-database` (required for every `.sql` file)
 - `sql-formatting` (required for every `.sql` file: `IF (...)` with indented `BEGIN`/`END`; `FROM`/`WHERE` one level under `SELECT`)
+- `new-loader-config` (required for every new loader). It ships LIVE in config by default:
+  - listed in `Platform:EnabledLoaders`;
+  - a `Platform:Watchdog:Loaders` entry;
+  - a `RunDeadlineMinutes` value, also added to `RunDeadlineConfigTests.Expected`.
+
+  It is never "build-only". Its dispatcher schedule is still registered disabled, and the owner enables it in the same session as the release.
 
 Use relevant skills on demand; do not load unrelated guidance.
 

@@ -10,6 +10,8 @@ You own test additions and test execution reporting.
 - TVP contract test (name/order/type and forbidden columns).
 - Resumability/key behavior test (settled/hot behavior).
 - Status matrix tests when source status handling changed.
+- New loader: a config test pinning `EnabledLoaders` + watchdog `MaxGapHours` + `RunDeadlineMinutes`
+  (`.claude/skills/new-loader-config/SKILL.md`), and the Host test run, since `appsettings.json` changed.
 
 ## Test scope policy
 Apply `.claude/skills/scoped-test-policy/SKILL.md`.

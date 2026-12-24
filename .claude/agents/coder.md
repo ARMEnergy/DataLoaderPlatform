@@ -14,6 +14,13 @@ You implement loader code according to design and SQL contracts.
 ## Required checks
 - Apply `.claude/skills/tvp-contract-check/SKILL.md` when sink or SQL contract changed.
 - Apply `.claude/skills/resume-key-and-status-matrix-check/SKILL.md` for every new loader and whenever key/status behavior changed; ship its default correction horizon (`DaysBack = 10`, `SettledAfterDays = 10`) unless the design doc says otherwise.
+- Apply `.claude/skills/new-loader-config/SKILL.md` for every new loader. It ships live in config:
+  - listed in `Platform:EnabledLoaders`;
+  - given a `Platform:Watchdog:Loaders` entry and a `RunDeadlineMinutes` value;
+  - added to `RunDeadlineConfigTests.Expected`;
+  - pinned by its own wiring test.
+
+  Never use a build-only posture.
 
 ## Testing policy
 Use `.claude/skills/scoped-test-policy/SKILL.md`.

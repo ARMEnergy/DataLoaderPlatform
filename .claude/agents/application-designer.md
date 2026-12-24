@@ -14,6 +14,9 @@ You design loader flow specs in `docs/design/<Loader>.md`.
 
 ## Required checks
 - Apply `.claude/skills/resume-key-and-status-matrix-check/SKILL.md` for every new loader and whenever key/status behavior is in scope; its default correction horizon (`DaysBack = 10`, `SettledAfterDays = 10`) is the starting design.
+- Apply `.claude/skills/new-loader-config/SKILL.md` for every new loader. Record its `MaxGapHours` and
+  `RunDeadlineMinutes` (with the cadence and run-time estimate behind them) in §0. The deploy hand-over
+  enables the schedule in the same session as the release.
 - Keep design aligned with API doc and SQL constraints.
 
 ## Output format
