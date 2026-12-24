@@ -41,7 +41,19 @@ internal sealed class NucorePipeline : INucorePipeline
     private readonly ILoadLogRepository _loadLog;
     private readonly NucoreSettings _settings;
     private readonly ILogger _logger;
+    private readonly string _loaderId;
+    private readonly NucoreYieldGate? _yieldGate;
 
+    /// <param name="loaderId">
+    /// The loader the load-log rows are recorded under: <see cref="NucoreModule.Id"/> for the daily
+    /// run, <see cref="NucoreIntradayModule.Id"/> for the intraday one. ⚠ Load-bearing:
+    /// <c>core.usp_BeginLoadLog</c> decides "already loaded" on (loader, key), so this is what keeps
+    /// an intraday success from making the daily run skip a unit.
+    /// </param>
+    /// <param name="yieldGate">
+    /// Intraday only: asked before every unit, so the run stops as soon as the daily run starts.
+    /// Null for the daily run, which never yields.
+    /// </param>
     public NucorePipeline(
         NucoreEndpoint endpoint,
         NucoreWorkUnitProvider units,
@@ -50,7 +62,9 @@ internal sealed class NucorePipeline : INucorePipeline
         NucoreWatermarkStore watermarks,
         ILoadLogRepository loadLog,
         NucoreSettings settings,
-        ILogger logger)
+        ILogger logger,
+        string loaderId = NucoreModule.Id,
+        NucoreYieldGate? yieldGate = null)
     {
         _endpoint = endpoint;
         _units = units;
@@ -60,9 +74,14 @@ internal sealed class NucorePipeline : INucorePipeline
         _loadLog = loadLog;
         _settings = settings;
         _logger = logger;
+        _loaderId = loaderId;
+        _yieldGate = yieldGate;
     }
 
     public string EndpointName => _endpoint.Name;
+
+    /// <summary>The endpoint's reader, which the intraday loader also uses to probe for the System Date.</summary>
+    internal NucoreSourceReader Reader => _reader;
 
     public async Task<LoaderRunResult> ExecuteAsync(LoaderRunContext context)
     {
@@ -89,13 +108,25 @@ internal sealed class NucorePipeline : INucorePipeline
         catch (Exception ex)
         {
             _logger.LogError(ex, "NUCORE {Endpoint}: failed to enumerate work units", _endpoint.Name);
-            return LoaderRunResult.Failed(NucoreModule.Id, NucoreHttp.Redact(ex.Message), sw.Elapsed);
+            return LoaderRunResult.Failed(_loaderId, NucoreHttp.Redact(ex.Message), sw.Elapsed);
         }
+
+        return await ExecuteUnitsAsync(units, context, sw).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Processes units that were enumerated elsewhere: by <see cref="ExecuteAsync"/> for the daily
+    /// run, and by <see cref="NucoreIntradayModule"/> from the detected System Date for the intraday one.
+    /// </summary>
+    internal async Task<LoaderRunResult> ExecuteUnitsAsync(
+        IReadOnlyList<NucoreWorkUnit> units, LoaderRunContext context, Stopwatch? stopwatch = null)
+    {
+        var sw = stopwatch ?? Stopwatch.StartNew();
 
         if (units.Count == 0)
         {
             _logger.LogWarning("NUCORE {Endpoint}: no work units to process", _endpoint.Name);
-            return new LoaderRunResult { LoaderId = NucoreModule.Id, Success = true, Duration = sw.Elapsed };
+            return new LoaderRunResult { LoaderId = _loaderId, Success = true, Duration = sw.Elapsed };
         }
 
         var counters = new Counters();
@@ -107,20 +138,25 @@ internal sealed class NucorePipeline : INucorePipeline
             context.CancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
-            "NUCORE {Endpoint}: {Total} unit(s) - {OK} ok, {Skip} skipped, {Fail} failed; " +
-            "{Read} row(s) read, {Changed} changed, {Empty} empty read(s) in {Elapsed}",
-            _endpoint.Name, units.Count, counters.Succeeded, counters.Skipped, counters.Failed,
+            "NUCORE {Endpoint}: {Total} unit(s) - {OK} ok, {Skip} skipped, {Fail} failed, {Yielded} not loaded " +
+            "because the daily run started; {Read} row(s) read, {Changed} changed, {Empty} empty read(s) in {Elapsed}",
+            _endpoint.Name, units.Count, counters.Succeeded, counters.Skipped, counters.Failed, counters.Yielded,
             counters.RowsRead, counters.RowsChanged, counters.EmptyReads, sw.Elapsed);
 
         return new LoaderRunResult
         {
-            LoaderId = NucoreModule.Id,
+            LoaderId = _loaderId,
             Success = counters.Failed == 0,
             WorkUnitsTotal = units.Count,
             WorkUnitsSucceeded = counters.Succeeded,
-            WorkUnitsSkipped = counters.Skipped,
+            WorkUnitsSkipped = counters.Skipped + counters.Yielded,
             WorkUnitsFailed = counters.Failed,
             RecordsProcessed = counters.RowsChanged,
+            // A yield is not a failure, but the run did less than asked, so it says so. A success
+            // with a message is what the failure-streak rule treats as neutral.
+            ErrorMessage = counters.Yielded > 0
+                ? $"{_endpoint.Name}: stopped early, the daily NUCORE run started ({counters.Yielded} unit(s) not loaded)"
+                : null,
             Duration = sw.Elapsed
         };
     }
@@ -133,6 +169,30 @@ internal sealed class NucorePipeline : INucorePipeline
             unitCts.CancelAfter(TimeSpan.FromSeconds(_settings.WorkUnitTimeoutSeconds));
         var unitCt = unitCts.Token;
 
+        // 0. Intraday only: stop as soon as the daily run is seen. Asked before the load-log row
+        //    opens, so a unit that never started leaves no row behind.
+        if (_yieldGate is not null)
+        {
+            bool yield;
+            try
+            {
+                yield = await _yieldGate.ShouldYieldAsync(unitCt).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                counters.IncrementFailed();
+                _logger.LogError(ex, "NUCORE {Endpoint}: could not check whether the daily run is going; " +
+                                     "{Unit} not attempted", _endpoint.Name, unit.DisplayName);
+                return;
+            }
+
+            if (yield)
+            {
+                counters.IncrementYielded();
+                return;
+            }
+        }
+
         // 1. Idempotency. A SETTLED unit whose key is already recorded returns null here and
         //    costs nothing further - no request at all. That is the whole mechanism behind
         //    not re-reading a full-history backfill every run.
@@ -140,7 +200,7 @@ internal sealed class NucorePipeline : INucorePipeline
         try
         {
             handle = await _loadLog
-                .BeginAsync(NucoreModule.Id, context.RunId, unit.Key, unit.DisplayName, unitCt)
+                .BeginAsync(_loaderId, context.RunId, unit.Key, unit.DisplayName, unitCt)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -213,6 +273,16 @@ internal sealed class NucorePipeline : INucorePipeline
             await TryFailAsync(handle, "Run cancelled").ConfigureAwait(false);
             throw;
         }
+        catch (NucoreYieldException ex)
+        {
+            // Intraday only, and not a failure: a write was refused because the daily run has
+            // started. The unit did not complete (a merge endpoint may have written earlier batches),
+            // so the row is closed IsComplete = 0 and nothing reads the unit as loaded.
+            counters.IncrementYielded();
+            await TryFailAsync(handle, $"Not completed: {ex.Message}").ConfigureAwait(false);
+            _logger.LogInformation("NUCORE {Endpoint}: {Unit} not completed - {Message}",
+                _endpoint.Name, unit.DisplayName, ex.Message);
+        }
         catch (Exception ex)
         {
             counters.IncrementFailed();
@@ -224,7 +294,13 @@ internal sealed class NucorePipeline : INucorePipeline
     }
 
     private Task<int> WriteBatchAsync(IReadOnlyList<NucoreRow> batch, CancellationToken ct) =>
-        _sink.WriteAsync(batch, ct);
+        WriteOverride is { } write ? write(batch, ct) : _sink.WriteAsync(batch, ct);
+
+    /// <summary>
+    /// Test seam: replaces the sink's write, so a test can drive what a write does (for example,
+    /// refuse it with <see cref="NucoreYieldException"/>) without a database. Never set in production.
+    /// </summary>
+    internal Func<IReadOnlyList<NucoreRow>, CancellationToken, Task<int>>? WriteOverride { get; init; }
 
     private async Task TryFailAsync(LoadLogHandle handle, string message)
     {
@@ -247,10 +323,12 @@ internal sealed class NucorePipeline : INucorePipeline
         private int _rowsRead;
         private int _rowsChanged;
         private int _emptyReads;
+        private int _yielded;
 
         public int Succeeded => _succeeded;
         public int Skipped => _skipped;
         public int Failed => _failed;
+        public int Yielded => _yielded;
         public int RowsRead => _rowsRead;
         public int RowsChanged => _rowsChanged;
         public int EmptyReads => _emptyReads;
@@ -265,5 +343,6 @@ internal sealed class NucorePipeline : INucorePipeline
 
         public void IncrementSkipped() => Interlocked.Increment(ref _skipped);
         public void IncrementFailed() => Interlocked.Increment(ref _failed);
+        public void IncrementYielded() => Interlocked.Increment(ref _yielded);
     }
 }

@@ -427,6 +427,25 @@ A `$ref` that is not an integer enum now throws in the generator instead of beco
 NUCORE's `RunHour`/`RunDate` hot token now follows the run's slot, else its START time (it used to read
 `DateTime.UtcNow` at enumeration, so a long run keyed later endpoints with the next hour).
 
+**`NUCORE_Intraday` (2026-12-21)** is a SECOND loader in the NUCORE assembly. Every 10 min (`*/10 * * * *`) it
+loads NuCore's current System Date (S) for the Power P&L Dashboard. See `docs/design/NUCORE.md` §8. Five traps:
+- **It is its own loader name ON PURPOSE.** The dispatcher skips a slot while `DataLoader:<name>` is held, so a
+  shared name would let intraday skip the daily `3 6 * * *` run. Its keys are recorded under `NUCORE_Intraday`
+  and carry the run id, so they can never make the daily skip or settle a unit.
+- **S is DETECTED, never computed.** A `pageSize=1` PositionSummary probe asks today (weekday), then earlier
+  weekdays, at most 7. There is no Date-Roll on holidays, and there is no calendar. A failed or empty probe
+  fails the run. P (the prior System Date) is re-read for 180 min after S is first seen (post-roll grace).
+  Without it, Fridays stay frozen pre-roll.
+- **Intraday yields.** It skips while `DataLoader:NUCORE` is held, and stops mid-run once it is. Both loaders
+  write through a per-table app lock (`NUCORE:Write:<proc>`, transaction-owned, NUCORE db). The daily waits for
+  it (≤ `WriteLockTimeoutSeconds`); intraday never does.
+- **`NucoreDoubledReadGuard`** fails a PositionSummary day with > 20% exact-repeat rows (a mid-roll read)
+  before writing. It is on in BOTH loaders.
+- **Watchdog and e-mail are tuned for a 10-min cadence.** Watchdog: `GapFromLastSuccess` +
+  `ReportFailedRuns: false` (one OVERDUE per outage, no per-run FAILED findings). E-mail: a streak rule
+  (alert after 3 failed runs, 6-h reminder, recovery notice). Status for readers is
+  `core.vw_NucoreIntradayStatus` (DataLoaderPlatform).
+
 See `docs/apis/NUCORE.md` and `docs/design/NUCORE.md`.
 
 EIA (U.S. Energy Information Administration API v2, 95 series × 154 frequency axes, `arm`

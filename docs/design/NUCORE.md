@@ -472,3 +472,160 @@ then grant the service account the same rights as on the existing tables/types/p
 - **`PositionDetails` trade-month enumeration is configured, not discovered.** The window is
   `TradeMonthFrom` … today + `TradeMonthsAhead`. A trade month outside it is never read. The
   shipped 84 months ahead comfortably covers the 2031 maximum seen in live data.
+
+---
+
+## 8. Intraday load (`NUCORE_Intraday`, every 10 minutes)
+
+Added 2026-12-21 for the Power P&L Dashboard, which reads the NUCORE database instead of calling
+the NuCore API and refreshes NuCore's **current System Date** every 10 minutes. The daily
+`3 6 * * *` run keeps its endpoints, windows, resume keys, settling and write modes. Design note:
+`docs/superpowers/specs/2026-12-21-nucore-intraday-design.md`.
+
+### 8.1 Shape
+
+A second module, `NucoreIntradayModule`, loader name **`NUCORE_Intraday`**, in this assembly. It
+has its own lock, launcher (`NUCORE_Intraday.cmd`), schedule row (`*/10 * * * *`, Central),
+settings section (`Loaders:NUCORE_Intraday`), watchdog cadence and e-mail rule. It reuses the
+descriptors, reader, sink and pipeline. The API key, base URL, connection string and paging come
+from `Loaders:NUCORE`, so there is one secret.
+
+One run (`NucoreIntradayRunner`):
+
+1. If the daily run holds `DataLoader:NUCORE`, exit 0 with "Skipped: daily NUCORE run in
+   progress". The check is `core.usp_IsLoaderRunning`, an `APPLOCK_TEST` that never acquires.
+   No request is made and no row written.
+2. **Detect S**, the current System Date. Ask PositionSummary with `pageSize=1` for today
+   (Central) if it is a weekday, then each earlier weekday, at most `ProbeMaxSteps` (7) requests.
+   The returned `systemDate` must equal the date asked (the echo rule, §4). If nothing is found,
+   or a probe fails, the run fails: S is never guessed. This handles weekends, Monday before the
+   Date-Roll, and holidays (no roll on 2026-12-24/25) without a calendar.
+3. **P** = `MAX(SystemDate) < S` in `dbo.PositionSummary`. **Grace** is on when no intraday run
+   has seen S before, or the first one that did was less than `PostRollGraceMinutes` (180) ago.
+4. Record the probe as a load-log unit: display `SystemDate`, key
+   `SystemDate;s=<S>;p=<P|none>;grace=<0|1>;run=<RunId>`, or `SystemDate;run=<RunId>` when it
+   failed. Later runs' grace check and the status view (§8.6) read it.
+5. Read the endpoints one after another, up to `MaxConcurrentWorkUnits` units at a time within an
+   endpoint. Order: PositionSummary, PnlExplain, CurveScalars, RtHourlyPositions, TradeBlotterView,
+   then ProductSpecCurves, the slowest, last.
+
+| Endpoint | Units | Write mode (unchanged) |
+|---|---|---|
+| PositionSummary, PnlExplain, CurveScalars, ProductSpecCurves | S, plus P in grace | as daily |
+| RtHourlyPositions | every calendar date from S (P in grace) to today+1 | Replace per FlowDate |
+| TradeBlotterView | every calendar date from S to today | Replace per TradeDate |
+
+VarResults, Volatilities, PositionDetails and SettlementPublicationIndexPrices are not read
+intraday. An endpoint name outside the six above is warned about and ignored.
+
+**Why grace.** The daily 06:03 run reads a closing day for the last time BEFORE the Date-Roll
+that closes it. On 2026-12-21 it found no rows for 12-21, and Friday 12-18 settled on that pre-roll
+read. Grace gives the closed day at least one read after its roll. Without it, Fridays and
+pre-holiday days stay frozen pre-roll.
+
+### 8.2 The daily run is never skipped, and intraday yields
+
+- **A different loader name means a different lock.** The dispatcher's "already running" check for
+  NUCORE never sees an intraday run.
+- **Intraday checks the daily lock before every unit**, and stops (exit 0) once it sees the daily
+  run.
+- ⚠ **Both processes take a per-table write lock around every write.** It is
+  `sp_getapplock 'NUCORE:Write:<proc>'`, owned by the write's transaction, in the NUCORE database
+  (`NucoreWriteLockPolicy`, through `SqlSinkBase.ExecuteWriteAsync`). `SqlWriteGate` cannot do
+  this, because it works within one process.
+  - Intraday asks with no wait. Holding the lock, it re-checks the daily lock. If either is busy,
+    it rolls back and stops.
+  - The daily run waits at most `WriteLockTimeoutSeconds` (300, the write's own command timeout, so
+    the lock adds no new way for a daily unit to fail). In the worst case it waits for ONE intraday
+    write already in progress, which takes seconds.
+  - A busy lock is a yield only if the daily run really is running. Otherwise intraday fails loudly
+    ("another session is holding it"), rather than reporting "stopped for the daily run" run after run.
+  - This is the only change to the daily path. It exists because two replace transactions on one
+    table can deadlock.
+
+### 8.3 Resume keys
+
+`core.usp_BeginLoadLog` decides "already loaded" on **(LoaderId, WorkUnitKey)**. So nothing
+recorded under `NUCORE_Intraday` can make the daily run skip or settle a unit. Every intraday key
+also carries the run id (`<Endpoint>;date=<d>;run=<RunId:N>`), so nothing intraday ever settles.
+Displays match the daily's (`PositionSummary 2026-12-21`).
+
+### 8.4 Doubled-read guard (both runs)
+
+A PositionSummary read taken during the Date-Roll can come back doubled. Before a PositionSummary
+day's single replace write, `NucoreDoubledReadGuard` counts the rows that exactly repeat another
+row.
+- **Above `DoubledReadMaxRepeatPercent` (20), the unit fails and nothing is written.** The stored
+  copy is kept, and the next run reads the day again. Normal is ~0.2% (35 in ~17,000).
+- **Merge endpoints need no guard.** A doubled read repeats their keys, and the duplicate-key check
+  already fails the unit.
+- **The daily run has the guard too** (`Loaders:NUCORE:DoubledReadMaxRepeatPercent`, 0 = off).
+  Without intraday, nothing would correct a doubled daily copy. A settled day's failed unit keeps
+  its stable key, so it is retried the next day.
+
+### 8.5 Cost and alerting
+
+**Measured 2026-12-21 16:19 Central** against the live API, with a read-only harness that
+discarded the rows:
+- A normal run took **49 s**: the probe 10 s, PositionSummary 15 s, ProductSpecCurves 18 s (49,746
+  rows in 3 pages).
+- A run in grace took **71 s**.
+- Each extra probe step costs ~10 s, so a Monday after a holiday (4 probes) adds ~30 s.
+
+Budgets: `HttpTimeoutSeconds` 120, `RetryCount` 2, `WorkUnitTimeoutSeconds` 420, and
+`Platform:RunDeadlineMinutes:NUCORE_Intraday` 8. The `productgroup=Electricity` filter is not
+needed.
+
+- **E-mail** (`Platform:Notifications:Loaders:NUCORE_Intraday`): an alert after 3 consecutive
+  failed runs, a reminder every 6 h while it keeps failing, and one recovery notice. A yield is
+  neutral.
+- **Watchdog.**
+  - `MaxGapHours` is 1, measured from the last SUCCESSFUL run (`GapFromLastSuccess`). An outage is
+    then one `OVERDUE|NUCORE_Intraday` finding, which closes by itself. That is tighter than the
+    house sizing (cadence + 2 h) on purpose: at a 10-minute cadence, 1 h already tolerates five
+    missed runs, and the dashboard's owner needs to know within the hour. A run that skips because
+    the daily is running counts as a success, so the daily's 06:03 run does not open a gap.
+  - `ReportFailedRuns` is false. Per-run `FAILED|<RunId>` findings at 6 runs an hour would bury the
+    DBA Agent in events that must be closed by hand.
+  - STUCK is unchanged. A hung run cancels itself at 8 minutes.
+- **`core.LoadLog`:** ~1,400 rows a day, ~0.5M a year, about 3% of the platform's current rate.
+  Proposed retention: delete `NUCORE_Intraday` rows older than 35 days. To be agreed with the
+  database developer; not implemented.
+
+### 8.6 Load status for consumers
+
+`core.vw_NucoreIntradayStatus` in DataLoaderPlatform
+(`sql/Core/hotfixes/2026-12-21_NucoreIntradayStatusView.sql`) has one row per (Endpoint, Date) in
+the window of the latest completed intraday run. Each row shows:
+- the detected S and P;
+- when S was detected and when it was first seen;
+- whether that run was in grace;
+- the last successful load by either loader;
+- the last attempt and its error;
+- for P, whether it was read after the Date-Roll.
+
+Readers need a user in DataLoaderPlatform and SELECT on that view only.
+`READ_COMMITTED_SNAPSHOT` is off on NUCORE. A dashboard read that meets a replace therefore waits a
+few seconds; it must not use `NOLOCK`.
+
+### 8.7 Deploying
+
+🔒 Every step below is a WRITE to `ARMH-OPSDB01`, for the owner to run. Do them in one sitting:
+the release carries `Platform:Watchdog:Loaders:NUCORE_Intraday`, so until the first intraday run
+the hourly watchdog reports the loader as never run.
+
+1. Commit and push to `master`, then run `.\scripts\Release.ps1`. The daily run picks up the write
+   lock and the doubled-read guard at its next 06:03 run. The config ships live
+   (`Platform:EnabledLoaders`, its watchdog entry and its 8-minute deadline), but intraday does
+   nothing until its schedule row is enabled in step 3: every dispatcher launch names one loader on
+   the command line, which overrides `EnabledLoaders`.
+2. Create the launcher, for that name only (regenerating every launcher rewrites `.cmd` files that
+   cmd.exe may be executing):
+   `Invoke-Command -ComputerName ARMH-OPSDB01 { & C:\ETL_Tools\DataLoaderPlatform\scripts\Generate-Launchers.ps1 -LoaderNames NUCORE_Intraday -PlatformRoot C:\ETL_Tools\DataLoaderPlatform }`
+3. In SSMS, run `sql\Core\hotfixes\2026-12-21_AddNucoreIntraday.sql`, which registers the loader
+   DISABLED, then its commented ENABLE block.
+4. In SSMS, run `sql\Core\hotfixes\2026-12-21_NucoreIntradayStatusView.sql`, then its commented
+   GRANT block with the dashboard's login.
+
+Rollback: `UPDATE core.LoaderSchedule SET IsEnabled = 0` for `NUCORE_Intraday` stops it at once.
+The daily run is unaffected either way.
