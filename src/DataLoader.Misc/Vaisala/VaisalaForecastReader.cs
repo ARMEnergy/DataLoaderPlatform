@@ -9,20 +9,42 @@ internal sealed record VaisalaRun(
     DateTimeOffset CreationTime, DateTimeOffset InitializationTime, DateTimeOffset StartTime, int Length, double?[]?[] Values);
 
 /// <summary>
+/// One validated page. <see cref="Runs"/> has one run per <c>creation_time</c>; <see cref="VendorCount"/> is
+/// how many the vendor sent (copies included), which is what the short-page stop must test (design §4).
+/// </summary>
+internal sealed record VaisalaPage(IReadOnlyList<VaisalaRun> Runs, int VendorCount, IReadOnlyList<VaisalaCollapsedCopy> Collapsed);
+
+/// <summary>
+/// A vendor copy dropped because it repeats the run before it on the page (same <c>creation_time</c>, same
+/// metadata, same deterministic series). <see cref="DifferingVariables"/> lists the quantile series that
+/// differed (empty when the copy was identical). Design §5.2 rule 5.
+/// </summary>
+internal sealed record VaisalaCollapsedCopy(DateTimeOffset CreationTime, IReadOnlyList<string> DifferingVariables);
+
+/// <summary>
 /// Reads one unit — one project, one Central creation day — by paging BACKWARDS (design §4), because
 /// the vendor ignores <c>min_creation_time</c> (API doc §4):
 /// <code>
 /// bound = WindowEnd
 /// loop: GET limit=10, variables, max_creation_time=bound (exclusive)
-///       validate the page (§5.2); de-duplicate runs on creation_time (the overlap run)
+///       validate the page (§5.2); collapse vendor copies of one run (rule 5); de-duplicate the overlap run
 ///       keep runs with WindowStart ≤ creation_time &lt; WindowEnd
-///       stop when the page has &lt; 10 runs or its oldest run is before WindowStart
+///       stop when the vendor sent &lt; 10 runs or the oldest run is before WindowStart
 ///       fail when the page added no new run (stuck paging)
 ///       bound = oldest creation_time + 1 s
 /// </code>
-/// The +1 s re-request means every page after the first must repeat the previous page's oldest run; a
-/// second run created in that same second then shows up as two runs sharing a <c>creation_time</c> on
-/// one page, which fails the unit rather than being lost (the table key could not hold both anyway).
+/// The +1 s re-request means every page after the first must repeat the previous page's oldest run, and it
+/// brings back every run created in that same second, so all copies of a run meet on one page as long as a
+/// second holds at most 10 runs (the page limit). More than that cannot be paged past and fails the unit.
+///
+/// <para>⚠ The vendor DOES return two runs with one <c>creation_time</c> (Aktina Solar 2025-07-12
+/// 07:46:21 CDT): same metadata and identical deterministic series, but different <c>power_P5</c>…<c>P95</c>,
+/// always in the same order. The key (project, CreationTime, HourEndingAt) can hold one, so the FIRST copy
+/// is kept and the rest dropped, with one Warning per run of the unit's day. A copy that differs in its
+/// metadata or in any deterministic series is a different run, and it still fails the unit, even when it was
+/// created on the neighbouring day (every page read is validated). A run served again on a later page is
+/// compared on its values too; if the vendor's first copy changed between requests, the earlier page's copy
+/// is kept, with a Warning.</para>
 ///
 /// <para>Every rule failure FAILS the unit (<see cref="VaisalaDataException"/>); nothing is silently
 /// dropped. An empty page 1 (<c>forecasts: []</c>) is a legitimate empty read (design §5.2): discovery
@@ -60,6 +82,9 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
         var bound = to;
         DateTimeOffset? overlap = null;
         var seen = new Dictionary<DateTimeOffset, VaisalaRun>();   // DateTimeOffset equality is on the instant
+        // Per run with vendor copies: the most copies one page showed, and every series any copy differed in.
+        // Logged once per run after paging, because a run's copies can straddle a page boundary.
+        var copies = new Dictionary<DateTimeOffset, (int Count, List<string> Differing)>();
         var kept = new List<VaisalaRun>();
         var pages = 0;
 
@@ -69,10 +94,20 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
                 throw new VaisalaDataException($"{where}: still paging after {MaxPagesPerUnit} pages; refusing to page further");
 
             var at = $"{where} page {page}";
-            IReadOnlyList<VaisalaRun> runs;
+            VaisalaPage parsed;
             using (var doc = await _api.GetForecastPageAsync(unit.Project, bound, at, cancellationToken).ConfigureAwait(false))
-                runs = ParsePage(doc.RootElement, _descriptor, unit.Project, bound, at);
+                parsed = ParsePage(doc.RootElement, _descriptor, unit.Project, bound, at);
+            var runs = parsed.Runs;
             pages = page;
+
+            foreach (var group in parsed.Collapsed.GroupBy(c => c.CreationTime))
+            {
+                var onPage = group.Count() + 1;   // the kept first copy plus the dropped ones
+                if (!copies.TryGetValue(group.Key, out var tally)) tally = (0, new List<string>());
+                foreach (var name in group.SelectMany(c => c.DifferingVariables))
+                    if (!tally.Differing.Contains(name, StringComparer.Ordinal)) tally.Differing.Add(name);
+                copies[group.Key] = (Math.Max(tally.Count, onPage), tally.Differing);
+            }
 
             // History exists before the day but no run was created on it: a vendor gap (design §5.2). Today's
             // unit is exempt: its day is not over, and before the first run of the day this is normal.
@@ -92,10 +127,16 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
             {
                 if (seen.TryGetValue(run.CreationTime, out var prior))
                 {
-                    if (prior.InitializationTime != run.InitializationTime || prior.StartTime != run.StartTime || prior.Length != run.Length)
-                        throw new VaisalaDataException(
-                            $"{at}: two different runs share creation_time {VaisalaTime.Format(run.CreationTime)}; the key (project, CreationTime, HourEndingAt) cannot hold both");
-                    continue;   // the expected overlap run
+                    // The expected overlap run. It must be the same run, compared on its values too (rule 5): a
+                    // metadata or deterministic difference fails the unit. A quantile difference means the vendor's
+                    // first copy changed between the two requests; the earlier page's copy stays.
+                    var again = Collapse(prior, run, _descriptor, unit.Project, at);
+                    if (again.DifferingVariables.Count > 0)
+                        _logger.LogWarning("[{Loader}] {Project}: the vendor's first copy of the run created {Creation} changed between " +
+                                           "two requests (differing: {Differing}); kept the earlier page's copy",
+                            _descriptor.LoaderId, unit.Project.Name, VaisalaTime.Format(run.CreationTime),
+                            string.Join(", ", again.DifferingVariables));
+                    continue;
                 }
 
                 seen.Add(run.CreationTime, run);
@@ -103,12 +144,28 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
                 if (run.CreationTime >= from && run.CreationTime < to) kept.Add(run);
             }
 
-            if (runs.Count < VaisalaApiClient.PageLimit || runs[^1].CreationTime < from) break;
+            // The VENDOR's count, not the collapsed one: a page of 10 holding two copies of one run is a full page,
+            // and stopping on its 9 runs would silently lose every older run of the day.
+            if (parsed.VendorCount < VaisalaApiClient.PageLimit || runs[^1].CreationTime < from) break;
             if (added == 0)
-                throw new VaisalaDataException($"{at}: the page added no new run (stuck paging at max_creation_time {VaisalaTime.FormatBound(bound)})");
+                throw new VaisalaDataException(parsed.Collapsed.Count > 0
+                    ? $"{at}: the vendor sent {parsed.VendorCount} runs and they hold only {runs.Count} creation_time(s), " +
+                      $"down to {VaisalaTime.Format(runs[^1].CreationTime)}; whole-second paging cannot get past more than " +
+                      $"{VaisalaApiClient.PageLimit} runs in one second (stuck paging at max_creation_time {VaisalaTime.FormatBound(bound)})"
+                    : $"{at}: the page added no new run (stuck paging at max_creation_time {VaisalaTime.FormatBound(bound)})");
 
             overlap = runs[^1].CreationTime;
             bound = overlap.Value.AddSeconds(1);
+        }
+
+        // One Warning per run of the unit's day; a neighbouring day's copies are that unit's to report.
+        foreach (var (creation, tally) in copies.OrderByDescending(c => c.Key))
+        {
+            if (creation < from || creation >= to) continue;
+            _logger.LogWarning("[{Loader}] {Project}: the vendor returned {Copies} runs created {Creation}; kept its first copy " +
+                               "(same metadata and deterministic series; differing: {Differing})",
+                _descriptor.LoaderId, unit.Project.Name, tally.Count, VaisalaTime.Format(creation),
+                tally.Differing.Count == 0 ? "none, identical" : string.Join(", ", tally.Differing));
         }
 
         var rows = new List<VaisalaForecastRow>(kept.Sum(r => r.Length));
@@ -144,7 +201,7 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
     }
 
     /// <summary>Design §5.2 rules 1, 4, 5 on the envelope; rules 2-3 per run in <see cref="ParseRun"/>.</summary>
-    internal static IReadOnlyList<VaisalaRun> ParsePage(JsonElement root, VaisalaApiDescriptor d, VaisalaProject project, DateTimeOffset bound, string where)
+    internal static VaisalaPage ParsePage(JsonElement root, VaisalaApiDescriptor d, VaisalaProject project, DateTimeOffset bound, string where)
     {
         if (root.ValueKind != JsonValueKind.Object)
             throw new VaisalaContractException($"{where}: the body is not a JSON object");
@@ -164,32 +221,75 @@ public sealed class VaisalaForecastReader : ISourceReader<VaisalaWorkUnit, Vaisa
             throw new VaisalaDataException($"{where}: {count} runs on a page requested with limit={VaisalaApiClient.PageLimit}; the vendor ignored the limit");
 
         var runs = new List<VaisalaRun>(count);
+        var collapsed = new List<VaisalaCollapsedCopy>();
         var n = 0;
         foreach (var item in forecasts.EnumerateArray())
         {
-            var run = ParseRun(item, d, project, $"{where} run {n}");
+            var at = $"{where} run {n}";
+            var run = ParseRun(item, d, project, at);
+            n++;
 
             // Rule 4: every run strictly before the bound, newest first.
             if (run.CreationTime >= bound)
                 throw new VaisalaDataException(
-                    $"{where} run {n}: creation_time {VaisalaTime.Format(run.CreationTime)} is not before max_creation_time {VaisalaTime.FormatBound(bound)}");
+                    $"{at}: creation_time {VaisalaTime.Format(run.CreationTime)} is not before max_creation_time {VaisalaTime.FormatBound(bound)}");
             if (runs.Count > 0)
             {
-                var previous = runs[^1].CreationTime;
-                // Rule 5: no two runs share a creation_time.
-                if (run.CreationTime == previous)
+                var previous = runs[^1];
+                // Rule 5: a second run with the same creation_time is kept out of the key, or it fails the unit.
+                if (run.CreationTime == previous.CreationTime)
+                {
+                    collapsed.Add(Collapse(previous, run, d, project, at));
+                    continue;
+                }
+                if (run.CreationTime > previous.CreationTime)
                     throw new VaisalaDataException(
-                        $"{where}: two runs share creation_time {VaisalaTime.Format(run.CreationTime)}; the key (project, CreationTime, HourEndingAt) cannot hold both");
-                if (run.CreationTime > previous)
-                    throw new VaisalaDataException(
-                        $"{where} run {n}: creation_time {VaisalaTime.Format(run.CreationTime)} is newer than the run before it; the page is not newest-first");
+                        $"{at}: creation_time {VaisalaTime.Format(run.CreationTime)} is newer than the run before it; the page is not newest-first");
             }
 
             runs.Add(run);
-            n++;
         }
 
-        return runs;
+        return new VaisalaPage(runs, count, collapsed);
+    }
+
+    /// <summary>
+    /// Rule 5 (design §5.2). <paramref name="copy"/> shares <paramref name="kept"/>'s creation_time. It is the same
+    /// run, and is dropped in favour of the vendor's first copy, only when its initialization_time, start_time and
+    /// length match and every deterministic series is identical; only quantile series may differ. The vendor's
+    /// order of such copies was verified stable (7 requests, 4 bounds, limits 10 and 3), so "first" is
+    /// deterministic; a later page that serves another copy first is caught by the cross-page compare. Anything else
+    /// is two different runs the key cannot hold, and fails the unit.
+    /// </summary>
+    internal static VaisalaCollapsedCopy Collapse(VaisalaRun kept, VaisalaRun copy, VaisalaApiDescriptor d, VaisalaProject project, string where)
+    {
+        var shared = $"{where}: two different runs share creation_time {VaisalaTime.Format(copy.CreationTime)}";
+        const string key = "the key (project, CreationTime, HourEndingAt) cannot hold both";
+
+        if (kept.InitializationTime != copy.InitializationTime || kept.StartTime != copy.StartTime || kept.Length != copy.Length)
+            throw new VaisalaDataException($"{shared} (initialization_time, start_time or length differ); {key}");
+
+        var differing = new List<string>();
+        foreach (var v in project.Requested)
+        {
+            var index = d.IndexOf(v.ApiName);
+            if (SameSeries(kept.Values[index], copy.Values[index])) continue;
+            if (!v.IsQuantile)
+                throw new VaisalaDataException($"{shared} ('{v.ApiName}' differs, and it is not a quantile series); {key}");
+            differing.Add(v.ApiName);
+        }
+
+        return new VaisalaCollapsedCopy(kept.CreationTime, differing);
+    }
+
+    /// <summary>Value-for-value equality; both values came from vendor JSON, so equal text gives equal doubles.</summary>
+    private static bool SameSeries(double?[]? a, double?[]? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        if (a.Length != b.Length) return false;
+        for (var i = 0; i < a.Length; i++)
+            if (a[i] != b[i]) return false;
+        return true;
     }
 
     /// <summary>Design §3 and §5.2 rules 2-3 for one run.</summary>

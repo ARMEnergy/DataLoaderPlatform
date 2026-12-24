@@ -159,9 +159,10 @@ days are handled by the conversion; US transitions are at 02:00, so midnight is 
 bound = to                                    # exclusive upper bound on creation_time
 loop:
   GET {project}/forecasts/{source}?limit=10&variables={requested}&max_creation_time={bound:o, UTC 'Z'}
-  validate the page (§5); de-duplicate runs on creation_time (an overlap run is expected)
+  validate the page (§5); collapse vendor copies of one run (§5.2 rule 5);
+    de-duplicate runs on creation_time (an overlap run is expected)
   keep runs with from ≤ creation_time < to; write them (one TVP batch per page)
-  if page has < 10 runs, or oldest creation_time < from: stop
+  if the VENDOR sent < 10 runs (copies included), or oldest creation_time < from: stop
   if the page added no new run: fail the unit (stuck paging guard)
   bound = oldest creation_time + 1 s          # +1 s: robust against two runs in one whole second
 ```
@@ -201,9 +202,32 @@ loop:
    `Pa`, `m s-1`, `deg`, `m`, `categorical`), and `values.Length == length`.
 3. Each value is a JSON number or `null` (→ NULL). A string, bool, object or array fails the unit.
    `precipitation_type` must be an integer 0…255.
-4. Runs on a page are strictly decreasing in `creation_time` after de-duplication, and every run is
-   strictly before the request's `bound`.
-5. No two kept runs share `creation_time` (the PK would reject it anyway; fail first with a clear message).
+4. Runs on a page are strictly decreasing in `creation_time` after rule 5, and every run is strictly
+   before the request's `bound`.
+5. **Vendor copies of one run (changed 2026-12-24).** The vendor can return two runs with the same
+   `creation_time`. The first local backfill failed on Aktina Solar 2025-07-12 07:46:21 CDT: same
+   `initialization_time`, `start_time` and `length`, identical `power` and weather series, but different
+   `power_P5`…`power_P95` (up to 6.6 MW). The vendor's order of the two was the same in 7 requests over
+   4 bounds and two limits. The key holds one, so:
+   - a later copy whose metadata and **every non-quantile series** match the run before it is dropped
+     and the **first** copy is kept. Quantile series are the descriptor's `IsQuantile` variables:
+     3TIER's five `power_P*`, none on Xweather;
+   - one Warning per run of the unit's day, logged after paging, gives the most copies any page showed
+     and every quantile series that differed (or "identical"). A neighbouring day's copies are that
+     day's unit to report;
+   - a copy differing in metadata or in any non-quantile series is a different run: the unit fails,
+     even when the copy was created on the neighbouring day, because every page read is validated;
+   - the overlap run served again on the next page is compared on its values too. If its quantiles
+     changed (the vendor's "first" copy is a different one on this request), the earlier page's copy
+     stays and a Warning says so;
+   - the short-page stop (§4) tests the vendor's count. A full page whose last two places are one run's
+     copies holds 9 runs, and stopping there would silently lose the rest of the day;
+   - more than 10 runs in one second cannot be paged past with whole-second bounds: the unit fails with
+     a message saying so (never seen);
+   - a scan of each project's full window (`scratchpad\probes\Vaisala\Scan-Duplicates.ps1`, 2026-12-24)
+     found none on either Xweather project (4,403 and 5,559 runs). On 3TIER it found exactly two pairs
+     in 2025-01-01 → 2026-12-24 (6,205 pages, ~55,800 runs): 2025-07-12 07:46:21 CDT and 2025-01-14
+     08:44:58 CST. Both differ only in the five `power_P*` series.
 
 An empty `forecasts` array is a **legitimate empty read** (before history start, or a vendor gap such as
 Lockett 2026-09-29 → 2026-11-03), because §5.1 guarantees every requested variable exists. The unit

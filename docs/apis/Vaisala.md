@@ -59,7 +59,14 @@ All `GET`, JSON. Path segments are URL-encoded (`Aktina%20Solar`, `3TIER%20Blend
    "variables":{"power":{"values":[253.50332355991284, 238.71, ...],"unit":"MW"}}}]}
 ```
 
-- One element of `forecasts` is one **run** (vintage), identified by `creation_time`.
+- One element of `forecasts` is one **run** (vintage), identified by `creation_time`. ⚠ **Not always unique**
+  (found 2026-12-24): 3TIER returned two runs created Aktina Solar 2025-07-12 07:46:21 CDT. They have the
+  same `initialization_time`, `start_time` and `length`, and identical `power`, weather, `power_capacity` and
+  `relative_power` series, but different `power_P5`…`power_P95`: 137 to 235 of 370 values differ per series,
+  by up to 6.6 MW (P90), and 226 by up to 4.1 MW for P50. The vendor returned them in the same order in 7 requests (4 bounds, `limit` 10 and 3).
+  There is no run id to tell them apart. Without `variables`, only `power` comes back, so the two look
+  byte-identical. A full scan from 2025-01-01 found one more 3TIER pair (2025-01-14 08:44:58 CST, same
+  pattern) in ~55,800 runs, and none on either Xweather project.
 - `values[i]` is the value for the hour **ending** at `start_time + i × sample_period` (§5).
 - `length` = `values.Length` for every variable (0 mismatches over 284 runs) **[LIVE]**.
 - `sample_period` was `3600` on every run seen. The loader rejects any other value.
@@ -179,3 +186,6 @@ unit rather than storing wrong numbers).
 7. 3TIER project names are case-sensitive; Xweather wants the UUID.
 8. A request without `limit` returns only the latest run, so a loader that runs less often than the
    vendor publishes silently drops every run in between.
+9. Two runs can share one `creation_time` (§3), differing only in the percentile series. A page of 10
+   that holds both copies has 9 distinct runs, so "fewer than 10 means the last page" must count what the
+   vendor sent, or the rest of the day is lost.
