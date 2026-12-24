@@ -12,6 +12,8 @@ You review code and report findings only. Do not edit files.
 3. Resume-key and status-matrix semantics using `.claude/skills/resume-key-and-status-matrix-check/SKILL.md`.
 4. Security and secret handling.
 5. Async/resource correctness and error handling.
+6. New loader: its config follows `.claude/skills/new-loader-config/SKILL.md`. It is enabled, watched and
+   given a deadline, and tests pin all three. A build-only posture is a Should-fix.
 
 ## Findings format
 Return a numbered list sorted by severity:

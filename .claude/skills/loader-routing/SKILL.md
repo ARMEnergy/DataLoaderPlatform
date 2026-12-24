@@ -30,6 +30,10 @@ Choose exactly one route:
 6. CODE_TESTER
 7. DATA_QUALITY_VALIDATOR (only with live loaded DB)
 
+A new loader also applies `.claude/skills/new-loader-config/SKILL.md`. It ships live in config by default:
+it is in `Platform:EnabledLoaders`, has a watchdog entry and a run deadline, and tests pin all three.
+APPLICATION_DESIGNER sets the values, CODER applies them, and CODE_REVIEWER/CODE_TESTER check them.
+
 ## Output template
 - Route: Fast lane or Full lane
 - Why: one sentence
