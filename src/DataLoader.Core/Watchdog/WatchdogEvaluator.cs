@@ -37,9 +37,14 @@ public static class WatchdogEvaluator
         DateTime nowCentral,
         IReadOnlyList<string> degraded)
     {
+        // LastSuccess is null when no row of the group has one (Max over a nullable
+        // selector skips nulls and returns null for an all-null group).
         var seen = lastRuns
             .GroupBy(r => r.LoaderName, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Max(r => r.LastStartCentral), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(
+                g => g.Key,
+                g => (LastStart: g.Max(r => r.LastStartCentral), LastSuccess: g.Max(r => r.LastSuccessStartCentral)),
+                StringComparer.OrdinalIgnoreCase);
 
         var overdue = new List<OverdueLoader>();
         var misconfigured = new List<string>();
@@ -73,20 +78,47 @@ public static class WatchdogEvaluator
                 continue;
             }
 
-            if (!seen.TryGetValue(loaderName, out var lastStart))
+            var fromSuccess = loaderSettings.GapFromLastSuccess;
+
+            if (!seen.TryGetValue(loaderName, out var last))
             {
-                overdue.Add(new OverdueLoader(loaderName, null, double.PositiveInfinity, loaderSettings.MaxGapHours));
+                overdue.Add(new OverdueLoader(
+                    loaderName, null, double.PositiveInfinity, loaderSettings.MaxGapHours, fromSuccess));
                 continue;
             }
 
+            // GapFromLastSuccess: a loader that runs every 10 minutes and fails every time
+            // is never late by its last START, so the gap is measured from its last
+            // SUCCESSFUL start instead. One that has run but never succeeded has nothing to
+            // measure from, and is as overdue as one that never ran.
+            DateTime measuredFrom;
+            if (fromSuccess)
+            {
+                if (last.LastSuccess is not { } lastSuccess)
+                {
+                    overdue.Add(new OverdueLoader(
+                        loaderName, last.LastStart, double.PositiveInfinity, loaderSettings.MaxGapHours, true, null));
+                    continue;
+                }
+                measuredFrom = lastSuccess;
+            }
+            else
+            {
+                measuredFrom = last.LastStart;
+            }
+
             var hours = loaderSettings.SkipWeekends
-                ? ElapsedHoursExcludingWeekends(lastStart, nowCentral)
-                : (nowCentral - lastStart).TotalHours;
+                ? ElapsedHoursExcludingWeekends(measuredFrom, nowCentral)
+                : (nowCentral - measuredFrom).TotalHours;
 
             // Strictly greater-than: a loader on a 24h cadence with a 24h
             // threshold must not alert on ordinary scheduling jitter.
             if (hours > loaderSettings.MaxGapHours)
-                overdue.Add(new OverdueLoader(loaderName, lastStart, hours, loaderSettings.MaxGapHours));
+            {
+                overdue.Add(fromSuccess
+                    ? new OverdueLoader(loaderName, last.LastStart, hours, loaderSettings.MaxGapHours, true, measuredFrom)
+                    : new OverdueLoader(loaderName, last.LastStart, hours, loaderSettings.MaxGapHours));
+            }
         }
 
         return new WatchdogReport
@@ -99,6 +131,38 @@ public static class WatchdogEvaluator
             Misconfigured = misconfigured,
             Degraded = degraded
         };
+    }
+
+    /// <summary>
+    /// <paramref name="result"/> without the runs of loaders listed in
+    /// <c>Platform:Watchdog:Loaders</c> with <see cref="WatchdogLoaderSettings.ReportFailedRuns"/>
+    /// false, from BOTH lists: <see cref="RecentFailuresResult.Failures"/> (email and open
+    /// FAILED findings) and <see cref="RecentFailuresResult.Suppressed"/> (the already-resolved
+    /// FAILED rows the sink records for trend history). A loader that is not listed is kept,
+    /// as FAILED has always reported any loader's failed run.
+    ///
+    /// <para><c>WatchdogRunner</c> applies this once, straight after the read, so every later
+    /// use (the log lines, <see cref="Evaluate"/>, <see cref="WatchdogFindingMapper.BuildFindings"/>)
+    /// sees the filtered result. Returns <paramref name="result"/> itself when nothing is
+    /// dropped, so a pass with no such loader is exactly what it was before the setting
+    /// existed. <paramref name="dropped"/> lists what was removed, for the log.</para>
+    ///
+    /// <para>Filtering after resolution rather than in SQL costs only the resolution reads for
+    /// those runs (bounded by the 2-hour window), and keeps <see cref="IWatchdogRepository"/>
+    /// unchanged. Resolution is per run, so it changes nothing for the runs kept.</para>
+    /// </summary>
+    public static RecentFailuresResult ExcludeUnreportedFailures(
+        RecentFailuresResult result, WatchdogSettings settings, out IReadOnlyList<RecentFailure> dropped)
+    {
+        bool Reported(RecentFailure f) => settings.FindLoader(f.LoaderName)?.ReportFailedRuns ?? true;
+
+        var removed = result.Failures.Concat(result.Suppressed).Where(f => !Reported(f)).ToList();
+        dropped = removed;
+        if (removed.Count == 0) return result;
+
+        return new RecentFailuresResult(
+            result.Failures.Where(Reported).ToList(),
+            result.Suppressed.Where(Reported).ToList());
     }
 
     /// <summary>

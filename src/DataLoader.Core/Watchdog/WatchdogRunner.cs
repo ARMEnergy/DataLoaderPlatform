@@ -193,6 +193,23 @@ public sealed class WatchdogRunner
             failuresResult = new RecentFailuresResult(Array.Empty<RecentFailure>(), Array.Empty<RecentFailure>());
         }
 
+        // ReportFailedRuns = false: drop those loaders' failed runs HERE, before anything below
+        // logs, emails or persists them, so they appear nowhere as recent failures (neither
+        // in RecentFailures nor as already-resolved FAILED rows from Suppressed). Outside the
+        // catch above on purpose: this is config, not a database read, and must not degrade
+        // FAILED. A pass with no such loader gets the same result object back.
+        failuresResult = WatchdogEvaluator.ExcludeUnreportedFailures(failuresResult, _settings, out var notReported);
+        if (notReported.Count > 0)
+        {
+            _logger.LogInformation(
+                "Watchdog: {Count} failed run(s) not reported, because ReportFailedRuns is false for {Loaders}",
+                notReported.Count,
+                string.Join(", ", notReported
+                    .Select(f => WatchdogFindingMapper.CanonicalLoaderName(f.LoaderName.Trim(), _settings))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)));
+        }
+
         var failures = failuresResult.Failures;
 
         // ADDPROC_FAILED: post-run steps that failed and have not succeeded since. Degrades

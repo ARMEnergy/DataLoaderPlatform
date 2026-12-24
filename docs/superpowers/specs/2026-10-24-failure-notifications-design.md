@@ -509,3 +509,87 @@ without a specific request.
 5. Watchdog data access + `--watchdog` mode + argument-parsing tests
 6. `appsettings.json` keys, `Watchdog.cmd` (dev form), README/RUNBOOK notes
 7. Solution-wide test run; hand over the deploy commands
+
+## Addendum (2026-12-21): per-loader failure-streak rule
+
+**Why.** `PlatformHost` sends one e-mail per host invocation in which a loader failed. That is
+right for a daily loader, but `NUCORE_Intraday` runs every 10 minutes (design
+`2026-12-21-nucore-intraday-design.md` §2.6), and a whole-day outage would send up to 144 e-mails.
+
+**The rule is opt-in and per loader.** It is configured under `Platform:Notifications:Loaders:<Name>`:
+
+```json
+"Loaders": { "NUCORE_Intraday": { "AlertAfterConsecutiveFailures": 3, "RepeatAfterHours": 6, "NotifyRecovery": true } }
+```
+
+- **No entry, or `AlertAfterConsecutiveFailures` ≤ 0:** exactly today's behaviour. The class
+  default is EMPTY, so no other loader changes.
+- **`RepeatAfterHours`:** 0 (the default) means no reminders. **`NotifyRecovery`** defaults to true.
+- **A negative or non-finite value:** the rule is OFF for that loader, with a warning in its log
+  (`NotificationSettings.FailureStreakRuleFor`). It never throws and never touches other loaders.
+  Off means MORE mail, which is the safe direction.
+- **It applies only when the run's results hold exactly ONE loader** and that loader has a rule.
+  Production always runs one loader per invocation.
+
+**Classification.**
+
+| Run | Failure | Success | Neutral (neither breaks nor extends a streak) |
+|---|---|---|---|
+| History (`core.LoaderRun_Summary`) | `Success = 0`, or `Success` NULL (killed, never closed) | `Success = 1 AND HasErrors = 0` | everything else |
+| Current run (`LoaderRunResult`) | `!Success` | `Success`, no failed unit, no error message | everything else: the overlap skip, a run that yielded part-way |
+
+**Decision** (`FailureStreakPolicy.Decide`, pure). The streak is counted newest first: consecutive
+failures, including the current run, skipping neutrals, stopping at the first success.
+
+- **Current run failed.** Send when the streak equals N. Past N, with R = `RepeatAfterHours` > 0,
+  send a reminder on the first failure at or after tN + k×R (k ≥ 1). tN is the start of the N-th
+  failure, counted from the oldest. Otherwise the e-mail is suppressed.
+- **Current run succeeded.** Send a recovery notice (`FailureStreakRecoveryNotice`,
+  `RECOVERED: <Loader> after <n> failed runs`) when the streak before it reached N and
+  `NotifyRecovery` is on.
+- **Current run neutral.** Nothing.
+
+The alert and each reminder carry one line in `RunFailureReport.Footnote`, for example "Alerting
+after 3 consecutive failed runs (first at 13:10 Central). While it keeps failing you get one
+reminder every 6 h, and a notice when it recovers." or "Still failing: 37 consecutive failed runs
+since 13:10 Central." A whole-day outage sends about 5 e-mails (1 alert, 3 reminders, 1 recovery).
+
+**What is never suppressed.** If the report has other news, it goes out exactly as today, even
+when the rule would suppress this loader's failure. Other news means `StaleRowsClosed > 0`, a
+post-run chain failure, or an `Exception`. Bootstrap failures (`Program.cs`) never pass through
+the rule.
+
+**History read** (`SqlFailureStreakHistory`). This is an inline, parameterised, read-only SELECT
+on `Platform:LoadLogConnectionString`, in the same pattern as `SqlWatchdogRepository`. It reads
+that loader only, `TOP (2000)`, `StartTime >= DATEADD(day, -7, <now Central>)`, and excludes the
+current run by `RunId` through `core.LoaderRun`. It adds no SQL objects. Rows are ordered by
+`LoaderRunId DESC` (run-start order) rather than `StartTime`, because Central wall-clock time
+repeats an hour on the fall-back day. Rows with a NULL `LoaderName` (a run with no `core.LoadLog`
+row, such as an overlap skip) do not match the name, so they are neutral.
+
+**Fail open.** If the history read throws, or takes longer than 30 s (connection retries
+included), the report is sent exactly as today, with a warning in the log. The same applies if
+anything else in `FailureStreakGate` throws.
+
+**Wiring.** `PlatformHost` takes `FailureStreakGate? failureStreak = null` as an optional, trailing
+constructor dependency, so every existing caller and test is unchanged. `Program.cs` registers
+`IFailureStreakHistory` → `SqlFailureStreakHistory` and `FailureStreakGate` next to the notifier.
+
+**Traps.**
+- **When the 7-day window holds no success**, the oldest failure in it is taken as the streak
+  start. Reminders then fall on a fixed Central grid of R-hour boundaries (from 2000-01-01 00:00),
+  never sooner than R after that window's N-th failure. Anchoring on that tN instead would slide
+  with the window: after a week of failures every 10 minutes, this − tN stays constant and
+  reminders would stop for good. When that switch happens, one reminder gap can run from about
+  R − 20 min up to 2R.
+- **A non-numeric value fails the binding of the whole section.** For example,
+  `"RepeatAfterHours": "6h"` makes `FromConfiguration` throw, as a typo in any other key here
+  would. That takes the existing degrade path: notifications are DISABLED for every loader, with
+  an error in the log. Loaders still run.
+- **Fall-back day.** The reminder arithmetic uses Central wall-clock time, so once a year a reminder
+  can move by up to an hour.
+- **A failed run that wrote no `core.LoadLog` row is invisible to later reads.** Its summary row
+  has a NULL `LoaderName`. A loader that fails that way on every run sees each failure as the
+  first, and never reaches N. `NUCORE_Intraday` records its probe as a LoadLog unit for exactly
+  this reason (intraday design §1, step 6). The watchdog's gap check (§2.7 there) covers what is
+  left.

@@ -28,6 +28,7 @@ public sealed class PlatformHost
     private readonly IAdditionalProcessRunner _additionalProcesses;
     private readonly ILoadLogSweeper? _loadLogSweeper;
     private readonly IFailureNotifier? _notifier;
+    private readonly FailureStreakGate? _failureStreak;
     private readonly PlatformSettings _settings;
     private readonly ILogger<PlatformHost> _logger;
 
@@ -43,7 +44,8 @@ public sealed class PlatformHost
         IOptions<PlatformSettings> settings,
         ILogger<PlatformHost> logger,
         ILoadLogSweeper? loadLogSweeper = null,
-        IFailureNotifier? notifier = null)
+        IFailureNotifier? notifier = null,
+        FailureStreakGate? failureStreak = null)
     {
         _services = services;
         _modules = modules;
@@ -52,6 +54,7 @@ public sealed class PlatformHost
         _additionalProcesses = additionalProcesses;
         _loadLogSweeper = loadLogSweeper;
         _notifier = notifier;
+        _failureStreak = failureStreak;
         _settings = settings.Value;
         _logger = logger;
     }
@@ -399,6 +402,12 @@ public sealed class PlatformHost
     /// swallows everything, but a run that loaded millions of rows must not be reported
     /// as failed because a mail relay was down, so the host does not rely on another
     /// component's politeness.</para>
+    ///
+    /// <para>With a <see cref="FailureStreakGate"/> (optional; registered by the host's
+    /// <c>Program.cs</c>), a loader that opted in under <c>Platform:Notifications:Loaders</c> is
+    /// e-mailed per failure STREAK rather than per failed run. Without one, or for any loader
+    /// without a rule, the report goes to the notifier exactly as before. The gate fails open:
+    /// if it cannot decide, the report is sent.</para>
     /// </summary>
     private async Task ReportRunOutcomeAsync(
         Guid runId, DateTime startedAt, TimeSpan elapsed, IReadOnlyList<LoaderRunResult> results,
@@ -425,7 +434,23 @@ public sealed class PlatformHost
 
             // CancellationToken.None — an operator stopping the job should still
             // learn why it was failing.
-            await _notifier.NotifyAsync(report, CancellationToken.None).ConfigureAwait(false);
+            IReadOnlyList<INotificationPayload> payloads = _failureStreak is null
+                ? new INotificationPayload[] { report }
+                : await _failureStreak.ApplyAsync(report, CancellationToken.None).ConfigureAwait(false);
+
+            // One attempt per payload, each guarded on its own, so a recovery notice is not lost
+            // because the report before it threw.
+            foreach (var payload in payloads)
+            {
+                try
+                {
+                    await _notifier.NotifyAsync(payload, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failure notification threw; the run's own outcome is unchanged");
+                }
+            }
         }
         catch (Exception ex)
         {

@@ -7,8 +7,12 @@ namespace DataLoader.Core.Watchdog;
 /// <para>⚠ <c>LastStartCentral</c> is US CENTRAL, not UTC — production's
 /// <c>usp_CompleteLoaderRun</c> converts before storing. The name says so
 /// because mixing it with a UTC clock reports the entire platform overdue.</para>
+///
+/// <para><see cref="LastSuccessStartCentral"/> is the start of the most recent run with
+/// <c>Success = 1</c> (also CENTRAL), or null when the loader has no successful run on
+/// record. Only <see cref="WatchdogLoaderSettings.GapFromLastSuccess"/> loaders read it.</para>
 /// </summary>
-public sealed record LoaderLastRun(string LoaderName, DateTime LastStartCentral);
+public sealed record LoaderLastRun(string LoaderName, DateTime LastStartCentral, DateTime? LastSuccessStartCentral = null);
 
 /// <summary>
 /// A <c>core.LoaderRun</c> row that never closed. Its timestamp IS UTC — a
@@ -91,12 +95,27 @@ public sealed record AddProcFailure(
     public bool Healed => LastSucceededCentral is { } s && s > LastFailedCentral;
 }
 
-/// <summary>A loader that has not run recently enough.</summary>
+/// <summary>
+/// A loader that has not run recently enough.
+///
+/// <para><see cref="LastStartCentral"/> is always the last run of any outcome (null: never
+/// ran). <see cref="HoursSinceLastRun"/> is the gap that was compared against
+/// <see cref="MaxGapHours"/>: since <see cref="LastStartCentral"/> normally, since
+/// <see cref="LastSuccessCentral"/> when <see cref="GapFromLastSuccess"/>, weekdays only
+/// with <see cref="WatchdogLoaderSettings.SkipWeekends"/>, and +∞ when there is nothing to
+/// measure from (never ran, or never succeeded).</para>
+///
+/// <para><see cref="GapFromLastSuccess"/> mirrors the loader's setting;
+/// <see cref="LastSuccessCentral"/> is set only with it, and null there means no successful
+/// run on record. Both default to the original start-based shape.</para>
+/// </summary>
 public sealed record OverdueLoader(
     string LoaderName,
     DateTime? LastStartCentral,
     double HoursSinceLastRun,
-    int MaxGapHours);
+    int MaxGapHours,
+    bool GapFromLastSuccess = false,
+    DateTime? LastSuccessCentral = null);
 
 // ------------------------------------------------------------------------------------
 // Resolution inputs/outputs for WatchdogFailureResolver. Deliberately separate from the

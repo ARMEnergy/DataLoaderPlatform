@@ -57,6 +57,53 @@ public sealed class NotificationSettings
     public int TimeoutSeconds { get; set; } = 30;
 
     /// <summary>
+    /// Per-loader options keyed by loader name (<c>Platform:Notifications:Loaders:&lt;Name&gt;</c>),
+    /// today only the opt-in failure-streak rule. EMPTY by default, so no loader changes behaviour
+    /// unless it is listed. Read through <see cref="FailureStreakRuleFor"/>, which matches the
+    /// name case-insensitively whatever comparer the configuration binder left on the dictionary.
+    /// </summary>
+    public Dictionary<string, LoaderNotificationSettings> Loaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The failure-streak rule for <paramref name="loaderId"/>, or null when it has none: no entry,
+    /// <c>AlertAfterConsecutiveFailures</c> ≤ 0, or an INVALID entry.
+    ///
+    /// <para>⚠ Never throws. A bad value in this side channel must not stop a loader, and must
+    /// not cost the platform its other e-mails either: an invalid entry (a negative or non-finite
+    /// number) turns the rule off for that loader only and returns the reason in
+    /// <paramref name="warning"/>, which the caller logs. With the rule off the loader is e-mailed
+    /// on every failure, as today. That is the safe direction: more mail, never less.</para>
+    /// </summary>
+    public FailureStreakRule? FailureStreakRuleFor(string loaderId, out string? warning)
+    {
+        warning = null;
+
+        foreach (var (key, entry) in Loaders)
+        {
+            if (!string.Equals(key, loaderId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (entry is null) return null;
+
+            if (entry.AlertAfterConsecutiveFailures < 0 ||
+                entry.RepeatAfterHours < 0 || !double.IsFinite(entry.RepeatAfterHours))
+            {
+                warning =
+                    $"'{SectionName}:Loaders:{key}' is invalid (AlertAfterConsecutiveFailures " +
+                    $"{entry.AlertAfterConsecutiveFailures}, RepeatAfterHours " +
+                    $"{entry.RepeatAfterHours.ToString(System.Globalization.CultureInfo.InvariantCulture)}); " +
+                    "both must be 0 or more. The failure-streak rule is OFF for this loader: " +
+                    "every failed run sends an e-mail, as for any loader without the rule.";
+                return null;
+            }
+
+            return entry.AlertAfterConsecutiveFailures == 0
+                ? null
+                : new FailureStreakRule(entry.AlertAfterConsecutiveFailures, entry.RepeatAfterHours, entry.NotifyRecovery);
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Keys that must never appear. The endpoint advertises no <c>AUTH</c>
     /// verb, so a credential here would be dead config that looks alive.
     /// </summary>

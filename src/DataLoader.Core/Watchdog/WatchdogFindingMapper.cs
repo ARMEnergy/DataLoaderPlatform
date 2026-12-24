@@ -61,6 +61,28 @@ public static class WatchdogFindingMapper
             var skipWeekends = settings.Loaders is not null &&
                                settings.Loaders.TryGetValue(name, out var ls) && ls.SkipWeekends;
 
+            var detail = new Dictionary<string, object?>
+            {
+                ["lastStartCentral"] = CentralText(o.LastStartCentral),
+                // Infinity for a loader that has never run (or, with gapFromLastSuccess, never
+                // succeeded) — System.Text.Json throws on it, and "infinite hours" is not a
+                // number anyone should chart anyway.
+                ["hoursSinceLastRun"] = FiniteOrNull(o.HoursSinceLastRun),
+                ["maxGapHours"] = o.MaxGapHours,
+                ["skipWeekends"] = skipWeekends,
+                ["neverRun"] = neverRun
+            };
+
+            // Only for a GapFromLastSuccess loader, so every other OVERDUE DetailJson stays
+            // byte-for-byte what it was. hoursSinceLastRun is then measured from
+            // lastSuccessCentral (it is always the gap compared against maxGapHours).
+            if (o.GapFromLastSuccess)
+            {
+                detail["gapFromLastSuccess"] = true;
+                detail["lastSuccessCentral"] = CentralText(o.LastSuccessCentral);
+                detail["neverSucceeded"] = o.LastSuccessCentral is null;
+            }
+
             rows.Add(new WatchdogFindingRow(
                 $"{WatchdogSignals.Overdue}|{name}",
                 WatchdogSignals.Overdue,
@@ -68,16 +90,7 @@ public static class WatchdogFindingMapper
                 null,
                 SeverityCritical,
                 Summary(WatchdogReport.OverdueLine(o)),
-                Detail(new Dictionary<string, object?>
-                {
-                    ["lastStartCentral"] = CentralText(o.LastStartCentral),
-                    // Infinity for a loader that has never run — System.Text.Json throws on
-                    // it, and "infinite hours" is not a number anyone should chart anyway.
-                    ["hoursSinceLastRun"] = FiniteOrNull(o.HoursSinceLastRun),
-                    ["maxGapHours"] = o.MaxGapHours,
-                    ["skipWeekends"] = skipWeekends,
-                    ["neverRun"] = neverRun
-                }),
+                Detail(detail),
                 false));
         }
 

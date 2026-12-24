@@ -7,7 +7,10 @@ namespace DataLoader.Core.Watchdog;
 /// </summary>
 public interface IWatchdogRepository
 {
-    /// <summary>Most recent start per loader, in CENTRAL time (see <see cref="LoaderLastRun"/>).</summary>
+    /// <summary>
+    /// Most recent start per loader, and most recent start of a SUCCESSFUL run (null when
+    /// there is none), in CENTRAL time (see <see cref="LoaderLastRun"/>).
+    /// </summary>
     Task<IReadOnlyList<LoaderLastRun>> GetLastRunsAsync(CancellationToken cancellationToken);
 
     /// <summary>
