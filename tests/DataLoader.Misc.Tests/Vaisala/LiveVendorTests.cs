@@ -100,6 +100,26 @@ public sealed class LiveVendorTests : IClassFixture<LiveVendorFixture>
     [VaisalaLiveFact(VaisalaApis.ThreeTierId)]
     public Task ThreeTier_Aktina_2025_11_02_fall_back_day_has_86_runs() => ReadPastDayAsync(VaisalaApis.ThreeTier, Aktina, D("2025-11-02"), 86, hours: 25);
 
+    // The two days whose vendor pages hold two runs with one creation_time (design §5.2 rule 5). Both failed the
+    // first local backfill; each must now read every run once and log exactly one copy Warning.
+    [VaisalaLiveFact(VaisalaApis.ThreeTierId)]
+    public Task ThreeTier_Aktina_2025_07_12_has_82_runs_and_one_copied_run() =>
+        ReadDayWithCopiesAsync(D("2025-07-12"), 82, "2025-07-12T07:46:21-05:00");
+
+    [VaisalaLiveFact(VaisalaApis.ThreeTierId)]
+    public Task ThreeTier_Aktina_2025_01_14_has_77_runs_and_one_copied_run() =>
+        ReadDayWithCopiesAsync(D("2025-01-14"), 77, "2025-01-14T08:44:58-06:00");
+
+    private async Task ReadDayWithCopiesAsync(DateOnly day, int expectedRuns, string copied)
+    {
+        var live = await ReadPastDayAsync(VaisalaApis.ThreeTier, Aktina, day, expectedRuns);
+        // The fixture's log is shared by every live test, so match this run's own Warning.
+        var warning = Assert.Single(live.Session.Logs.OfLevel(LogLevel.Warning),
+            e => e.Message.Contains($"returned 2 runs created {copied}; kept its first copy", StringComparison.Ordinal));
+        Assert.Contains("power_P5, power_P10, power_P50, power_P90, power_P95", warning.Message);
+        _out.WriteLine($"  copy warning logged: {warning.Message.Split(" || ")[0]}");
+    }
+
     [VaisalaLiveFact(VaisalaApis.XweatherId)]
     public Task Xweather_Lockett_2026_12_22_has_46_runs() => ReadPastDayAsync(VaisalaApis.Xweather, Lockett, D("2026-12-22"), 46);
 

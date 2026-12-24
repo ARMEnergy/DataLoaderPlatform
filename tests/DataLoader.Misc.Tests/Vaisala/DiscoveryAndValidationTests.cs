@@ -269,18 +269,18 @@ public sealed class DiscoveryAndValidationTests
     };
 
     private static IReadOnlyList<VaisalaRun> Parse(JsonObject envelope) =>
-        VaisalaForecastReader.ParsePage(JsonDocument.Parse(envelope.ToJsonString()).RootElement, VaisalaApis.Xweather, Lockett, Bound, "t");
+        VaisalaForecastReader.ParsePage(JsonDocument.Parse(envelope.ToJsonString()).RootElement, VaisalaApis.Xweather, Lockett, Bound, "t").Runs;
 
     [Fact]
     public void The_live_all_variables_run_validates()
     {
         using var doc = JsonDocument.Parse(Samples.Fixture("x_allvars.json"));
-        var run = Assert.Single(VaisalaForecastReader.ParsePage(doc.RootElement, VaisalaApis.Xweather, Lockett, Bound, "t"));
+        var run = Assert.Single(VaisalaForecastReader.ParsePage(doc.RootElement, VaisalaApis.Xweather, Lockett, Bound, "t").Runs);
         Assert.Equal(376, run.Length);
         Assert.All(run.Values, v => Assert.Equal(376, v!.Length));
 
         using var v3 = JsonDocument.Parse(Samples.Fixture("v_allvars.json"));
-        Assert.Single(VaisalaForecastReader.ParsePage(v3.RootElement, VaisalaApis.ThreeTier, Samples.Aktina(), Bound, "t"));
+        Assert.Single(VaisalaForecastReader.ParsePage(v3.RootElement, VaisalaApis.ThreeTier, Samples.Aktina(), Bound, "t").Runs);
     }
 
     public static IEnumerable<object[]> BrokenRuns() => new (string Name, Action<JsonObject> Break, string Fragment)[]
@@ -359,6 +359,36 @@ public sealed class DiscoveryAndValidationTests
     }
 
     [Fact]
+    public void Identical_copies_collapse_but_still_count_as_vendor_runs()
+    {
+        using var doc = JsonDocument.Parse(Envelope(GoodRun(), GoodRun()).ToJsonString());
+        var page = VaisalaForecastReader.ParsePage(doc.RootElement, VaisalaApis.Xweather, Lockett, Bound, "t");
+
+        Assert.Single(page.Runs);
+        Assert.Equal(2, page.VendorCount);   // the short-page stop tests this, not Runs.Count
+        var copy = Assert.Single(page.Collapsed);
+        Assert.Equal(page.Runs[0].CreationTime, copy.CreationTime);
+        Assert.Empty(copy.DifferingVariables);
+    }
+
+    [Fact]
+    public void Xweather_has_no_quantile_series_so_any_differing_copy_fails()
+    {
+        var copy = GoodRun();
+        copy["variables"]!["precipitation_type"]!["values"]![0] = 6;
+        var ex = Assert.Throws<VaisalaDataException>(() => Parse(Envelope(GoodRun(), copy)));
+        Assert.Contains("'precipitation_type' differs", ex.Message);
+    }
+
+    [Fact]
+    public void Only_the_five_3TIER_power_percentiles_are_quantile_series()
+    {
+        Assert.Equal(new[] { "power_P5", "power_P10", "power_P50", "power_P90", "power_P95" },
+            VaisalaApis.ThreeTier.Variables.Where(v => v.IsQuantile).Select(v => v.ApiName));
+        Assert.DoesNotContain(VaisalaApis.Xweather.Variables, v => v.IsQuantile);
+    }
+
+    [Fact]
     public void More_runs_than_the_limit_fail_the_page()
     {
         var runs = Enumerable.Range(0, 11).Select(i =>
@@ -371,7 +401,7 @@ public sealed class DiscoveryAndValidationTests
     {
         var p = Samples.LockettProject(new[] { VaisalaApis.Xweather.Variable("power")! });
         using var doc = JsonDocument.Parse(Envelope(GoodRun()).ToJsonString());
-        var run = Assert.Single(VaisalaForecastReader.ParsePage(doc.RootElement, VaisalaApis.Xweather, p, Bound, "t"));
+        var run = Assert.Single(VaisalaForecastReader.ParsePage(doc.RootElement, VaisalaApis.Xweather, p, Bound, "t").Runs);
         Assert.NotNull(run.Values[0]);
         Assert.All(run.Values.Skip(1), Assert.Null);
     }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DataLoader.Misc.Vaisala;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace DataLoader.Misc.Tests.Vaisala;
@@ -197,30 +198,211 @@ public sealed class PagingTests
         Assert.Equal(3, server.PageRequests.Count);
     }
 
+    // ---- rule 5: vendor copies of one run (design §5.2) --------------------------------------
+
+    private static readonly DateTimeOffset Start = Samples.T("2026-12-23T02:00:00-06:00");
+
+    private static IEnumerable<CapturingLoggerFactory.Entry> Warnings(VaisalaHarness h) => h.Logs.OfLevel(LogLevel.Warning);
+
     [Fact]
-    public async Task Two_runs_in_one_second_across_a_page_boundary_fail_the_unit_instead_of_losing_one()
+    public async Task Two_identical_runs_in_one_second_across_a_page_boundary_collapse_to_one()
     {
         // The 10th and 11th runs share a second: the +1 s bound brings both back on page 2.
         var creations = Hourly(10).Append(Hourly(10)[^1]).Concat(Hourly(13).Skip(10)).ToList();
         var server = ServerWith(creations);
         using var h = VaisalaHarness.ThreeTier(server);
 
-        var ex = await Assert.ThrowsAsync<VaisalaDataException>(() =>
-            h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default));
-        Assert.Contains("share creation_time", ex.Message);
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(Hourly(13).OrderBy(x => x), rows.Select(r => r.CreationTime).Distinct().OrderBy(x => x));
+        Assert.Equal(13 * 3, rows.Count);
         Assert.Equal(2, server.PageRequests.Count);
+        var warning = Assert.Single(Warnings(h));
+        Assert.Contains("none, identical", warning.Message);
     }
 
     [Fact]
-    public async Task Two_runs_in_one_second_on_one_page_fail_the_unit()
+    public async Task A_pair_in_the_last_two_places_of_a_full_page_does_not_end_paging_early()
     {
-        var creations = Hourly(4).Append(Hourly(4)[1]).ToList();
+        // Places 9 and 10 of page 1 are two copies of one run, so the page holds 9 distinct runs. The vendor
+        // still sent 10: stopping on the collapsed count would silently lose the day's 11 older runs.
+        var distinct = Hourly(20);
+        var creations = distinct.Take(9).Append(distinct[8]).Concat(distinct.Skip(9)).ToList();
         var server = ServerWith(creations);
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(distinct.OrderBy(x => x), rows.Select(r => r.CreationTime).Distinct().OrderBy(x => x));
+        Assert.Equal(20 * 3, rows.Count);
+        Assert.Equal(3, server.PageRequests.Count);
+        Assert.Equal(VaisalaTime.FormatBound(distinct[8].AddSeconds(1)), server.PageRequests[1].Query["max_creation_time"]);
+    }
+
+    [Fact]
+    public async Task Copies_that_differ_only_in_quantile_series_keep_the_vendor_s_first_copy()
+    {
+        var at = Hourly(4)[1];
+        var server = ServerWith(Hourly(4));
+        // Added after the first copy, so the fake vendor (stable sort) serves it second, as the real one does.
+        server.Projects["Aktina Solar"].Runs.Add(Samples.Run(at, Start, 3, VaisalaApis.ThreeTier.Variables,
+            valueAt: (name, i) => JsonValue.Create(name is "power_P50" or "power_P95" ? i + 100.25 : i + 0.5)));
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(4 * 3, rows.Count);
+        var p50 = VaisalaApis.ThreeTier.IndexOf("power_P50");
+        Assert.Equal(new double?[] { 0.5, 1.5, 2.5 },
+            rows.Where(r => r.CreationTime == at).OrderBy(r => r.HourEndingAt).Select(r => r.Values[p50]));
+        var warning = Assert.Single(Warnings(h));
+        Assert.Contains("power_P50, power_P95", warning.Message);
+        Assert.Contains(VaisalaTime.Format(at), warning.Message);
+    }
+
+    [Theory]
+    [InlineData("power")]
+    [InlineData("power_capacity")]
+    [InlineData("air_temperature")]
+    public async Task Copies_that_differ_in_a_deterministic_series_fail_the_unit(string variable)
+    {
+        var at = Hourly(4)[1];
+        var server = ServerWith(Hourly(4));
+        server.Projects["Aktina Solar"].Runs.Add(Samples.Run(at, Start, 3, VaisalaApis.ThreeTier.Variables,
+            valueAt: (name, i) => JsonValue.Create(name == variable && i == 2 ? 99.0 : i + 0.5)));
         using var h = VaisalaHarness.ThreeTier(server);
 
         var ex = await Assert.ThrowsAsync<VaisalaDataException>(() =>
             h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default));
-        Assert.Contains("share creation_time", ex.Message);
+        Assert.Contains($"two different runs share creation_time {VaisalaTime.Format(at)}", ex.Message);
+        Assert.Contains($"'{variable}' differs", ex.Message);
+    }
+
+    [Fact]
+    public async Task Copies_with_different_metadata_fail_the_unit()
+    {
+        var at = Hourly(4)[1];
+        var server = ServerWith(Hourly(4));
+        server.Projects["Aktina Solar"].Runs.Add(Samples.Run(at, Start, 3, VaisalaApis.ThreeTier.Variables, init: at.AddHours(-5)));
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var ex = await Assert.ThrowsAsync<VaisalaDataException>(() =>
+            h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default));
+        Assert.Contains("(initialization_time, start_time or length differ)", ex.Message);
+    }
+
+    private static JsonObject QuantileCopy(DateTimeOffset at, params string[] differing) =>
+        Samples.Run(at, Start, 3, VaisalaApis.ThreeTier.Variables,
+            valueAt: (name, i) => JsonValue.Create(differing.Contains(name) ? i + 100.25 : i + 0.5));
+
+    [Fact]
+    public async Task A_first_copy_that_changes_between_pages_keeps_the_earlier_page_s_copy_and_warns()
+    {
+        // The pair straddles the boundary: page 1 ends on the first copy; page 2 (+1 s) serves both, but the
+        // vendor swapped their order, so page 2's "first" is the other copy.
+        var hourly = Hourly(13);
+        var server = ServerWith(hourly.Take(10));
+        server.Projects["Aktina Solar"].Runs.Add(QuantileCopy(hourly[9], "power_P50"));
+        foreach (var c in hourly.Skip(10))
+            server.Projects["Aktina Solar"].Runs.Add(Samples.Run(c, Start, 3, VaisalaApis.ThreeTier.Variables));
+        server.MutatePage = (query, envelope) =>
+        {
+            if (query["max_creation_time"] != VaisalaTime.FormatBound(hourly[9].AddSeconds(1))) return;
+            var runs = envelope["forecasts"]!.AsArray();
+            var first = runs[0]!;
+            runs.RemoveAt(0);
+            runs.Insert(1, first);
+        };
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(13 * 3, rows.Count);
+        var p50 = VaisalaApis.ThreeTier.IndexOf("power_P50");
+        Assert.Equal(new double?[] { 0.5, 1.5, 2.5 },   // page 1's copy, not the 100.25… one
+            rows.Where(r => r.CreationTime == hourly[9]).OrderBy(r => r.HourEndingAt).Select(r => r.Values[p50]));
+        Assert.Single(Warnings(h), w => w.Message.Contains("changed between two requests", StringComparison.Ordinal)
+                                         && w.Message.Contains("power_P50", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Copies_created_on_the_day_before_are_not_reported_by_this_day_s_unit()
+    {
+        var onDay = Hourly(3);
+        var before = VaisalaTime.CentralMidnight(Day).AddMinutes(-30);
+        var server = ServerWith(onDay.Append(before).Append(before).Append(before.AddHours(-1)));
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(onDay.OrderBy(x => x), rows.Select(r => r.CreationTime).Distinct().OrderBy(x => x));
+        Assert.Empty(Warnings(h));
+    }
+
+    [Fact]
+    public async Task Three_copies_give_one_warning_with_the_count_and_every_differing_series()
+    {
+        var at = Hourly(4)[1];
+        var server = ServerWith(Hourly(4));
+        server.Projects["Aktina Solar"].Runs.Add(QuantileCopy(at, "power_P50"));
+        server.Projects["Aktina Solar"].Runs.Add(QuantileCopy(at, "power_P95"));
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var rows = await h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default);
+
+        Assert.Equal(4 * 3, rows.Count);
+        var p95 = VaisalaApis.ThreeTier.IndexOf("power_P95");
+        Assert.Equal(new double?[] { 0.5, 1.5, 2.5 },
+            rows.Where(r => r.CreationTime == at).OrderBy(r => r.HourEndingAt).Select(r => r.Values[p95]));
+        var warning = Assert.Single(Warnings(h));
+        Assert.Contains("returned 3 runs created", warning.Message);
+        Assert.Contains("power_P50, power_P95", warning.Message);
+    }
+
+    [Fact]
+    public async Task More_copies_of_one_run_than_a_page_holds_fail_the_unit_instead_of_paging_forever()
+    {
+        var at = Hourly(1)[0];
+        var server = ServerWith(Enumerable.Repeat(at, VaisalaApiClient.PageLimit + 1));
+        using var h = VaisalaHarness.ThreeTier(server);
+
+        var ex = await Assert.ThrowsAsync<VaisalaDataException>(() =>
+            h.Reader().ReadAsync(Samples.Unit(VaisalaApis.ThreeTier, Samples.Aktina(), Day), default));
+
+        Assert.Contains("cannot get past more than 10 runs in one second", ex.Message);
+        Assert.Contains("page 2", ex.Message);
+        Assert.Equal(2, server.PageRequests.Count);
+    }
+
+    [Fact]
+    public async Task The_live_pair_of_2025_07_12_keeps_the_first_copy_and_names_only_the_quantile_series()
+    {
+        // Real vendor page (max_creation_time 2025-07-12T12:46:22Z, limit 3): two runs created 07:46:21 CDT with
+        // identical deterministic series and different power_P5…P95, then the 07:39:59 run.
+        const string page = "pages/v_2025-07-12_copies/page001.json";
+        var fixture = Samples.RunsOf(page);
+        Assert.Equal(3, fixture.Count);
+        Assert.Equal((string)fixture[0]["creation_time"]!, (string)fixture[1]["creation_time"]!);
+
+        var server = Samples.ThreeTierServer(page);
+        using var h = VaisalaHarness.ThreeTier(server);
+        var unit = Samples.Unit(VaisalaApis.ThreeTier, await h.ProjectAsync("Aktina Solar"), Samples.D(2025, 7, 12), age: 530);
+
+        var rows = await h.Reader().ReadAsync(unit, default);
+
+        var copy = Creation(fixture[0]);
+        Assert.Equal((int)fixture[0]["length"]! + (int)fixture[2]["length"]!, rows.Count);
+        var mine = rows.Where(r => r.CreationTime == copy).OrderBy(r => r.HourEndingAt).ToList();
+        foreach (var v in VaisalaApis.ThreeTier.Variables)
+        {
+            var first = (JsonArray)fixture[0]["variables"]![v.ApiName]!["values"]!;
+            var index = VaisalaApis.ThreeTier.IndexOf(v.ApiName);
+            for (var i = 0; i < first.Count; i++)
+                Assert.Equal(first[i]!.GetValue<double>(), mine[i].Values[index]);
+        }
+
+        var warning = Assert.Single(Warnings(h));
+        Assert.Contains("power_P5, power_P10, power_P50, power_P90, power_P95", warning.Message);
     }
 
     [Fact]

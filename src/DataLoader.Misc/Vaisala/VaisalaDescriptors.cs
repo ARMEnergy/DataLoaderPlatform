@@ -30,8 +30,13 @@ public enum VaisalaValueKind
     Category,
 }
 
-/// <summary>One vendor variable: API name, target column, the unit string asserted on every run (API doc §7).</summary>
-public sealed record VaisalaVariable(string ApiName, string Column, string Unit, VaisalaValueKind Kind = VaisalaValueKind.Float);
+/// <summary>
+/// One vendor variable: API name, target column, the unit string asserted on every run (API doc §7).
+/// <paramref name="IsQuantile"/> marks a probabilistic series (3TIER <c>power_P5</c>…<c>power_P95</c>). It is the
+/// only kind of series allowed to differ between two vendor copies of one run (design §5.2 rule 5).
+/// </summary>
+public sealed record VaisalaVariable(
+    string ApiName, string Column, string Unit, VaisalaValueKind Kind = VaisalaValueKind.Float, bool IsQuantile = false);
 
 /// <summary>
 /// Everything that differs between the two loaders (design §1). The reader, client, row, work units
@@ -91,11 +96,11 @@ public static class VaisalaApis
         Variables = new VaisalaVariable[]
         {
             new("power", "PowerMW", Mw),
-            new("power_P5", "PowerP5MW", Mw),
-            new("power_P10", "PowerP10MW", Mw),
-            new("power_P50", "PowerP50MW", Mw),
-            new("power_P90", "PowerP90MW", Mw),
-            new("power_P95", "PowerP95MW", Mw),
+            new("power_P5", "PowerP5MW", Mw, IsQuantile: true),
+            new("power_P10", "PowerP10MW", Mw, IsQuantile: true),
+            new("power_P50", "PowerP50MW", Mw, IsQuantile: true),
+            new("power_P90", "PowerP90MW", Mw, IsQuantile: true),
+            new("power_P95", "PowerP95MW", Mw, IsQuantile: true),
             new("power_capacity", "PowerCapacityMW", Mw),
             new("relative_power", "RelativePower", "fraction"),
             new("global_tilted_irradiance", "GlobalTiltedIrradianceWm2", "W m-2"),
