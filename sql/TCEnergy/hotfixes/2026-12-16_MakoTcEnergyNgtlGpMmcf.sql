@@ -238,7 +238,7 @@ GO
 
 -- -------------------------------------------------------------------------------------
 -- Part 2. Archive table: the table's columns in its order (after Part 1) + RemovedAtUtc,
--- RemovedReason. The CROSS JOIN is deliberate: SELECT ... INTO with a join does not inherit the
+-- RemovedReason. The UNION ALL is deliberate: SELECT ... INTO from a UNION does not inherit the
 -- IDENTITY on Id, so OUTPUT deleted.* can store the original Ids. (A NEW table; the granted
 -- table itself is never the target of SELECT INTO.)
 -- -------------------------------------------------------------------------------------
@@ -247,7 +247,10 @@ IF (OBJECT_ID(N'canada.NGTL_GP_MMCF_Removed', N'U') IS NULL)
         SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(50)) AS RemovedReason
             INTO canada.NGTL_GP_MMCF_Removed
             FROM canada.NGTL_GP_MMCF AS t
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT t.*, CAST(NULL AS DATETIME2(3)) AS RemovedAtUtc, CAST(NULL AS VARCHAR(50)) AS RemovedReason
+            FROM canada.NGTL_GP_MMCF AS t
             WHERE 1 = 0;
     END
 

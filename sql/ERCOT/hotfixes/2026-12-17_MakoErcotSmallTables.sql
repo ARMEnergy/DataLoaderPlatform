@@ -650,8 +650,8 @@ END CATCH
 GO
 
 -- -------------------------------------------------------------------------------------
--- Part 3. Archives: the table's FINAL columns in order + ArchivedAtUtc, ArchivedReason. The CROSS
--- JOIN is deliberate: SELECT ... INTO with a join does not inherit the IDENTITY on Id, so the merge
+-- Part 3. Archives: the table's FINAL columns in order + ArchivedAtUtc, ArchivedReason. The UNION
+-- ALL is deliberate: SELECT ... INTO from a UNION does not inherit the IDENTITY on Id, so the merge
 -- can store the original Ids (INSERT INTO <archive> SELECT d.*, ...).
 -- -------------------------------------------------------------------------------------
 IF (@@TRANCOUNT <> 1)
@@ -676,7 +676,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.Actual_System_Load_by_Forecast_Zone_Archive
                 FROM ercot.Actual_System_Load_by_Forecast_Zone AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.Actual_System_Load_by_Forecast_Zone AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_Actual_System_Load_by_Forecast_Zone_Archive
@@ -688,7 +691,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO ercot.Fuel_Mix_Archive
                 FROM ercot.Fuel_Mix AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM ercot.Fuel_Mix AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_Fuel_Mix_Archive
@@ -700,7 +706,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_DAM_Load_Zone_Hub_Prices_Archive
                 FROM vendor.ERCOT_DAM_Load_Zone_Hub_Prices AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_DAM_Load_Zone_Hub_Prices AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_ERCOT_DAM_Load_Zone_Hub_Prices_Archive
@@ -712,7 +721,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_RTM_Load_Zone_Hub_Prices_Archive
                 FROM vendor.ERCOT_RTM_Load_Zone_Hub_Prices AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_RTM_Load_Zone_Hub_Prices AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_ERCOT_RTM_Load_Zone_Hub_Prices_Archive
@@ -724,7 +736,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_Price_Corrections_Archive
                 FROM vendor.ERCOT_Price_Corrections AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_Price_Corrections AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_ERCOT_Price_Corrections_Archive
@@ -736,7 +751,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_SCED_Price_Corrections_Archive
                 FROM vendor.ERCOT_SCED_Price_Corrections AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_SCED_Price_Corrections AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_ERCOT_SCED_Price_Corrections_Archive

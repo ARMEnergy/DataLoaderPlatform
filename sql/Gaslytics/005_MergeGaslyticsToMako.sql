@@ -2,7 +2,7 @@ USE [Mako];
 GO
 
 -- =====================================================================================
--- Gaslytics H3 - Mako: DLP.merge_gaslytics (design §8.2, §8.3, §8.4, P6)
+-- Gaslytics H3 - Mako: DLP.merge_gaslytics (design §8.2, §8.3, §8.4, P6 and P6c skipping rows already merged, P6d seek plans)
 --
 -- WHERE IT RUNS    ARMH-OPSDB01 / Mako. 🔒 PROD write: owner only.
 -- NUMBERING        Numbered after 004 to sit with this loader's scripts, but NOT run with 001-004:
@@ -23,9 +23,10 @@ GO
 --     @lo   = MAX(dlp_last_update) - @LookbackMinutes   (index seek; NULL -> 1900-01-01)
 --     @upTo = MAX(arm.ModifiedAtUtc), fixed at the start, so the loop never chases new rows
 --     while @lo < @upTo and fewer than @MaxSeconds have passed since the proc started:
---       @hi = the top of the next @BatchRows ModifiedAtUtc values above @lo - every row tied
---             at @hi is included (one apply stamps a whole scope with one instant);
---       one transaction: MERGE the arm rows with @lo < ModifiedAtUtc <= @hi, then
+--       @hi = the top of the next @BatchRows ModifiedAtUtc values above @lo among rows still
+--             to apply (P6c, below) - every such row tied at @hi is included (one apply stamps
+--             a whole scope with one instant);
+--       one transaction: MERGE those rows (@first <= ModifiedAtUtc <= @hi, P6c), then
 --       conduit.usp_Log_Loader_Results; COMMIT; @lo = @hi.
 --   MERGE (§8.2):
 --     MATCHED, arm tombstone (IsDeleted = 1)                         -> DELETE   (§8.4)
@@ -36,6 +37,34 @@ GO
 --   last took" means "it changed". dlp_last_update is DATETIME2(3) like ModifiedAtUtc
 --   (§12a), so the comparison is exact and an unchanged row is never re-updated. A row
 --   copied into V1 by H2a (conduit NULL) is stamped once by the catch-up, even if identical.
+--   P6c (2026-12-21): @first / @hi and the MERGE source take only rows the MERGE acts on. Each
+--   arm row's Mako twin is read with one seek (OUTER APPLY ... WITH (FORCESEEK (1 (...))):
+--   index id 1 is the target's clustered index, which is its merge key, so it can never become
+--   a scan of V1); a live row is taken when Mako lacks it or holds it with no or an older
+--   stamp, a tombstone when Mako still holds the row - exactly the WHEN clauses, so the result
+--   is unchanged by construction (no reliance on stamp order). @first..@hi bound the next
+--   @BatchRows such rows and the source starts at @first, so the re-read window behind the
+--   watermark is scanned once per call and never merged. Without it, each 900 s call
+--   re-merged up to an hour of arm writes - measured at 4.5M PipelineFlows rows in one hour
+--   on 2026-12-21 - before reaching new rows, which is how the Eurostat catch-up stalled the
+--   same day.
+--   P6d (2026-12-22): each batch's reads of arm (the TOP query and the MERGE source) seek its
+--   IX_<table>_ModifiedAtUtc index (FORCESEEK), and each MERGE runs with OPTION (RECOMPILE,
+--   LOOP JOIN), so each row is looked up in the target by its key. @first / @hi are local
+--   variables, so without this the cached MERGE plan sized every batch at a fixed guess
+--   (12-15M of arm's ~95M PipelineFlows rows, not ~100k), scanned arm's clustered index and
+--   joined V1 with a merge join over its clustered index: every batch read V1 from its first
+--   row, up to all 221M rows (42 GB against a 49 GB buffer pool). The 2026-12-22 catch-up ran
+--   at ~5.5M rows an hour, with page life expectancy down to 18 s on the whole server. DEV did
+--   not show it, because its V1 held 600k rows. RECOMPILE sizes each MERGE from its real
+--   bounds (one compile per batch, milliseconds); the TOP queries keep their cached plan, whose
+--   shape FORCESEEK fixes. LOOP JOIN and FORCESEEK keep the seek plan even when the estimate is
+--   wrong. A batch merges at most @BatchRows rows plus one tie, but its source also re-reads any
+--   already-merged rows between @first and @hi (up to an hour of arm writes after a late
+--   commit); seeking those is still far cheaper than one scan of V1.
+--   Locking: the stamp-index seek plus key lookup is a locking read (Gaslytics has no
+--   READ_COMMITTED_SNAPSHOT), so a catch-up running beside a loader apply that re-stamps the
+--   same rows can, rarely, lose a deadlock (1205). Nothing is lost: re-run, it resumes.
 --
 -- COLUMN MAPPING (§8.3): Mako's camelCase name per vendor field, CAST to the live type:
 --   lastModifiedDate   = CONVERT(DATETIME, SWITCHOFFSET(LastModifiedAt, '+00:00'))  (UTC)
@@ -64,6 +93,8 @@ GO
 --   (core.AdditionalProcesses runs the bare name) behave exactly as before.
 -- REVERT  Disable the step first (core.AdditionalProcesses.Enabled = 0), then
 --         DROP PROCEDURE DLP.merge_gaslytics; (a new object: no earlier definition exists).
+--         To undo only P6d, remove its FORCESEEK hints on arm and the OPTION clauses. To undo P6c and P6d, re-run this file as of the commit before 2026-12-21 (git history);
+--         possible only until DropOldTables, after which the preconditions above refuse.
 -- =====================================================================================
 
 SET NOCOUNT ON;
@@ -206,6 +237,7 @@ BEGIN
             @TableName  VARCHAR(150),
             @lo         DATETIME2(3),
             @hi         DATETIME2(3),
+            @first      DATETIME2(3),
             @upTo       DATETIME2(3),
             @lock       INT,
             @Batches    INT          = 0,
@@ -261,13 +293,31 @@ BEGIN
     WHILE (@lo < @upTo AND DATEDIFF(SECOND, @started, SYSUTCDATETIME()) < @MaxSeconds)
         BEGIN
             SET @hi = NULL;
+            SET @first = NULL;
 
-            SELECT @hi = MAX(b.ModifiedAtUtc)
+            -- P6c: the first and last stamp of the next @BatchRows rows the MERGE acts on (ties at @hi
+            -- ride along below), so the re-read window behind the watermark is skipped, not merged.
+            SELECT @first = MIN(b.ModifiedAtUtc),
+                   @hi = MAX(b.ModifiedAtUtc)
                 FROM (
                     SELECT TOP (@BatchRows) a.ModifiedAtUtc
-                        FROM Gaslytics.arm.DemandForecast AS a
+                        FROM Gaslytics.arm.DemandForecast AS a WITH (FORCESEEK (IX_DemandForecast_ModifiedAtUtc (ModifiedAtUtc)))
+                            -- P6d: arm is read through its stamp index only (see the header).
+                            -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                            OUTER APPLY (
+                                SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                       t.dlp_last_update AS Stamp
+                                    FROM vendor.Gaslytics_14_Day_Ahead AS t WITH (FORCESEEK (1 (forecastDate, flowDate, modelId)))
+                                    WHERE t.forecastDate = a.ForecastDate
+                                      AND t.flowDate = CAST(a.FlowDate AS DATETIME)
+                                      AND t.modelId = CAST(a.ModelId AS NVARCHAR(150))
+                            ) AS tw
                         WHERE a.ModifiedAtUtc > @lo
                           AND a.ModifiedAtUtc <= @upTo
+                          -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                          -- no or an older stamp, a tombstone whose row Mako still holds.
+                          AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                               OR (a.IsDeleted = 1 AND tw.Found = 1))
                         ORDER BY a.ModifiedAtUtc
                 ) AS b;
 
@@ -306,9 +356,23 @@ BEGIN
                        CAST(a.Volume AS FLOAT) AS volume,
                        a.IsDeleted,
                        a.ModifiedAtUtc
-                    FROM Gaslytics.arm.DemandForecast AS a
-                    WHERE a.ModifiedAtUtc > @lo
+                    FROM Gaslytics.arm.DemandForecast AS a WITH (FORCESEEK (IX_DemandForecast_ModifiedAtUtc (ModifiedAtUtc)))
+                        -- P6d: arm is read through its stamp index only (see the header).
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   t.dlp_last_update AS Stamp
+                                FROM vendor.Gaslytics_14_Day_Ahead AS t WITH (FORCESEEK (1 (forecastDate, flowDate, modelId)))
+                                WHERE t.forecastDate = a.ForecastDate
+                                  AND t.flowDate = CAST(a.FlowDate AS DATETIME)
+                                  AND t.modelId = CAST(a.ModelId AS NVARCHAR(150))
+                        ) AS tw
+                    WHERE a.ModifiedAtUtc >= @first
                       AND a.ModifiedAtUtc <= @hi
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
             )
             MERGE INTO vendor.Gaslytics_14_Day_Ahead AS dst
             USING src
@@ -353,7 +417,9 @@ BEGIN
                         src.modelId, src.ModelType, src.ModelTypeId, src.MarketType, src.MarketTypeId, src.FunctionType, src.FunctionTypeId, src.PointOfView,
                         src.Domain, src.DomainId, src.Region, src.RegionId, src.Subregion, src.SubregionId, src.Uom, src.volume,
                         src.ForecastDate, src.ModifiedAtUtc, @now, 1)
-            OUTPUT $action INTO @MergeResults (Action);
+            OUTPUT $action INTO @MergeResults (Action)
+            -- P6d: look each row up in the target by its key; never scan it (see the header).
+            OPTION (RECOMPILE, LOOP JOIN);
 
             EXEC conduit.usp_Log_Loader_Results @LoaderName, @TableName, @MergeResults;
 
@@ -389,13 +455,34 @@ BEGIN
     WHILE (@lo < @upTo AND DATEDIFF(SECOND, @started, SYSUTCDATETIME()) < @MaxSeconds)
         BEGIN
             SET @hi = NULL;
+            SET @first = NULL;
 
-            SELECT @hi = MAX(b.ModifiedAtUtc)
+            -- P6c: the first and last stamp of the next @BatchRows rows the MERGE acts on (ties at @hi
+            -- ride along below), so the re-read window behind the watermark is skipped, not merged.
+            SELECT @first = MIN(b.ModifiedAtUtc),
+                   @hi = MAX(b.ModifiedAtUtc)
                 FROM (
                     SELECT TOP (@BatchRows) a.ModifiedAtUtc
-                        FROM Gaslytics.arm.PipelineFlows AS a
+                        FROM Gaslytics.arm.PipelineFlows AS a WITH (FORCESEEK (IX_PipelineFlows_ModifiedAtUtc (ModifiedAtUtc)))
+                            -- P6d: arm is read through its stamp index only (see the header).
+                            -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                            OUTER APPLY (
+                                SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                       t.dlp_last_update AS Stamp
+                                    FROM vendor.Gaslytics_Pipeline_Flows AS t WITH (FORCESEEK (1 (flowDate, dateFrequency, nominationCycle, pipelineId, componentPointId, locationTypeCode)))
+                                    WHERE t.flowDate = a.FlowDate
+                                      AND t.dateFrequency = a.DateFrequency
+                                      AND t.nominationCycle = a.NominationCycle
+                                      AND t.pipelineId = a.PipelineId
+                                      AND t.componentPointId = a.ComponentPointId
+                                      AND t.locationTypeCode = a.LocationTypeCode
+                            ) AS tw
                         WHERE a.ModifiedAtUtc > @lo
                           AND a.ModifiedAtUtc <= @upTo
+                          -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                          -- no or an older stamp, a tombstone whose row Mako still holds.
+                          AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                               OR (a.IsDeleted = 1 AND tw.Found = 1))
                         ORDER BY a.ModifiedAtUtc
                 ) AS b;
 
@@ -463,9 +550,26 @@ BEGIN
                        a.BestAvailable,
                        a.IsDeleted,
                        a.ModifiedAtUtc
-                    FROM Gaslytics.arm.PipelineFlows AS a
-                    WHERE a.ModifiedAtUtc > @lo
+                    FROM Gaslytics.arm.PipelineFlows AS a WITH (FORCESEEK (IX_PipelineFlows_ModifiedAtUtc (ModifiedAtUtc)))
+                        -- P6d: arm is read through its stamp index only (see the header).
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   t.dlp_last_update AS Stamp
+                                FROM vendor.Gaslytics_Pipeline_Flows AS t WITH (FORCESEEK (1 (flowDate, dateFrequency, nominationCycle, pipelineId, componentPointId, locationTypeCode)))
+                                WHERE t.flowDate = a.FlowDate
+                                  AND t.dateFrequency = a.DateFrequency
+                                  AND t.nominationCycle = a.NominationCycle
+                                  AND t.pipelineId = a.PipelineId
+                                  AND t.componentPointId = a.ComponentPointId
+                                  AND t.locationTypeCode = a.LocationTypeCode
+                        ) AS tw
+                    WHERE a.ModifiedAtUtc >= @first
                       AND a.ModifiedAtUtc <= @hi
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
             )
             MERGE INTO vendor.Gaslytics_Pipeline_Flows AS dst
             USING src
@@ -548,7 +652,9 @@ BEGIN
                         src.CountyId, src.County, src.ProducingArea, src.ProducingAreaId, src.latitude, src.longitude, src.designCapacity, src.Uom,
                         src.operationalCapacity, src.scheduledVolume, src.utilization, src.BestAvailable,
                         src.ModifiedAtUtc, @now, 1)
-            OUTPUT $action INTO @MergeResults (Action);
+            OUTPUT $action INTO @MergeResults (Action)
+            -- P6d: look each row up in the target by its key; never scan it (see the header).
+            OPTION (RECOMPILE, LOOP JOIN);
 
             EXEC conduit.usp_Log_Loader_Results @LoaderName, @TableName, @MergeResults;
 
@@ -589,14 +695,35 @@ BEGIN
     WHILE (@lo < @upTo AND DATEDIFF(SECOND, @started, SYSUTCDATETIME()) < @MaxSeconds)
         BEGIN
             SET @hi = NULL;
+            SET @first = NULL;
 
-            SELECT @hi = MAX(b.ModifiedAtUtc)
+            -- P6c: the first and last stamp of the next @BatchRows rows the MERGE acts on (ties at @hi
+            -- ride along below), so the re-read window behind the watermark is skipped, not merged.
+            SELECT @first = MIN(b.ModifiedAtUtc),
+                   @hi = MAX(b.ModifiedAtUtc)
                 FROM (
                     SELECT TOP (@BatchRows) a.ModifiedAtUtc
-                        FROM Gaslytics.arm.MarketBalances AS a
+                        FROM Gaslytics.arm.MarketBalances AS a WITH (FORCESEEK (IX_MarketBalances_ModifiedAtUtc (ModifiedAtUtc)))
+                            -- P6d: arm is read through its stamp index only (see the header).
+                            -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                            OUTER APPLY (
+                                SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                       t.dlp_last_update AS Stamp
+                                    FROM vendor.Gaslytics_Market_Balances AS t WITH (FORCESEEK (1 (flowDate, dateFrequency, geographyPovId, concept, category, rowOrderRanking)))
+                                    WHERE t.flowDate = a.FlowDate
+                                      AND t.dateFrequency = a.DateFrequency
+                                      AND t.geographyPovId = a.GeographyPovId
+                                      AND t.concept = a.Concept
+                                      AND t.category = a.Category
+                                      AND t.rowOrderRanking = a.RowOrderRanking
+                            ) AS tw
                         WHERE a.ModifiedAtUtc > @lo
                           AND a.ModifiedAtUtc <= @upTo
                           AND a.DateFrequency = N'Daily'
+                          -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                          -- no or an older stamp, a tombstone whose row Mako still holds.
+                          AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                               OR (a.IsDeleted = 1 AND tw.Found = 1))
                         ORDER BY a.ModifiedAtUtc
                 ) AS b;
 
@@ -633,10 +760,27 @@ BEGIN
                        CAST(a.Value AS FLOAT) AS value,
                        a.IsDeleted,
                        a.ModifiedAtUtc
-                    FROM Gaslytics.arm.MarketBalances AS a
-                    WHERE a.ModifiedAtUtc > @lo
+                    FROM Gaslytics.arm.MarketBalances AS a WITH (FORCESEEK (IX_MarketBalances_ModifiedAtUtc (ModifiedAtUtc)))
+                        -- P6d: arm is read through its stamp index only (see the header).
+                        -- P6c: Mako's twin of this arm row, if any: one seek on its merge key.
+                        OUTER APPLY (
+                            SELECT TOP (1) CAST(1 AS BIT) AS Found,
+                                   t.dlp_last_update AS Stamp
+                                FROM vendor.Gaslytics_Market_Balances AS t WITH (FORCESEEK (1 (flowDate, dateFrequency, geographyPovId, concept, category, rowOrderRanking)))
+                                WHERE t.flowDate = a.FlowDate
+                                  AND t.dateFrequency = a.DateFrequency
+                                  AND t.geographyPovId = a.GeographyPovId
+                                  AND t.concept = a.Concept
+                                  AND t.category = a.Category
+                                  AND t.rowOrderRanking = a.RowOrderRanking
+                        ) AS tw
+                    WHERE a.ModifiedAtUtc >= @first
                       AND a.ModifiedAtUtc <= @hi
                       AND a.DateFrequency = N'Daily'
+                      -- P6c: only rows the MERGE acts on (see the header): a live row Mako lacks or holds with
+                      -- no or an older stamp, a tombstone whose row Mako still holds.
+                      AND (   (a.IsDeleted = 0 AND (tw.Stamp IS NULL OR tw.Stamp < a.ModifiedAtUtc))
+                           OR (a.IsDeleted = 1 AND tw.Found = 1))
             )
             MERGE INTO vendor.Gaslytics_Market_Balances AS dst
             USING src
@@ -678,7 +822,9 @@ BEGIN
                         src.Domain, src.DomainId, src.Region, src.RegionId, src.Subregion, src.SubregionId, src.GeographyType, src.GeographyPov, src.GeographyPovId,
                         src.ModelId, src.Concept, src.Category, src.RowOrderRanking, src.Uom, src.value,
                         src.ModifiedAtUtc, @now, 1)
-            OUTPUT $action INTO @MergeResults (Action);
+            OUTPUT $action INTO @MergeResults (Action)
+            -- P6d: look each row up in the target by its key; never scan it (see the header).
+            OPTION (RECOMPILE, LOOP JOIN);
 
             EXEC conduit.usp_Log_Loader_Results @LoaderName, @TableName, @MergeResults;
 

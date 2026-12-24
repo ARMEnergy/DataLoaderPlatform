@@ -382,13 +382,16 @@ SET XACT_ABORT ON;
 DECLARE @Msg NVARCHAR(2048);
 
 BEGIN TRY
-    -- The table's FINAL columns + 2; CROSS JOIN so Id does not inherit the IDENTITY.
+    -- The table's FINAL columns + 2; UNION ALL so Id does not inherit the IDENTITY (a CROSS JOIN does).
     IF (OBJECT_ID(N'vendor.ERCOT_DAM_Hourly_LMPs_Archive', N'U') IS NULL)
         BEGIN
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_DAM_Hourly_LMPs_Archive
                 FROM vendor.ERCOT_DAM_Hourly_LMPs AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_DAM_Hourly_LMPs AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_ERCOT_DAM_Hourly_LMPs_Archive

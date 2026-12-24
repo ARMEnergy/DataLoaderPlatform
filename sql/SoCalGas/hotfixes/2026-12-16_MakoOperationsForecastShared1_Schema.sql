@@ -357,14 +357,17 @@ SET XACT_ABORT ON;
 DECLARE @Msg NVARCHAR(2048);
 
 BEGIN TRY
-    -- The CROSS JOIN is deliberate: SELECT ... INTO with a join does not inherit the IDENTITY on Id,
+    -- The UNION ALL is deliberate: SELECT ... INTO from a UNION does not inherit the IDENTITY on Id,
     -- so archive inserts keep the original Ids (and a row may be archived more than once).
     IF (OBJECT_ID(N'vendor.Operations_Forecast_Archive', N'U') IS NULL)
         BEGIN
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.Operations_Forecast_Archive
                 FROM vendor.Operations_Forecast AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.Operations_Forecast AS t
                 WHERE 1 = 0;
 
             CREATE CLUSTERED INDEX CX_Operations_Forecast_Archive

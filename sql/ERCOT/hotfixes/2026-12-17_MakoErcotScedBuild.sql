@@ -310,7 +310,7 @@ BEGIN CATCH
 END CATCH
 GO
 
--- The archive: _New's columns + 2 (CROSS JOIN: Id loses its IDENTITY); an UNKEYED row has NULL keys,
+-- The archive: _New's columns + 2 (UNION ALL: Id loses its IDENTITY); an UNKEYED row has NULL keys,
 -- so the key columns and ReportDate are NULL-able there. Separate batch: it names _New's columns.
 DECLARE @Msg NVARCHAR(2048);
 
@@ -320,7 +320,10 @@ BEGIN TRY
             SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
                 INTO vendor.ERCOT_LMPSROSNODENP_Archive
                 FROM vendor.ERCOT_LMPSROSNODENP_New AS t
-                    CROSS JOIN (SELECT 1 AS One) AS j
+                WHERE 1 = 0
+            UNION ALL
+            SELECT t.*, CAST(NULL AS DATETIME2(3)) AS ArchivedAtUtc, CAST(NULL AS VARCHAR(50)) AS ArchivedReason
+                FROM vendor.ERCOT_LMPSROSNODENP_New AS t
                 WHERE 1 = 0;
 
             ALTER TABLE vendor.ERCOT_LMPSROSNODENP_Archive ALTER COLUMN SCEDTimestamp DATETIME NULL;

@@ -357,8 +357,8 @@ ELSE
                                 ON dp.principal_id = q.grantee_principal_id
                         WHERE q.class = 1
                           AND q.major_id = OBJECT_ID(N'vendor.Gaslytics_Pipeline_Flows')
-                          AND q.permission_name = p.PermissionName
-                          AND q.state_desc = p.StateDesc
+                          AND q.permission_name COLLATE DATABASE_DEFAULT = p.PermissionName
+                          AND q.state_desc COLLATE DATABASE_DEFAULT = p.StateDesc
                           AND dp.name = p.Grantee
                           AND ISNULL(COL_NAME(q.major_id, q.minor_id), N'') = ISNULL(p.ColumnName, N'')
                   );

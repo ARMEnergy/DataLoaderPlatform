@@ -97,13 +97,16 @@ GO
 
 IF (OBJECT_ID(N'vendor.Gaslytics_Pipeline_Flows_GhostSwept', N'U') IS NULL)
     BEGIN
-        -- V1's columns in V1's order, plus when the row was swept. The CROSS JOIN is
-        -- deliberate: a SELECT ... INTO with a join does not inherit V1's IDENTITY on Id, so
+        -- V1's columns in V1's order, plus when the row was swept. The UNION ALL is
+        -- deliberate: a SELECT ... INTO from a UNION does not inherit V1's IDENTITY on Id, so
         -- the OUTPUT ... INTO below can store the original Id values.
         SELECT v.*, CAST(NULL AS DATETIME2(3)) AS SweptAtUtc
             INTO vendor.Gaslytics_Pipeline_Flows_GhostSwept
             FROM vendor.Gaslytics_Pipeline_Flows AS v
-                CROSS JOIN (SELECT 1 AS One) AS j
+            WHERE 1 = 0
+        UNION ALL
+        SELECT v.*, CAST(NULL AS DATETIME2(3)) AS SweptAtUtc
+            FROM vendor.Gaslytics_Pipeline_Flows AS v
             WHERE 1 = 0;
     END
 GO
