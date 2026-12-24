@@ -553,6 +553,60 @@ SELECT FindingId, LoaderName, RunId, ResolutionReason, ResolvedAtUtc, ResolvedPa
     ORDER BY FindingId DESC;
 ```
 
+## Frequent loaders: `GapFromLastSuccess` and `ReportFailedRuns`
+
+Added 2026-12-21 for `NUCORE_Intraday`, which runs every 10 minutes (design:
+`docs/superpowers/specs/2026-12-21-nucore-intraday-design.md` §2.7). At that cadence two signals misbehave.
+FAILED is keyed per run, so a 3-hour outage opens 18 findings, and each one that leaves the 2-hour window
+unresolved closes `AgedOutUnresolved` and becomes a DBAdmin event a person must close. OVERDUE measures from the
+last run's START, so a loader that runs and fails every 10 minutes is never overdue. Two per-loader settings
+under `Platform:Watchdog:Loaders:<Loader>` fix that:
+
+```json
+"NUCORE_Intraday": { "MaxGapHours": 1, "GapFromLastSuccess": true, "ReportFailedRuns": false }
+```
+
+| Setting | Default | With the non-default value |
+|---|---|---|
+| `GapFromLastSuccess` | `false` | OVERDUE is measured from the start of the last run with `Success = 1`. |
+| `ReportFailedRuns` | `true` | The loader's failed runs are not reported as FAILED at all. |
+
+Both are honoured only for a loader listed under `Loaders`. With the defaults, every pass, email line and
+`DetailJson` is exactly what it was before.
+
+**`GapFromLastSuccess`.**
+- The email line and the persisted Summary say what was measured:
+  `NUCORE_Intraday: no successful run for 1.4h (last success 2026-12-21 13:06 Central, last run 2026-12-21 14:20 Central, threshold 1h)`.
+- A loader that has runs but no successful run on record is overdue at once, like one that never ran:
+  `… no successful run on record (last run …, threshold 1h)`.
+- The key stays `OVERDUE|<Loader>`. A sustained outage is ONE finding, refreshed each pass, and it closes
+  `NotDetected` on the first pass after a run succeeds.
+- `DetailJson` gains `gapFromLastSuccess: true`, `lastSuccessCentral` (null when there is none) and
+  `neverSucceeded`. `hoursSinceLastRun` is then measured from `lastSuccessCentral` (null when there is none);
+  `lastStartCentral` is still the last run of any outcome.
+- `SkipWeekends` applies to the gap as usual. A run still in progress is not a success. A run that yielded to
+  the daily NUCORE run records `Success = 1`, so it counts as a success here (the daily is loading the same
+  data). The notification streak (design §2.6) is stricter (`Success = 1 AND HasErrors = 0`).
+- ⚠ A newly configured loader is OVERDUE from its first run until one succeeds. A pass that lands in that gap
+  reports it once, and the next pass closes it.
+
+**`ReportFailedRuns = false`.**
+- The loader's `Success = 0` runs are dropped straight after the read. They get no RECENT FAILURES line, no
+  FAILED finding (neither open nor the already-resolved Info row of a self-healed failure), and no place in the
+  pass's counts. `Log\Watchdog.log` gets one line per pass:
+  `Watchdog: N failed run(s) not reported, because ReportFailedRuns is false for <Loader>`.
+- It is honoured even with `Enabled = false`.
+- ⚠ Set it only together with `GapFromLastSuccess`. Without it, nothing in the watchdog reports a loader that
+  keeps running and failing. Short failures are the streak email's job (design §2.6).
+- A FAILED finding already open for the loader still closes by the usual rules (`SelfHealed` or
+  `AgedOutUnresolved`, and later `LoadedLater`). Nothing new is opened: the sink only sends closing hints for
+  FAILED, and the proc inserts FAILED rows only from the pass's findings.
+- STUCK, ADDPROC_FAILED, DATA_VOLUME and the dispatcher signals are unchanged.
+
+**Deploying.** Config only: it goes live with the release. No SQL change. There is no new signal, and no CHECK
+constraint changes. The last-runs read gained one column, `MAX(CASE WHEN Success = 1 THEN StartTime END)`, and
+is still a single read-only SELECT on `core.LoaderRun_Summary`.
+
 ## Retention
 
 At the end of each pass, in batches of 5,000:

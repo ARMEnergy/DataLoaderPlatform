@@ -46,26 +46,45 @@ public sealed class SqlWatchdogRepository : IWatchdogRepository
         return cmd;
     }
 
-    public async Task<IReadOnlyList<LoaderLastRun>> GetLastRunsAsync(CancellationToken cancellationToken)
-    {
-        // The blank-LoaderName row is real: a run that produced no core.LoadLog
-        // rows leaves the summary's LoaderName NULL, because that column comes
-        // from a LEFT JOIN onto LoadLog.
-        const string Sql = @"
-SELECT LoaderName, MAX(StartTime) AS LastStart
+    /// <summary>
+    /// The SQL behind <see cref="GetLastRunsAsync"/>: per loader, the latest run start and the
+    /// latest SUCCESSFUL run start (<c>Success = 1</c>; NULL when there is none), both CENTRAL.
+    /// Internal so a test can pin its shape. Read-only: one grouped SELECT.
+    ///
+    /// <para>The blank-LoaderName row is real: a run that produced no core.LoadLog rows
+    /// leaves the summary's LoaderName NULL, because that column comes from a LEFT JOIN
+    /// onto LoadLog.</para>
+    ///
+    /// <para>The success column is one more aggregate over the same rows, so the query costs
+    /// what it did. A run still in progress (<c>Success</c> not yet 1) never counts as a
+    /// success. For a loader with failed runs SQL Server raises the informational
+    /// "Null value is eliminated by an aggregate" (severity 10), which SqlClient hands to
+    /// <c>InfoMessage</c>, never to an exception.</para>
+    /// </summary>
+    internal const string LastRunsSql = @"
+SELECT LoaderName,
+       MAX(StartTime) AS LastStart,
+       MAX(CASE WHEN Success = 1 THEN StartTime END) AS LastSuccessStart
 FROM core.LoaderRun_Summary
 WHERE LoaderName IS NOT NULL AND LTRIM(RTRIM(LoaderName)) <> ''
   AND StartTime IS NOT NULL
 GROUP BY LoaderName;";
 
+    public async Task<IReadOnlyList<LoaderLastRun>> GetLastRunsAsync(CancellationToken cancellationToken)
+    {
         await using var conn = new SqlConnection(_settings.LoadLogConnectionString);
         await conn.OpenWithRetryAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = Command(conn, Sql);
+        await using var cmd = Command(conn, LastRunsSql);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
         var rows = new List<LoaderLastRun>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            rows.Add(new LoaderLastRun(reader.GetString(0), reader.GetDateTime(1)));
+        {
+            rows.Add(new LoaderLastRun(
+                reader.GetString(0),
+                reader.GetDateTime(1),
+                reader.IsDBNull(2) ? null : reader.GetDateTime(2)));
+        }
         return rows;
     }
 

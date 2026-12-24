@@ -144,6 +144,87 @@ public class NotificationSettingsTests
         Assert.Contains("not-an-email-address-at-all ???", ex.Message);   // an address, not a secret
     }
 
+    // ------------------------------------------------- per-loader failure-streak rule (2026-12-21)
+
+    [Fact]
+    public void FromConfiguration_BindsAPerLoaderFailureStreakRule()
+    {
+        var config = Config(
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", "3"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:RepeatAfterHours", "6"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:NotifyRecovery", "false"));
+
+        var settings = NotificationSettings.FromConfiguration(config);
+
+        var rule = settings.FailureStreakRuleFor("nucore_intraday", out var warning);
+        Assert.Null(warning);
+        Assert.Equal(new FailureStreakRule(3, 6, false), rule);
+    }
+
+    [Fact]
+    public void FailureStreakRule_NotifyRecoveryDefaultsToTrue()
+    {
+        var config = Config(("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", "3"));
+
+        var rule = NotificationSettings.FromConfiguration(config).FailureStreakRuleFor("NUCORE_Intraday", out _);
+
+        Assert.NotNull(rule);
+        Assert.True(rule!.NotifyRecovery);
+        Assert.Equal(0, rule.RepeatAfterHours);   // no reminders unless asked for
+    }
+
+    [Fact]
+    public void FailureStreakRule_IsOff_ForALoaderWithNoEntry_OrWithAlertAfterZero()
+    {
+        var settings = NotificationSettings.FromConfiguration(Config(
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", "0"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:RepeatAfterHours", "6")));
+
+        Assert.Null(settings.FailureStreakRuleFor("NUCORE_Intraday", out var w1));
+        Assert.Null(w1);
+        Assert.Null(settings.FailureStreakRuleFor("Platts", out var w2));
+        Assert.Null(w2);
+        Assert.Empty(new NotificationSettings().Loaders);   // nothing listed by default
+    }
+
+    [Theory]
+    [InlineData("-3", "6")]
+    [InlineData("3", "-6")]
+    [InlineData("-1", "-1")]
+    [InlineData("0", "-1")]
+    public void FailureStreakRule_ANegativeValue_TurnsTheRuleOffWithAWarning_AndNeverThrows(string alertAfter, string repeatAfter)
+    {
+        var config = Config(
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", alertAfter),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:RepeatAfterHours", repeatAfter),
+            ("Platform:Notifications:SmtpHost", "relay"),
+            ("Platform:Notifications:From", "a@armenergy.com"),
+            ("Platform:Notifications:To:0", "b@armenergy.com"));
+
+        var settings = NotificationSettings.FromConfiguration(config);
+        settings.Validate();   // the per-loader block never fails the section
+
+        var rule = settings.FailureStreakRuleFor("NUCORE_Intraday", out var warning);
+
+        Assert.Null(rule);
+        Assert.NotNull(warning);
+        Assert.Contains("Platform:Notifications:Loaders:NUCORE_Intraday", warning);
+        Assert.Contains("OFF", warning);
+        Assert.True(settings.Enabled);   // other loaders' e-mail is untouched
+    }
+
+    [Fact]
+    public void FailureStreakRule_ANonFiniteRepeat_IsOffWithAWarning()
+    {
+        var settings = new NotificationSettings
+        {
+            Loaders = { ["X"] = new LoaderNotificationSettings { AlertAfterConsecutiveFailures = 3, RepeatAfterHours = double.NaN } }
+        };
+
+        Assert.Null(settings.FailureStreakRuleFor("X", out var warning));
+        Assert.NotNull(warning);
+    }
+
     [Fact]
     public void Validate_RejectsAnUnparseableRecipient()
     {

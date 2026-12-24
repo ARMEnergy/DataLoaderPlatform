@@ -117,12 +117,16 @@ public abstract class SqlSinkBase<TRow> : ISink<TRow>
 
             if (ProcedureReturnsRowCount)
             {
-                var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                var result = await ExecuteWriteAsync(
+                    conn, cmd, ct => cmd.ExecuteScalarAsync(ct), cancellationToken).ConfigureAwait(false);
                 return result is int n ? n : rows.Count;
             }
             else
             {
-                await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await ExecuteWriteAsync<object?>(
+                    conn, cmd,
+                    async ct => { await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false); return null; },
+                    cancellationToken).ConfigureAwait(false);
                 return rows.Count;
             }
         }
@@ -132,6 +136,21 @@ public abstract class SqlSinkBase<TRow> : ISink<TRow>
             throw;
         }
     }
+
+    /// <summary>
+    /// Runs the procedure call on its open connection. The default runs <paramref name="execute"/>
+    /// as it is, which is exactly what every sink did before this seam existed.
+    ///
+    /// <para>Override to wrap the call, for example in a transaction that first takes a
+    /// cross-process app lock (the NUCORE sink does this so its daily and intraday loaders never
+    /// write one table at the same time). An override that opens a transaction must set
+    /// <paramref name="command"/>'s <c>Transaction</c> before calling <paramref name="execute"/>.
+    /// <see cref="SqlWriteGate"/> is already held when this runs.</para>
+    /// </summary>
+    protected virtual Task<T> ExecuteWriteAsync<T>(
+        SqlConnection connection, SqlCommand command, Func<CancellationToken, Task<T>> execute,
+        CancellationToken cancellationToken) =>
+        execute(cancellationToken);
 
     /// <summary>Helper for building TVP DataTables — null DB value when string is blank.</summary>
     protected static object NullIfEmpty(string? value) =>

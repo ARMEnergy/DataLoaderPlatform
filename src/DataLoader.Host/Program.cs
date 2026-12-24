@@ -391,6 +391,15 @@ internal static class Program
 
         services.AddSingleton<IFailureNotifier, FailureNotifier>();
 
+        // The opt-in, per-loader failure-streak rule (Platform:Notifications:Loaders:<Name>), which
+        // PlatformHost takes as an optional dependency. Always registered: a loader without an entry
+        // is unaffected, and an invalid entry turns the rule off for that loader with a warning in
+        // its log, at run time. Nothing here can throw on a bad entry, so it cannot stop the loaders.
+        // The history read is a read-only SELECT on Platform:LoadLogConnectionString, and only runs
+        // for a loader that has the rule.
+        services.AddSingleton<IFailureStreakHistory, SqlFailureStreakHistory>();
+        services.AddSingleton<FailureStreakGate>();
+
         // Watchdog.
         services.Configure<WatchdogSettings>(configuration.GetSection(WatchdogSettings.SectionName));
         services.AddSingleton<IWatchdogRepository, SqlWatchdogRepository>();

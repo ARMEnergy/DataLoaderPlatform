@@ -157,6 +157,22 @@ public sealed class WatchdogSettings
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// The <see cref="Loaders"/> entry for <paramref name="loaderName"/>, matched
+    /// case-insensitively and ignoring surrounding blanks, or null when the loader is not
+    /// listed (or the section is null). Walks the entries rather than trusting the
+    /// dictionary's comparer, because a dictionary the config binder built may not carry it.
+    /// </summary>
+    internal WatchdogLoaderSettings? FindLoader(string? loaderName)
+    {
+        if (Loaders is null || string.IsNullOrWhiteSpace(loaderName)) return null;
+        var name = loaderName.Trim();
+        foreach (var (key, value) in Loaders)
+            if (string.Equals(key.Trim(), name, StringComparison.OrdinalIgnoreCase))
+                return value;
+        return null;
+    }
+
+    /// <summary>
     /// The <c>DATA_VOLUME</c> signal — "ran successfully but wrote an unusual number of
     /// rows". Binds <c>Platform:Watchdog:DataVolume</c>. OFF by default; see
     /// <see cref="WatchdogDataVolumeSettings"/> and
@@ -335,7 +351,9 @@ public sealed class WatchdogLoaderSettings
 {
     /// <summary>
     /// Report the loader when this many hours have passed since its last run
-    /// STARTED. Seeded from 30-day observed cadence; see the design spec §2.5.
+    /// STARTED (since its last SUCCESSFUL run started, with
+    /// <see cref="GapFromLastSuccess"/>). Seeded from 30-day observed cadence; see the
+    /// design spec §2.5.
     ///
     /// <para>Defaults to 0, which <see cref="WatchdogEvaluator"/> treats as
     /// MISCONFIGURED rather than healthy — an entry left as
@@ -360,6 +378,45 @@ public sealed class WatchdogLoaderSettings
     /// unreported until Thursday.</para>
     /// </summary>
     public bool SkipWeekends { get; set; }
+
+    /// <summary>
+    /// Measure OVERDUE from the start of the loader's last SUCCESSFUL run
+    /// (<c>core.LoaderRun_Summary.Success = 1</c>) instead of its last run of any outcome.
+    /// Default false, which is the original behaviour.
+    ///
+    /// <para>Why it exists: a loader that runs often (<c>NUCORE_Intraday</c>, every 10
+    /// minutes) and fails on every run is never late by the start-based measure, so a
+    /// whole-day outage would never be OVERDUE. With this on, the outage is ONE
+    /// <c>OVERDUE|&lt;Loader&gt;</c> finding, refreshed each pass, which closes
+    /// <c>NotDetected</c> on the first pass after a run succeeds. The email line and the
+    /// persisted Summary say the gap is measured from the last success.</para>
+    ///
+    /// <para>A loader with runs but no successful run on record is overdue at once, like a
+    /// loader that has never run. <see cref="SkipWeekends"/> applies to the gap as usual.
+    /// Ignored for a loader with <see cref="Enabled"/> false, like every OVERDUE setting.</para>
+    /// </summary>
+    public bool GapFromLastSuccess { get; set; }
+
+    /// <summary>
+    /// Report this loader's failed runs (<c>Success = 0</c>) as FAILED. Default true.
+    ///
+    /// <para>With it false the loader's failed runs are dropped right after they are read
+    /// (<see cref="WatchdogEvaluator.ExcludeUnreportedFailures"/>): no RECENT FAILURES line,
+    /// no FAILED finding (neither open nor already-resolved), and no count in the pass's log
+    /// line. One Information line per pass says how many were dropped. Meant for a loader
+    /// run so often that one finding per failed run is noise: a 3-hour outage of a
+    /// 10-minute loader would otherwise open 18 FAILED findings, and each one that leaves
+    /// <see cref="WatchdogSettings.ReportRecentFailureHours"/> unresolved closes
+    /// <c>AgedOutUnresolved</c>, which the DBA Agent turns into an event a person must close
+    /// by hand. Pair it with <see cref="GapFromLastSuccess"/> so a sustained outage is still
+    /// reported, as one OVERDUE finding.</para>
+    ///
+    /// <para>Honoured whenever the loader is listed, even with <see cref="Enabled"/> false.
+    /// A FAILED finding already open for the loader still closes through the usual rules
+    /// (<c>SelfHealed</c> or <c>AgedOutUnresolved</c>). STUCK, ADDPROC_FAILED, DATA_VOLUME
+    /// and the dispatcher signals are not affected.</para>
+    /// </summary>
+    public bool ReportFailedRuns { get; set; } = true;
 
     /// <summary>
     /// <c>DATA_VOLUME</c> overrides for this loader; null means "platform values,

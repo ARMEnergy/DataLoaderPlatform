@@ -209,6 +209,63 @@ public class BuildServiceProviderTests
     }
 
     /// <summary>
+    /// The failure-streak rule (Platform:Notifications:Loaders) is wired: PlatformHost is built
+    /// WITH the gate, and the gate reads history through the SQL reader. Without this, the rule
+    /// would compile, pass every unit test, and never run in production.
+    /// </summary>
+    [Fact]
+    public void PlatformHost_IsBuiltWithTheFailureStreakGate()
+    {
+        var configuration = Config(
+            ("Platform:LoadLogConnectionString", "Server=.;Database=x;Integrated Security=true"),
+            ("Platform:Notifications:Enabled", "false"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", "3"));
+
+        using var services = Program.BuildServiceProvider(
+            configuration,
+            Array.Empty<ILoaderModule>(),
+            Array.Empty<string>(),
+            NullLogger.Instance);
+
+        var host = services.GetRequiredService<PlatformHost>();
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var gate = typeof(PlatformHost).GetField("_failureStreak", flags)!.GetValue(host);
+        Assert.IsType<FailureStreakGate>(gate);
+        Assert.IsType<SqlFailureStreakHistory>(services.GetRequiredService<IFailureStreakHistory>());
+        Assert.NotNull(services.GetRequiredService<NotificationSettings>().FailureStreakRuleFor("NUCORE_Intraday", out _));
+    }
+
+    /// <summary>
+    /// A NEGATIVE per-loader value is a mistake in a side channel. It must not stop the loaders and
+    /// must not cost any other loader its e-mail: the section stays enabled, the real transport is
+    /// kept, and only that loader's rule is off.
+    /// </summary>
+    [Fact]
+    public void ANegativeFailureStreakValue_KeepsNotificationsOn_AndStillBuildsTheHost()
+    {
+        var configuration = Config(
+            ("Platform:Notifications:Enabled", "true"),
+            ("Platform:Notifications:SmtpHost", "relay.example.com"),
+            ("Platform:Notifications:From", "svc@armenergy.com"),
+            ("Platform:Notifications:To:0", "a@armenergy.com"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:AlertAfterConsecutiveFailures", "-3"),
+            ("Platform:Notifications:Loaders:NUCORE_Intraday:RepeatAfterHours", "-6"));
+
+        using var services = Program.BuildServiceProvider(
+            configuration,
+            Array.Empty<ILoaderModule>(),
+            Array.Empty<string>(),
+            NullLogger.Instance);
+
+        Assert.IsType<SmtpNotificationSender>(services.GetRequiredService<INotificationSender>());
+        var settings = services.GetRequiredService<NotificationSettings>();
+        Assert.True(settings.Enabled);
+        Assert.Null(settings.FailureStreakRuleFor("NUCORE_Intraday", out var warning));
+        Assert.NotNull(warning);
+        Assert.NotNull(services.GetRequiredService<PlatformHost>());
+    }
+
+    /// <summary>
     /// The OTHER throw site: FromConfiguration itself rejects a stray
     /// SmtpUsername/SmtpPassword key before Validate() is ever reached. Same
     /// rule applies — see the CODER notes on why this must degrade too rather

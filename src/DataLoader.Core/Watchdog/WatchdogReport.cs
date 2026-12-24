@@ -296,11 +296,33 @@ public sealed class WatchdogReport : INotificationPayload
         };
     }
 
-    internal static string OverdueLine(OverdueLoader o) =>
-        o.LastStartCentral is null
-            ? $"{o.LoaderName}: has NEVER run (threshold {o.MaxGapHours}h)"
-            : $"{o.LoaderName}: last started {o.LastStartCentral:yyyy-MM-dd HH:mm} Central, " +
-              $"{o.HoursSinceLastRun:F1}h ago (threshold {o.MaxGapHours}h)";
+    /// <summary>
+    /// One OVERDUE line — the email line and the persisted Summary. A
+    /// <see cref="WatchdogLoaderSettings.GapFromLastSuccess"/> loader that has run says the gap
+    /// is measured from its last SUCCESS and also names its last run, so a loader that is
+    /// running but failing is not mistaken for one that stopped:
+    /// <c>NUCORE_Intraday: no successful run for 1.4h (last success 2026-12-21 13:10 Central,
+    /// last run 2026-12-21 14:20 Central, threshold 1h)</c>, or <c>… no successful run on record
+    /// (last run …)</c>. Every other line is unchanged.
+    /// </summary>
+    internal static string OverdueLine(OverdueLoader o)
+    {
+        if (o.LastStartCentral is null)
+            return $"{o.LoaderName}: has NEVER run (threshold {o.MaxGapHours}h)";
+
+        if (o.GapFromLastSuccess)
+        {
+            return o.LastSuccessCentral is null
+                ? $"{o.LoaderName}: no successful run on record " +
+                  $"(last run {o.LastStartCentral:yyyy-MM-dd HH:mm} Central, threshold {o.MaxGapHours}h)"
+                : $"{o.LoaderName}: no successful run for {o.HoursSinceLastRun:F1}h " +
+                  $"(last success {o.LastSuccessCentral:yyyy-MM-dd HH:mm} Central, " +
+                  $"last run {o.LastStartCentral:yyyy-MM-dd HH:mm} Central, threshold {o.MaxGapHours}h)";
+        }
+
+        return $"{o.LoaderName}: last started {o.LastStartCentral:yyyy-MM-dd HH:mm} Central, " +
+               $"{o.HoursSinceLastRun:F1}h ago (threshold {o.MaxGapHours}h)";
+    }
 
     internal static string StuckLine(StuckRun s) =>
         $"{s.LoaderName ?? "Unknown loader"} run {s.RunId} started {s.StartedAtUtc:yyyy-MM-dd HH:mm} UTC " +

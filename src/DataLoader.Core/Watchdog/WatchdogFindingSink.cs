@@ -33,6 +33,13 @@ namespace DataLoader.Core.Watchdog;
 /// each whose every failed unit has succeeded since gets a <c>LoadedLater</c> hint, and the proc
 /// re-closes it. Unlike the resolutions above this one never degrades anything: if it cannot run,
 /// those rows simply stay AgedOutUnresolved, which already says "not fixed".</para>
+///
+/// <para><see cref="WatchdogLoaderSettings.ReportFailedRuns"/> = false is applied by the runner
+/// before the pass reaches here, so <see cref="WatchdogPassRecord.Findings"/> carries no FAILED
+/// row for such a loader. Nothing in this sink adds one: both FAILED resolutions above produce
+/// closing HINTS for findings that already exist, never findings, and the proc inserts FAILED
+/// rows only from the findings TVP. An already-open FAILED finding of such a loader therefore
+/// closes through the ordinary rules.</para>
 /// </summary>
 public sealed class WatchdogFindingSink : IWatchdogFindingSink
 {

@@ -57,6 +57,29 @@ public sealed class RunFailureReport : INotificationPayload
     /// </summary>
     public string? Footnote { get; init; }
 
+    /// <summary>
+    /// A copy of this report with <paramref name="footnote"/> added (after any footnote it already
+    /// has). Used by <see cref="FailureStreakGate"/> to say why an alert or reminder came now.
+    ///
+    /// <para>⚠ Copies EVERY property; a property added to this class must be added here too, or
+    /// the gated e-mail silently loses it.</para>
+    /// </summary>
+    internal RunFailureReport WithFootnote(string? footnote) => new()
+    {
+        HostName = HostName,
+        RunId = RunId,
+        StartedAtUtc = StartedAtUtc,
+        CompletedAtUtc = CompletedAtUtc,
+        Results = Results,
+        PostRunFailures = PostRunFailures,
+        StaleRowsClosed = StaleRowsClosed,
+        Exception = Exception,
+        FailedStage = FailedStage,
+        Footnote = string.IsNullOrEmpty(footnote) ? Footnote
+            : string.IsNullOrEmpty(Footnote) ? footnote
+            : Footnote + Environment.NewLine + footnote
+    };
+
     private const int MaxErrorChars = 2000;
 
     /// <summary>

@@ -232,6 +232,45 @@ internal sealed class NucoreSettings : LoaderSettingsBase
     /// </summary>
     public int MaxUnitBufferRows { get; set; } = 500_000;
 
+    // ------------------------------------------------------- writing beside intraday
+
+    /// <summary>
+    /// How long a daily write waits for the table's cross-process write lock before its unit fails.
+    ///
+    /// <para>
+    /// The intraday loader (<c>NUCORE_Intraday</c>) writes some of the same tables, and the two
+    /// processes must never write one table at the same time (two replace transactions on
+    /// <c>PositionSummary</c> can deadlock). Each write therefore takes
+    /// <c>sp_getapplock 'NUCORE:Write:&lt;proc&gt;'</c>. Intraday never waits for it and stops as soon as
+    /// the daily run has started, so the daily run waits at most for ONE intraday write already in
+    /// progress, which takes seconds.
+    /// </para>
+    /// <para>
+    /// 300 = the write's own command timeout (<c>SqlSinkBase.CommandTimeoutSeconds</c>). A daily write
+    /// could already wait that long behind any blocking (RCSI is off on NUCORE, so a slow reader can
+    /// hold up a replace), so the lock adds no stricter, new way for a daily unit to fail. It is a
+    /// ceiling, not an expected wait.
+    /// </para>
+    /// </summary>
+    public int WriteLockTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Fail a <c>PositionSummary</c> day, before anything is written, when more than this percentage
+    /// of its rows exactly repeat another row. 0 switches the guard off.
+    ///
+    /// <para>
+    /// A read taken while NuCore runs its Date-Roll can come back doubled. A normal day has about
+    /// 0.2% exact repeats (35 in ~17,000), so 20 is far above normal and far below a doubled read.
+    /// The stored copy is kept and the next run reads the day again. A SETTLED day's unit keeps its
+    /// stable key after a failure, so it is retried rather than lost. See
+    /// <see cref="NucoreDoubledReadGuard"/>.
+    /// </para>
+    /// </summary>
+    public double DoubledReadMaxRepeatPercent { get; set; } = 20;
+
+    /// <summary>A shallow copy, so the intraday loader can override timeouts without touching these.</summary>
+    internal NucoreSettings Copy() => (NucoreSettings)MemberwiseClone();
+
     // --------------------------------------------------------------------- selection
 
     /// <summary>

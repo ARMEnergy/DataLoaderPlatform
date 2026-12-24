@@ -48,15 +48,22 @@ internal sealed class NucoreSourceReader
     private readonly NucoreSettings _settings;
     private readonly NucoreRowBuilder _builder;
     private readonly ILogger _logger;
+    private readonly NucoreDoubledReadGuard? _doubledReadGuard;
 
+    /// <param name="doubledReadGuard">
+    /// Checked on every replace-by-date batch before it is written; see
+    /// <see cref="NucoreDoubledReadGuard"/>. Null writes every read, as before the guard existed.
+    /// </param>
     public NucoreSourceReader(
-        NucoreEndpoint endpoint, HttpClient http, NucoreSettings settings, ILogger logger)
+        NucoreEndpoint endpoint, HttpClient http, NucoreSettings settings, ILogger logger,
+        NucoreDoubledReadGuard? doubledReadGuard = null)
     {
         _endpoint = endpoint;
         _http = http;
         _settings = settings;
         _builder = new NucoreRowBuilder(endpoint);
         _logger = logger;
+        _doubledReadGuard = doubledReadGuard;
     }
 
     /// <summary>
@@ -275,10 +282,11 @@ internal sealed class NucoreSourceReader
         return result;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(NucoreWorkUnit unit, int page, CancellationToken ct)
-    {
-        var uri = BuildRequestUri(unit, page);
+    private Task<HttpResponseMessage> SendAsync(NucoreWorkUnit unit, int page, CancellationToken ct) =>
+        SendAsync(unit, BuildRequestUri(unit, page), ct);
 
+    private async Task<HttpResponseMessage> SendAsync(NucoreWorkUnit unit, string uri, CancellationToken ct)
+    {
         // The query string carries no secret (the key is a header), so logging the path and
         // parameters is safe and is what makes a vendor-side problem diagnosable.
         _logger.LogDebug("NUCORE GET {Uri}", uri);
@@ -410,6 +418,48 @@ internal sealed class NucoreSourceReader
         return latest.Date;
     }
 
+    /// <summary>
+    /// True when this endpoint holds rows for <paramref name="date"/>. One <c>pageSize=1</c>
+    /// request, shaped exactly like a unit's first page. The intraday loader asks PositionSummary
+    /// this to find NuCore's current System Date, the same way the Power P&amp;L Dashboard does.
+    ///
+    /// <para>⚠ The one row returned must carry the date that was asked for. This API answers an
+    /// ignored or misspelt date parameter with 200 and the LATEST day, so without the echo check
+    /// every probe would "find" a System Date.</para>
+    /// </summary>
+    public async Task<bool> HasRowsForDateAsync(DateTime date, CancellationToken ct)
+    {
+        var unit = new NucoreWorkUnit
+        {
+            Endpoint = _endpoint, Date = date.Date, IsHot = true, ResumeKey = "probe"
+        };
+
+        using var response = await SendAsync(unit, BuildRequestUri(unit, page: 1, pageSize: 1), ct)
+            .ConfigureAwait(false);
+        using var document = await ReadDocumentAsync(response, unit, ct).ConfigureAwait(false);
+
+        var root = document.RootElement;
+        EnsureSuccessEnvelope(root, unit);
+
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            throw new NucoreContractException($"{unit.DisplayName}: probe response has no 'data' array.");
+
+        if (data.GetArrayLength() == 0) return false;
+
+        var json = _endpoint.DateColumnJsonName!;
+        if (!data[0].TryGetProperty(json, out var value) || value.ValueKind != JsonValueKind.String ||
+            !DateTime.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var echoed))
+            throw new NucoreContractException($"{unit.DisplayName}: probe row has no parseable '{json}'.");
+
+        if (echoed.Date != date.Date)
+            throw new NucoreContractException(
+                $"{unit.DisplayName}: probe asked for {_endpoint.DateParam}={NucoreTime.FormatDate(date)} but " +
+                $"the response carries {_endpoint.DateColumn}={echoed:yyyy-MM-dd}. The endpoint ignored the " +
+                "parameter, so the probe cannot tell whether that System Date exists.");
+
+        return true;
+    }
+
     internal string BuildHorizonProbeUri(DateTime from)
     {
         // To is far enough out that no booked trade can exceed it; the sort puts the newest
@@ -459,6 +509,12 @@ internal sealed class NucoreSourceReader
         CancellationToken ct)
     {
         if (batch.Count == 0) return 0;
+
+        // ⚠ Before anything is written or recorded: a replace-by-date batch is the WHOLE day, so a
+        // doubled read refused here leaves the stored copy untouched. See NucoreDoubledReadGuard.
+        if (_doubledReadGuard is not null && _endpoint.WriteMode == NucoreWriteMode.ReplaceByDate &&
+            _doubledReadGuard.Check(batch) is { } problem)
+            throw new NucoreContractException($"{unit.DisplayName}: {problem}");
 
         foreach (var scope in batch.Select(ScopeToken).Distinct(StringComparer.Ordinal))
         {
@@ -516,11 +572,11 @@ internal sealed class NucoreSourceReader
             _ => null
         };
 
-    internal string BuildRequestUri(NucoreWorkUnit unit, int page)
+    internal string BuildRequestUri(NucoreWorkUnit unit, int page, int? pageSize = null)
     {
         var query = new List<string>
         {
-            $"pageSize={_settings.PageSize.ToString(CultureInfo.InvariantCulture)}",
+            $"pageSize={(pageSize ?? _settings.PageSize).ToString(CultureInfo.InvariantCulture)}",
             $"page={page.ToString(CultureInfo.InvariantCulture)}"
         };
 

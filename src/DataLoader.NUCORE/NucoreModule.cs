@@ -135,13 +135,18 @@ public sealed class NucoreModule : ILoaderModule
             var provider = new NucoreWorkUnitProvider(
                 endpoint, settings, loggerFactory.CreateLogger($"NUCORE.{endpoint.Name}.Units"));
 
+            // The doubled-read guard applies to PositionSummary only; For() returns null elsewhere.
             var reader = new NucoreSourceReader(
                 endpoint, httpFactory.CreateClient(HttpClientName), settings,
-                loggerFactory.CreateLogger($"NUCORE.{endpoint.Name}.Reader"));
+                loggerFactory.CreateLogger($"NUCORE.{endpoint.Name}.Reader"),
+                NucoreDoubledReadGuard.For(endpoint, settings.DoubledReadMaxRepeatPercent));
 
+            // The daily run WAITS for the cross-process write lock (bounded); it never yields. See
+            // NucoreWriteLockPolicy: only one in-flight intraday write can be holding it.
             var sink = new NucoreTableSink(
                 endpoint, settings.ConnectionString,
-                loggerFactory.CreateLogger($"NUCORE.{endpoint.Name}.Sink"));
+                loggerFactory.CreateLogger($"NUCORE.{endpoint.Name}.Sink"),
+                NucoreWriteLockPolicy.Daily(settings.WriteLockTimeoutSeconds));
 
             var watermarks = new NucoreWatermarkStore(
                 settings.ConnectionString,
