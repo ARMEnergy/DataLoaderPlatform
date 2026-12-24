@@ -62,6 +62,7 @@
     <ProjectReference Include="..\DataLoader.SoCalGas\DataLoader.SoCalGas.csproj" />
     <ProjectReference Include="..\DataLoader.PGE\DataLoader.PGE.csproj" />
     <ProjectReference Include="..\DataLoader.ERCOT\DataLoader.ERCOT.csproj" />
+    <ProjectReference Include="..\DataLoader.Misc\DataLoader.Misc.csproj" />
   </ItemGroup>
 
   <ItemGroup>

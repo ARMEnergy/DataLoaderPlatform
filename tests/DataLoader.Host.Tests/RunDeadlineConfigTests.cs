@@ -15,7 +15,7 @@ public class RunDeadlineConfigTests
         ["IHSPointLogic"] = 50, ["IIR"] = 30, ["Marex"] = 30, ["ModernCommodities"] = 30, ["NGI"] = 30,
         ["NGX"] = 30, ["NUCORE"] = 180, ["NUCORE_Intraday"] = 8, ["OilX"] = 480, ["OPIS"] = 30, ["PGE"] = 30, ["Platts"] = 60,
         ["SoCalGas"] = 30, ["StormVista"] = 45, ["TCEnergy"] = 30,
-        ["Vulcan"] = 30
+        ["Vaisala3Tier"] = 50, ["VaisalaXweather"] = 50, ["Vulcan"] = 30
     };
 
     private static DataLoader.Core.Configuration.PlatformSettings Shipped()

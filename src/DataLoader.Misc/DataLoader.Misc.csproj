@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>DataLoader.Misc</RootNamespace>
+    <AssemblyName>DataLoader.Misc</AssemblyName>
+  </PropertyGroup>
+  <!--
+    Home for single-endpoint vendors (docs/design/Vaisala.md §0). Each vendor lives in its own
+    folder and namespace (Vaisala/ -> DataLoader.Misc.Vaisala) and ships its own ILoaderModule(s);
+    ModuleDiscovery finds every module in the assembly. A vendor that outgrows this project moves
+    to its own WITHOUT renaming its loader id, so resume keys and core.Param rows survive.
+  -->
+  <ItemGroup>
+    <!-- Core brings Microsoft.Data.SqlClient, Microsoft.Extensions.Http(.Polly)
+         and Polly in transitively; System.Text.Json is in-box for net8.0. -->
+    <ProjectReference Include="..\DataLoader.Core\DataLoader.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DataLoader.Misc.Tests" />
+  </ItemGroup>
+</Project>
